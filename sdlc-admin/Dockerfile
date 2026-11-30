@@ -5,7 +5,7 @@
 # Fix runs use the Docker sandbox driver, which needs a Docker daemon: mount /var/run/docker.sock (grants root-equivalent
 # access to the host) or set DOCKER_HOST, or use SANDBOX_DRIVER=fly. Nothing is mounted by default.
 
-FROM node:22-slim AS build
+FROM node:26-slim AS build
 WORKDIR /app
 COPY package.json package-lock.json tsconfig.base.json ./
 COPY sdlc-admin/package.json sdlc-admin/
@@ -16,14 +16,14 @@ COPY sdlc-admin/tsconfig.json sdlc-admin/
 COPY sdlc-admin/src sdlc-admin/src
 RUN npm run build --workspace sdlc-admin
 
-FROM node:22-slim AS prod-deps
+FROM node:26-slim AS prod-deps
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY sdlc-admin/package.json sdlc-admin/
 COPY sdlc-ui/package.json sdlc-ui/
 RUN npm ci --workspace sdlc-admin --omit=dev --ignore-scripts --no-audit --no-fund
 
-FROM node:22-slim AS runtime
+FROM node:26-slim AS runtime
 ENV NODE_ENV=production \
     API_HOST=0.0.0.0 \
     API_PORT=8000
