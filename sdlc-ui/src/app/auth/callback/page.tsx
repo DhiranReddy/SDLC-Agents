@@ -17,14 +17,15 @@ export default function AuthCallbackPage() {
   useEffect(() => {
     let active = true;
     const params = new URLSearchParams(window.location.search);
-    const next = params.get("new_user") === "1"
+    const requested = safePath(params.get("redirect_to"));
+    const next = params.get("new_user") === "1" && !requested?.startsWith("/invite")
       ? "/onboarding"
-      : safePath(params.get("redirect_to")) ?? "/workspace";
+      : requested ?? "/chat";
 
     void api.refreshSession()
       .then((session) => {
         if (!session) throw new Error("Your sign-in session could not be established.");
-        if (active) router.replace(next === "/" ? "/workspace" : next);
+        if (active) router.replace(next === "/" ? "/chat" : next);
       })
       .catch((reason: unknown) => {
         if (active) setError(reason instanceof Error ? reason.message : String(reason));

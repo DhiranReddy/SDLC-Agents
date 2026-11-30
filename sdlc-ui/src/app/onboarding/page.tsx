@@ -283,7 +283,7 @@ export default function OnboardingPage() {
     setError("");
     try {
       await api.createChannel({ kind: channelKind, name: channelName.trim(), target: channelTarget.trim(), project_id: project?.id ?? null });
-      router.push("/workspace");
+      router.push("/chat");
     } catch (reason) {
       setError(message(reason));
       setBusy(false);
@@ -311,7 +311,7 @@ export default function OnboardingPage() {
       <header className="sticky top-0 z-10 border-b bg-background/80 backdrop-blur supports-[backdrop-filter]:bg-background/70">
         <div className="mx-auto flex h-14 max-w-5xl items-center justify-between px-5 sm:px-8">
           <Logo />
-          <Button variant="ghost" size="sm" className="text-muted-foreground" onClick={() => router.push("/workspace")}>
+          <Button variant="ghost" size="sm" className="text-muted-foreground" onClick={() => router.push("/chat")}>
             {project ? "Finish later" : "Skip for now"} <ArrowRight data-icon="inline-end" />
           </Button>
         </div>
@@ -608,9 +608,9 @@ export default function OnboardingPage() {
                 <Note icon={ShieldCheck}>Webhook URLs and email addresses are encrypted before they are stored.</Note>
               </CardContent>
               <StepFooter step={3}>
-                <Button type="button" variant="ghost" onClick={() => router.push("/workspace")}>Skip and open workspace</Button>
+                <Button type="button" variant="ghost" onClick={() => router.push("/chat")}>Skip and open chat</Button>
                 <Button type="submit" disabled={busy || !channelTarget.trim()}>
-                  {busy ? <><Spinner /> Saving…</> : <>Save and open workspace <ArrowRight data-icon="inline-end" /></>}
+                  {busy ? <><Spinner /> Saving…</> : <>Save and open chat <ArrowRight data-icon="inline-end" /></>}
                 </Button>
               </StepFooter>
             </form>

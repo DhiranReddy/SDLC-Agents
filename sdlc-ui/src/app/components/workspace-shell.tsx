@@ -7,6 +7,7 @@ import { useTheme } from "next-themes";
 import {
   ArrowUpRight,
   Cable,
+  ChartColumn,
   ChevronsUpDown,
   CircleHelp,
   FolderKanban,
@@ -19,6 +20,7 @@ import {
   Settings,
   ShieldCheck,
   Sun,
+  Users,
   Workflow,
 } from "lucide-react";
 import { api, type CurrentUser, type Project, type Run } from "@/lib/api";
@@ -74,11 +76,16 @@ export function useWorkspace(): WorkspaceData {
 }
 
 const navigation = [
-  { href: "/workspace", label: "Overview", icon: LayoutDashboard },
   { href: "/chat", label: "Agent chat", icon: MessageSquareText },
+  { href: "/workspace", label: "Overview", icon: LayoutDashboard },
   { href: "/projects", label: "Projects", icon: FolderKanban },
-  { href: "/integrations", label: "Integrations", icon: Cable },
   { href: "/runs", label: "Fix runs", icon: Workflow },
+  { href: "/integrations", label: "Integrations", icon: Cable },
+];
+
+const organisation = [
+  { href: "/team", label: "Team", icon: Users },
+  { href: "/usage", label: "Usage", icon: ChartColumn },
 ];
 
 export function initialsOf(user: Pick<CurrentUser, "name" | "email">): string {
@@ -163,7 +170,7 @@ export function WorkspaceShell({ children, defaultOpen = true }: { children: Rea
   const isDark = resolvedTheme === "dark";
   const currentLabel = pathname.startsWith("/settings")
     ? "Settings"
-    : navigation.find((item) => pathname === item.href || pathname.startsWith(`${item.href}/`))?.label ?? "Overview";
+    : [...navigation, ...organisation].find((item) => pathname === item.href || pathname.startsWith(`${item.href}/`))?.label ?? "Overview";
   const onRunDetail = /^\/runs\/[^/]+$/.test(pathname);
 
   return (
@@ -172,7 +179,7 @@ export function WorkspaceShell({ children, defaultOpen = true }: { children: Rea
         <Sidebar collapsible="icon">
           <SidebarHeader className="gap-3 pt-4">
             <div className="flex h-8 items-center px-2 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0">
-              <Logo href="/workspace" className="group-data-[collapsible=icon]:[&>span:last-child]:hidden" />
+              <Logo href="/chat" className="group-data-[collapsible=icon]:[&>span:last-child]:hidden" />
             </div>
             <SidebarMenu>
               <SidebarMenuItem>
@@ -222,6 +229,20 @@ export function WorkspaceShell({ children, defaultOpen = true }: { children: Rea
                       </SidebarMenuItem>
                     );
                   })}
+                </SidebarMenu>
+              </SidebarGroupContent>
+            </SidebarGroup>
+            <SidebarGroup>
+              <SidebarGroupLabel className="tracking-[0.12em] uppercase">Organisation</SidebarGroupLabel>
+              <SidebarGroupContent>
+                <SidebarMenu>
+                  {organisation.map((item) => (
+                    <SidebarMenuItem key={item.href}>
+                      <SidebarMenuButton asChild isActive={pathname.startsWith(item.href)} tooltip={item.label}>
+                        <Link href={item.href}><item.icon /><span>{item.label}</span></Link>
+                      </SidebarMenuButton>
+                    </SidebarMenuItem>
+                  ))}
                 </SidebarMenu>
               </SidebarGroupContent>
             </SidebarGroup>

@@ -53,7 +53,7 @@ export default function LoginPage() {
   const router = useRouter();
   const [mode, setMode] = useState<Mode>("signin");
   const [providers, setProviders] = useState<AuthProviders | null>(null);
-  const [redirectTo, setRedirectTo] = useState("/workspace");
+  const [redirectTo, setRedirectTo] = useState("/chat");
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -65,7 +65,7 @@ export default function LoginPage() {
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     setMode(params.get("intent") === "signup" ? "signup" : "signin");
-    setRedirectTo(safePath(params.get("redirect_to")) ?? "/workspace");
+    setRedirectTo(safePath(params.get("redirect_to")) ?? "/chat");
     const message = params.get("error");
     if (message) setError(humanizeError(message));
     void api.providers().then(setProviders).catch(() => setProviders({ google: false, github: false, password: true, dev_login: false }));
@@ -96,7 +96,7 @@ export default function LoginPage() {
     try {
       if (isSignup) {
         await api.signUp({ name: name.trim(), email: email.trim(), password });
-        router.replace("/onboarding");
+        router.replace(redirectTo.startsWith("/invite") ? redirectTo : "/onboarding");
       } else {
         await api.signIn({ email: email.trim(), password });
         router.replace(redirectTo);
@@ -120,7 +120,8 @@ export default function LoginPage() {
   }
 
   // After an OAuth sign-up the callback sends new users to onboarding; returning users go back where they were.
-  const oauthTarget = isSignup ? "/onboarding" : redirectTo;
+  // New OAuth users go to onboarding, unless they are accepting an invitation to an existing workspace.
+  const oauthTarget = isSignup && !redirectTo.startsWith("/invite") ? "/onboarding" : redirectTo;
 
   return (
     <main className="grid min-h-svh bg-background md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:grid-cols-[minmax(0,5fr)_minmax(0,6fr)]">
@@ -223,7 +224,17 @@ export default function LoginPage() {
                 <Input id="auth-email" className="h-9" type="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="you@company.com" required />
               </Field>
               <Field data-invalid={passwordInvalid || undefined}>
-                <FieldLabel htmlFor="auth-password">Password</FieldLabel>
+                <div className="flex items-center justify-between gap-2">
+                  <FieldLabel htmlFor="auth-password">Password</FieldLabel>
+                  {!isSignup && (
+                    <Link
+                      href={email.trim() ? `/forgot-password?email=${encodeURIComponent(email.trim())}` : "/forgot-password"}
+                      className="text-xs font-medium text-muted-foreground underline-offset-4 hover:text-foreground hover:underline focus-visible:underline focus-visible:outline-none"
+                    >
+                      Forgot password?
+                    </Link>
+                  )}
+                </div>
                 <InputGroup className="h-9">
                   <InputGroupInput
                     id="auth-password"
