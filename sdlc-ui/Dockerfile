@@ -3,7 +3,7 @@
 #   docker build -f sdlc-ui/Dockerfile --build-arg NEXT_PUBLIC_API_URL=https://api.example.com -t sdlc-ui .
 # NEXT_PUBLIC_* values are inlined into the browser bundle at build time, so set them here, not at runtime.
 
-FROM node:22-slim AS build
+FROM node:26-slim AS build
 WORKDIR /app
 ENV NEXT_TELEMETRY_DISABLED=1
 COPY package.json package-lock.json ./
@@ -17,7 +17,7 @@ ENV NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL} \
     NEXT_PUBLIC_DEV_USER=${NEXT_PUBLIC_DEV_USER}
 RUN npm run build --workspace sdlc-ui
 
-FROM node:22-slim AS runtime
+FROM node:26-slim AS runtime
 ENV NODE_ENV=production \
     NEXT_TELEMETRY_DISABLED=1 \
     HOSTNAME=0.0.0.0 \
