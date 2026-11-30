@@ -2,10 +2,12 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState, type ReactNode } from "react";
+import { useState, type FormEvent, type ReactNode } from "react";
 import type { LucideIcon } from "lucide-react";
-import { ArrowUpRight, Building2, Cable, CircleAlert, KeyRound, LogOut, ShieldCheck, UserRound } from "lucide-react";
+import { ArrowUpRight, Building2, Cable, CircleAlert, KeyRound, LogOut, MailWarning, ShieldCheck, UserRound } from "lucide-react";
+import { toast } from "sonner";
 import { api, type SignInMethod } from "@/lib/api";
+import { accountApi, isEmailVerified, passwordProblem } from "@/lib/account-api";
 import { providerName, relativeTime } from "@/lib/format";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import {
@@ -21,10 +23,13 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Field, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemTitle } from "@/components/ui/item";
 import { Separator } from "@/components/ui/separator";
 import { Spinner } from "@/components/ui/spinner";
 import { GitHubMark, GoogleMark } from "../../components/brand-marks";
+import { PasswordInput, PasswordStrength } from "../../components/password-input";
 import { IconTile, Page, PageHeader, StatusBadge } from "../../components/ui";
 import { UserAvatar, useWorkspace } from "../../components/workspace-shell";
 
@@ -49,6 +54,9 @@ export default function SettingsPage() {
   const { user } = useWorkspace();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<"" | "one" | "all">("");
+  const [passwordSet, setPasswordSet] = useState(false);
+  const [passwordDialog, setPasswordDialog] = useState(false);
+  const [resending, setResending] = useState(false);
 
   async function signOut(everywhere: boolean) {
     setBusy(everywhere ? "all" : "one");
@@ -63,6 +71,20 @@ export default function SettingsPage() {
   }
 
   const passwordOnly = user.sign_in_methods.length === 1 && user.sign_in_methods[0] === "password";
+  const hasPassword = passwordSet || user.sign_in_methods.includes("password");
+  const verified = isEmailVerified(user);
+
+  async function resendVerification() {
+    setResending(true);
+    try {
+      await accountApi.resendVerification();
+      toast.success(`Verification link sent to ${user.email}`);
+    } catch (reason) {
+      toast.error(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setResending(false);
+    }
+  }
 
   return (
     <Page narrow>
@@ -102,19 +124,42 @@ export default function SettingsPage() {
         <SectionHeader
           icon={KeyRound}
           title="Sign-in methods"
-          description={passwordOnly
-            ? "You sign in with email and password. This address hasn't been verified through Google or GitHub, so signing in with them would create a separate account."
+          description={passwordOnly && !verified
+            ? "You sign in with email and password. Verify your email address so that signing in with Google or GitHub using it links to this account instead of creating a separate one."
             : `Each enabled method signs you in to this account. Google and GitHub sign-ins that verify ${user.email} are linked automatically.`}
         />
         <CardContent>
           <ItemGroup className="gap-2">
             {methods.map((method) => {
-              const enabled = user.sign_in_methods.includes(method.id);
+              const enabled = method.id === "password" ? hasPassword : user.sign_in_methods.includes(method.id);
+              const isPassword = method.id === "password";
               return (
                 <Item key={method.id} variant="outline" size="sm">
                   <ItemMedia><IconTile tone={enabled ? "brand" : "neutral"} className="size-8">{method.icon}</IconTile></ItemMedia>
-                  <ItemContent><ItemTitle>{method.label}</ItemTitle></ItemContent>
+                  <ItemContent className="min-w-0">
+                    <ItemTitle>{method.label}</ItemTitle>
+                    {isPassword && enabled && !verified && (
+                      <ItemDescription className="flex flex-wrap items-center gap-x-1.5">
+                        <MailWarning className="size-3.5 shrink-0 text-warning" aria-hidden="true" />
+                        <span>Email not verified</span>
+                        <span aria-hidden="true">·</span>
+                        <button
+                          type="button"
+                          className="font-medium text-foreground underline-offset-4 hover:underline focus-visible:underline focus-visible:outline-none disabled:opacity-60"
+                          disabled={resending}
+                          onClick={() => void resendVerification()}
+                        >
+                          {resending ? "Sending…" : "Resend link"}
+                        </button>
+                      </ItemDescription>
+                    )}
+                  </ItemContent>
                   <ItemActions>
+                    {isPassword && (
+                      <Button variant="outline" size="sm" onClick={() => setPasswordDialog(true)}>
+                        {hasPassword ? "Change password" : "Set password"}
+                      </Button>
+                    )}
                     {enabled ? <StatusBadge tone="success">Enabled</StatusBadge> : <StatusBadge>Not set up</StatusBadge>}
                   </ItemActions>
                 </Item>
@@ -123,6 +168,15 @@ export default function SettingsPage() {
           </ItemGroup>
         </CardContent>
       </Card>
+      <PasswordDialog
+        open={passwordDialog}
+        onOpenChange={setPasswordDialog}
+        hasPassword={hasPassword}
+        onDone={() => {
+          setPasswordSet(true);
+          setPasswordDialog(false);
+        }}
+      />
 
       <Card>
         <SectionHeader
@@ -184,5 +238,105 @@ export default function SettingsPage() {
         </CardContent>
       </Card>
     </Page>
+  );
+}
+
+function PasswordDialog({ open, onOpenChange, hasPassword, onDone }: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  hasPassword: boolean;
+  onDone: () => void;
+}) {
+  const [current, setCurrent] = useState("");
+  const [next, setNext] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [touched, setTouched] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  const issue = passwordProblem(next);
+  const mismatch = Boolean(confirm) && confirm !== next;
+
+  function change(value: boolean) {
+    if (busy) return;
+    if (!value) {
+      setCurrent("");
+      setNext("");
+      setConfirm("");
+      setTouched(false);
+      setError("");
+    }
+    onOpenChange(value);
+  }
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setTouched(true);
+    if (issue || next !== confirm || (hasPassword && !current)) return;
+    setBusy(true);
+    setError("");
+    try {
+      await accountApi.changePassword({ current_password: hasPassword ? current : undefined, new_password: next });
+      toast.success(hasPassword ? "Password changed. Other devices were signed out." : "Password set. You can now sign in with your email.");
+      setBusy(false);
+      setCurrent("");
+      setNext("");
+      setConfirm("");
+      setTouched(false);
+      onDone();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={change}>
+      <DialogContent className="sm:max-w-md">
+        <form onSubmit={submit} noValidate className="grid gap-5">
+          <DialogHeader>
+            <DialogTitle>{hasPassword ? "Change password" : "Set a password"}</DialogTitle>
+            <DialogDescription>
+              {hasPassword
+                ? "Enter your current password, then choose a new one. Other devices will be signed out."
+                : "Add a password so you can also sign in with your email address."}
+            </DialogDescription>
+          </DialogHeader>
+          {error && (
+            <Alert variant="destructive">
+              <CircleAlert />
+              <AlertDescription>{error}</AlertDescription>
+            </Alert>
+          )}
+          <FieldGroup className="gap-4">
+            {hasPassword && (
+              <Field data-invalid={(touched && !current) || undefined}>
+                <FieldLabel htmlFor="current-password">Current password</FieldLabel>
+                <PasswordInput id="current-password" autoComplete="current-password" autoFocus value={current} onChange={setCurrent} invalid={touched && !current} />
+                {touched && !current && <FieldError>Enter your current password.</FieldError>}
+              </Field>
+            )}
+            <Field data-invalid={(touched && Boolean(issue)) || undefined}>
+              <FieldLabel htmlFor="new-password">New password</FieldLabel>
+              <PasswordInput id="new-password" autoComplete="new-password" autoFocus={!hasPassword} value={next} onChange={setNext} placeholder="At least 8 characters" invalid={touched && Boolean(issue)} />
+              <PasswordStrength password={next} />
+              {touched && issue && <FieldError>{issue}</FieldError>}
+            </Field>
+            <Field data-invalid={(touched && mismatch) || undefined}>
+              <FieldLabel htmlFor="confirm-password">Confirm new password</FieldLabel>
+              <PasswordInput id="confirm-password" autoComplete="new-password" value={confirm} onChange={setConfirm} invalid={touched && mismatch} />
+              {touched && mismatch && <FieldError>Passwords don&apos;t match.</FieldError>}
+            </Field>
+          </FieldGroup>
+          <DialogFooter>
+            <Button type="button" variant="outline" disabled={busy} onClick={() => change(false)}>Cancel</Button>
+            <Button type="submit" disabled={busy || !next || !confirm}>
+              {busy && <Spinner data-icon="inline-start" />}
+              {busy ? "Saving…" : hasPassword ? "Change password" : "Set password"}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
   );
 }
