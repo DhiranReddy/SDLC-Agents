@@ -21,9 +21,12 @@ import { chatRoutes } from "./routes/chat.js";
 import { connectionRoutes } from "./routes/connections.js";
 import { healthRoutes } from "./routes/health.js";
 import { mcpRoutes } from "./routes/mcp.js";
+import { mcpServerRoutes } from "./routes/mcp-servers.js";
 import { notificationRoutes } from "./routes/notifications.js";
 import { projectRoutes } from "./routes/projects.js";
 import { runRoutes } from "./routes/runs.js";
+import { teamRoutes } from "./routes/team.js";
+import { usageRoutes } from "./routes/usage.js";
 import { webhookRoutes } from "./routes/webhooks.js";
 // Registers the fix_run and notify job handlers.
 import "./runs/pipeline.js";
@@ -114,6 +117,9 @@ export function buildApp() {
   app.register(notificationRoutes);
   app.register(webhookRoutes);
   app.register(mcpRoutes);
+  app.register(teamRoutes);
+  app.register(usageRoutes);
+  app.register(mcpServerRoutes);
   app.addHook("onClose", async () => {
     await pool.end();
   });
