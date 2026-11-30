@@ -114,6 +114,9 @@ The schema (`sdlc-admin/migrations/0001_initial.sql`) covers identity (`orgs`, `
 `ticket_integrations`), work (`tickets`, `chat_sessions`, `chat_messages`, `agent_runs`,
 `run_events`, `jobs`), notifications (`notification_channels`, `notifications`, `webhook_events`)
 and `audit_log`. `0002_sign_in_methods.sql` adds GitHub and email + password identities to `users`.
+`0005_ops.sql` adds dead-letter jobs (`status = 'dead'`, `request_id`, `finished_at`), run heartbeats
+(`agent_runs.heartbeat_at`), blob-stored attachments (`chat_attachments.storage_key`, `storage_deletions`) and
+retention indexes.
 
 ## Testing, building and deploying
 
@@ -121,6 +124,9 @@ and `audit_log`. `0002_sign_in_methods.sql` adds GitHub and email + password ide
 npm run typecheck                        # API + UI type-check
 npm test                                 # backend (node:test) then UI (Vitest) tests; make test
 npm run test --workspace sdlc-ui         # UI tests only; make test-ui
+npm run lint                             # ESLint in both packages; make lint
+npm run format                           # Prettier (opt-in, writes files); format:check only reports; make fmt
+npm run test:e2e                         # Playwright end-to-end suite (see below)
 npm run build                            # API -> sdlc-admin/dist, UI -> sdlc-ui/.next (standalone); make build
 make docker-build                        # agentic-sdlc/api:local and agentic-sdlc/web:local
 ```
@@ -129,10 +135,51 @@ Backend tests that need PostgreSQL use the database configured in `config/config
 skip or fail when it is unreachable; apply migrations first (`make migrate`). `NEXT_DIST_DIR=.next-build npm run
 build --workspace sdlc-ui` builds the UI into a separate folder so it does not clash with a running `next dev`.
 
+### Lint and format
+
+ESLint uses flat configs: `sdlc-admin/eslint.config.js` (`@eslint/js` + `typescript-eslint` recommended) and
+`sdlc-ui/eslint.config.mjs` (the same plus `@next/eslint-plugin-next` recommended/core-web-vitals and the
+`react-hooks` rules-of-hooks / exhaustive-deps rules). Each package has `lint`, `format` and `format:check`; the root
+scripts run both. Prettier (`.prettierrc.json`, 160 columns) is opt-in and not enforced in CI yet, so existing files
+are not mass-reformatted.
+
+### End-to-end tests
+
+`sdlc-ui/e2e/` holds a Playwright suite (Chromium) covering sign-in with email and password → skipping onboarding →
+a chat message with a streamed reply → starting a fix run from chat → the run detail page. No model keys or
+trackers are needed:
+
+- **Fake model provider** (`sdlc-admin/src/agent/providers/fake.ts`): `AGENT_PROVIDER=fake` routes every model to it
+  (or pick a `fake:<name>` model id). It streams `Echo: <your message>`, calls a tool when a message contains
+  `[[tool:<name> {json input}]]` and then reports the tool's result. It refuses to run when `ENVIRONMENT` or
+  `NODE_ENV` is `production`.
+- **Fake Azure Boards** (`sdlc-ui/e2e/fake-boards.mjs`, port 4010) answers work-item reads, so `start_fix` can
+  snapshot a ticket. The fix run itself then fails at cloning (no real repository or Docker needed); the suite
+  only checks that the run is created and its status renders.
+- **Seed** (`npm run e2e:seed --workspace sdlc-admin`, `sdlc-admin/scripts/e2e-seed.ts`): migrates, then creates or
+  resets `e2e@example.com` / `E2e#Pass2026!`, the "E2E Project" with placeholder GitHub/Azure DevOps connections
+  and its Boards integration, and clears that user's chats and the project's runs. Playwright's global setup runs
+  it unless `E2E_SKIP_SEED=1`.
+
+```bash
+cd sdlc-ui
+npx playwright install chromium          # once
+E2E_DATABASE_URL=postgresql://postgres:postgres@localhost:5432/sdlc_agent_e2e npx playwright test
+```
+
+Playwright starts the fake Boards server, an API on port 8100 (`AGENT_PROVIDER=fake`) and `next dev` on port 3100
+(`NEXT_DIST_DIR=.next-e2e`), so it runs next to your normal dev servers. `E2E_DATABASE_URL` (optional) points the
+seed and that API at a separate database; create it first. Outside CI, servers already listening on
+`E2E_API_URL` / `E2E_BASE_URL` / `E2E_BOARDS_URL` are reused — only point these at servers started with
+`AGENT_PROVIDER=fake` and the same database. Other overrides: `E2E_EMAIL`, `E2E_PASSWORD`, `E2E_PROJECT`,
+`E2E_UI_COMMAND`.
+
 **CI** (`.github/workflows/ci.yml`, on pushes to `main` and pull requests): `npm ci`, typecheck, migrations and
 backend tests against a `postgres:17` service (settings come from `DATABASE_URL`, `SECURITY_ENCRYPTION_KEY` and
-`SECURITY_JWT_SECRET` generated per run — no `config.yaml`), UI tests, both production builds, and a build-only job
-for each Docker image.
+`SECURITY_JWT_SECRET` generated per run — no `config.yaml`), UI tests, both production builds, a lint job
+(`npm run lint`), an end-to-end job (Postgres service → migrate → seed → Playwright with Chromium; the HTML report
+and traces are uploaded when it fails) and a build-only job for each Docker image. Dependabot
+(`.github/dependabot.yml`) opens weekly grouped minor/patch updates for npm, GitHub Actions and both Dockerfiles.
 
 **Docker images** build from the repository root (npm workspaces; `.dockerignore` keeps `config/` and `.env` out):
 
@@ -152,18 +199,82 @@ Deployment settings (environment variable, or `<section>.<key>` in `config.yaml`
 | `NEXT_PUBLIC_API_URL` | UI build arg: public API base URL |
 | `APP_PUBLIC_URL` | Public API URL; OAuth callbacks are built from it (must be https outside development) |
 | `APP_FRONTEND_URL` | Where browsers are sent after sign-in / email links |
-| `CORS_ORIGINS` | Comma-separated UI origins allowed to call the API |
+| `CORS_ORIGINS` | Comma-separated UI origins allowed to call the API; in production the API refuses to start unless it is set explicitly, without wildcards, and every origin is https |
 | `ENVIRONMENT` | `development` / `staging` / `production`; dev login exists only in development, `/docs` is hidden in production |
 | `SECURITY_ENCRYPTION_KEY`, `SECURITY_JWT_SECRET` | Required; `openssl rand -base64 32` / `48` |
+| `SECURITY_PREVIOUS_ENCRYPTION_KEYS` | Older encryption keys (comma-separated or yaml list) that can still decrypt stored secrets during a key rotation |
+| `SECURITY_ENCRYPTION_KEY_VAULT_SECRET_URI` | Optional `https://<vault>.vault.azure.net/secrets/<name>`; the encryption key is read from Key Vault with the host's managed identity and replaces `encryption_key` |
+| `API_BODY_LIMIT_KB` | Largest request body for most routes (default `1024`); attachment uploads and webhooks (5 MB) have their own limits |
+| `RUN_MAX_TOKENS`, `RUN_MAX_WALL_SECONDS`, `RUN_MAX_TOOL_CALLS` | Per-fix-run caps (defaults `2000000` tokens, `3600` s, `300` tool calls); a run that hits one fails with the reason |
 | `USAGE_PRICES` | Optional JSON, USD per million tokens, e.g. `{"claude-opus-5":{"input":15,"output":75},"default":{"input":3,"output":15}}` |
 | `MAIL_PROVIDER` | `outlook` / `gmail` / `log`; unset picks the first configured of Outlook / Gmail, else logs emails |
 | `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_API_KEY`, `AZURE_OPENAI_DEPLOYMENTS` | Optional Azure OpenAI chat models |
 | `ANTHROPIC_API_KEY` | Anthropic models for chat and fix runs |
+| `METRICS_TOKEN` | Bearer token for `GET /metrics` and `/ops/*`; unset = open outside production, 404 in production |
+| `METRICS_WORKER_PORT` | Optional port where a standalone worker serves its own `/metrics` |
+| `JOB_MAX_ATTEMPTS`, `JOB_BACKOFF_BASE_SECONDS`, `JOB_BACKOFF_MAX_SECONDS` | Job retries (defaults `3`, `30`, `3600`); exhausted jobs become dead letters |
+| `WORKER_LEASE_SECONDS` | Heartbeat lease for jobs and runs (default `180`); expired ones are recovered |
+| `MAINTENANCE_INTERVAL_MINUTES` | How often the worker applies retention (default `60`) |
+| `RETENTION_RUN_EVENTS_DAYS`, `RETENTION_UNSENT_ATTACHMENT_HOURS`, `RETENTION_DONE_JOBS_DAYS` | Retention (defaults `90`, `24`, `7`) |
+| `STORAGE_DRIVER`, `STORAGE_LOCAL_DIR`, `STORAGE_AZURE_CONTAINER_SAS_URL` | Attachment storage: `local` (default dir `./data/attachments`) or `azure` with a container SAS URL |
 
 **Sandbox / Docker socket.** Fix runs with `SANDBOX_DRIVER=docker` start sibling containers, so the API (or worker)
 container needs a Docker daemon: mount `/var/run/docker.sock` and add the socket's group (`group_add`), or set
 `DOCKER_HOST`. The socket grants root-equivalent access to the host, so it is **not** mounted by default (see the
 commented lines in `docker-compose.yml`); prefer a dedicated sandbox host or `SANDBOX_DRIVER=fly` in production.
+
+**Rotating the encryption key.** Stored OAuth tokens, notification targets and MCP server headers are encrypted
+with AES-256-GCM; each value records the id of the key that sealed it (values written before the key ring existed
+have no id and are tried against every key). To rotate: generate a new key, move the old one to
+`security.previous_encryption_keys`, set the new one as `security.encryption_key`, restart the API and worker, then run
+`npm run rotate-keys --workspace sdlc-admin` (add `-- --dry-run` to only count) to re-encrypt everything with the new
+key. Once it reports nothing left to re-encrypt, remove the old key. On Azure App Service a Key Vault reference
+(`@Microsoft.KeyVault(SecretUri=...)`) in the `SECURITY_ENCRYPTION_KEY` app setting also works without
+`encryption_key_vault_secret_uri`.
+
+**Guardrails.** Each fix run is capped by `run.max_tokens`, `run.max_wall_seconds` and `run.max_tool_calls`; only one
+run per project can be queued or running at a time (starting another returns 409 naming the active run). When the
+org's monthly token budget (Usage page) is used up, new chat messages and fix runs are refused with HTTP 402 until
+the next month (UTC) or until an admin raises the budget; replies and runs already in progress finish, while runs
+still queued fail with the same reason when they would start.
+
+**Security headers.** Every API response carries `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
+`Referrer-Policy: no-referrer`, `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'` (not on `/docs`),
+and `Strict-Transport-Security` outside development, including the streaming (SSE) chat endpoints.
+
+**Observability.** Every request gets a request id: a sane incoming `X-Request-Id` (letters, digits, `._:-`, up to
+128 chars) is reused, otherwise one is generated. It is echoed in the `X-Request-Id` response header, appears as
+`request_id` on every request log line, is stored on jobs the request enqueues (`jobs.request_id`) and is attached
+to the worker's log lines for those jobs (with `job_id`, `kind`, `attempt`). `GET /metrics` serves Prometheus text
+format (no client library): `http_requests_total` / `http_request_duration_seconds` by method, route and status,
+`sdlc_fix_runs_started_total`, `sdlc_fix_runs_finished_total{status}`, `sdlc_fix_run_duration_seconds`,
+`sdlc_fix_runs_recovered_total`, `sdlc_fix_runs_active`, `sdlc_model_tokens_total{provider,direction}`,
+`sdlc_model_calls_total`, `sdlc_chat_turns_total{outcome}`, `sdlc_job_queue_depth{status}`,
+`sdlc_jobs_processed_total{kind,outcome}`, `sdlc_maintenance_purged_total{table}` and process memory/uptime. Queue
+depth and active runs are read from the database at scrape time; the other counters are per process, so a standalone
+worker serves its own `/metrics` when `metrics.worker_port` is set. Set `metrics.token` and scrape with
+`Authorization: Bearer <token>`; without a token `/metrics` and `/ops/*` are open outside production and return 404
+in production. OpenTelemetry is not bundled (it would add dependencies): `src/observability/tracing.ts` exposes
+`setTracer()`, and jobs and model calls already run inside `withSpan()`, so an OTel adapter can be plugged in later.
+
+**Worker resilience.** Jobs get `job.max_attempts` attempts (default 3) with exponential backoff
+(`job.backoff_base_seconds` × 2^(attempt−1), capped at `job.backoff_max_seconds`). A job that fails its last attempt
+is kept with status `dead` (dead letter), logged at error level, and its abandon hook runs (e.g. the run is marked
+failed). List them with `GET /ops/jobs?status=dead` and requeue one with `POST /ops/jobs/{id}/retry` (same token as
+`/metrics`). Workers heartbeat their jobs and the runs they execute (`agent_runs.heartbeat_at`); on startup and every
+minute a worker requeues jobs whose lease (`worker.lease_seconds`, default 180) expired, and fails runs still marked
+active with no live heartbeat and no queued or running job, with a clear reason in the run log and chat.
+
+**Data retention and attachments.** The worker runs a maintenance pass on startup and every
+`maintenance.interval_minutes` (default 60; one worker at a time via an advisory lock). It deletes used or expired
+email tokens, expired or long-revoked sign-in sessions, expired OAuth states and `rate_limits` windows, attachments
+never sent after `retention.unsent_attachment_hours` (24), run progress events older than `retention.run_events_days`
+(90; the run rows and their summaries are kept), finished jobs older than `retention.done_jobs_days` (7) and blobs
+whose rows were deleted. Dead-lettered jobs are kept. New chat attachments are stored outside Postgres: `storage.driver:
+local` writes to `storage.local_dir` (default `./data/attachments`, relative to the API's working directory) and
+`storage.driver: azure` uses the Blob REST API with `storage.azure_container_sas_url` (a container SAS URL with read,
+create, write and delete rights). Attachments uploaded before migration `0005_ops.sql` are still read from the database.
+Shared-key and managed-identity auth for Azure Blob are future work.
 
 ## User flow
 

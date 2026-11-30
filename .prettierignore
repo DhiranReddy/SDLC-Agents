@@ -1,0 +1,13 @@
+node_modules/
+dist/
+build/
+out/
+.next/
+.next-*/
+coverage/
+playwright-report/
+test-results/
+package-lock.json
+next-env.d.ts
+*.tsbuildinfo
+config/

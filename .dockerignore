@@ -2,6 +2,9 @@
 **/node_modules
 **/.next
 **/.next-build
+**/.next-e2e
+**/playwright-report
+**/test-results
 **/dist
 **/*.tsbuildinfo
 **/next-env.d.ts

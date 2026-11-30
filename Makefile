@@ -32,10 +32,10 @@ api: ## Run the backend API with reload (http://localhost:8000)
 web: ## Run the frontend UI (http://localhost:3000)
 	cd $(UI_DIR) && npm run dev
 
-fmt: ## Format JavaScript / TypeScript
-	npx prettier --write "**/*.{js,jsx,ts,tsx,json}"
+fmt: ## Format with Prettier (opt-in; not enforced in CI)
+	npm run format
 
-lint: ## Type-check the Node.js workspaces
+lint: ## ESLint both workspaces
 	npm run lint
 
 test: ## Run backend and UI tests

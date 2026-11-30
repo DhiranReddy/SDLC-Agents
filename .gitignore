@@ -59,6 +59,9 @@ out/
 .next-build/
 next-env.d.ts
 *.tsbuildinfo
+.next-e2e/
+playwright-report/
+test-results/
 
 __pycache__/
 *.py[cod]
@@ -75,6 +78,7 @@ uv.lock
 # =====================================================================
 .pgdata/
 /data/
+sdlc-admin/data/
 /artifacts/
 *.log
 

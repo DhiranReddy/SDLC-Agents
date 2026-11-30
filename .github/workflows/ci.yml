@@ -75,6 +75,90 @@ jobs:
         env:
           NEXT_PUBLIC_API_URL: http://localhost:8000
 
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      # ESLint for both packages. Prettier is opt-in (`npm run format`) and not enforced here yet.
+      - name: ESLint
+        run: npm run lint
+
+  e2e:
+    name: End-to-end (Playwright, fake model)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: sdlc
+          POSTGRES_PASSWORD: sdlc
+          POSTGRES_DB: sdlc_e2e
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U sdlc -d sdlc_e2e"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      DATABASE_URL: postgresql://sdlc:sdlc@localhost:5432/sdlc_e2e
+      NEXT_TELEMETRY_DISABLED: "1"
+      # Playwright starts the API with AGENT_PROVIDER=fake, so no model keys are needed.
+      E2E_SKIP_SEED: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Generate throwaway security keys
+        run: |
+          encryption_key=$(openssl rand -base64 32)
+          jwt_secret=$(openssl rand -base64 48 | tr -d '\n')
+          echo "::add-mask::$encryption_key"
+          echo "::add-mask::$jwt_secret"
+          echo "SECURITY_ENCRYPTION_KEY=$encryption_key" >> "$GITHUB_ENV"
+          echo "SECURITY_JWT_SECRET=$jwt_secret" >> "$GITHUB_ENV"
+
+      - run: npm ci
+
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+        working-directory: sdlc-ui
+
+      - name: Apply database migrations
+        run: npm run migrate --workspace sdlc-admin
+
+      - name: Seed e2e data
+        run: npm run e2e:seed --workspace sdlc-admin
+
+      # Starts the fake Azure Boards server, the API (fake model) and the UI, then runs the suite (see sdlc-ui/playwright.config.ts).
+      - name: Playwright
+        run: npm run test:e2e --workspace sdlc-ui
+
+      - name: Upload Playwright report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: |
+            sdlc-ui/playwright-report
+            sdlc-ui/test-results
+          retention-days: 14
+
   docker:
     name: Docker image (${{ matrix.name }}, build only)
     runs-on: ubuntu-latest
