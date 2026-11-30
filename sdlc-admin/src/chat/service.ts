@@ -7,7 +7,9 @@ import { audit } from "../audit.js";
 import { inTransaction, pool } from "../db.js";
 import { AppError, badRequest, conflict, notFound } from "../errors.js";
 import type { AuthenticatedUser } from "../models.js";
-import { attachmentBlocks, attachmentNote, checkAttachmentCount, validateAttachment, type AttachmentUpload } from "./attachments.js";
+import { attachmentBlocks, attachmentContent, attachmentNote, checkAttachmentCount, storeAttachmentContent, validateAttachment, type AttachmentUpload } from "./attachments.js";
+import { removeQueuedBlobs } from "../storage/deletions.js";
+import { chatTurns } from "../observability/metrics.js";
 import { tryLockChatSession } from "./lock.js";
 import { resolveChatOptions } from "./options.js";
 import { nextPlanStatus, type PlanData, type PlanDecision } from "./plans.js";
@@ -170,8 +172,8 @@ async function modelHistory(sessionId: string): Promise<MessageParam[]> {
      ) recent ORDER BY id`,
     [sessionId, HISTORY_MESSAGES],
   );
-  const files = await pool.query<{ message_id: string; file_name: string; mime_type: string; content: Buffer }>(
-    "SELECT message_id, file_name, mime_type, content FROM chat_attachments WHERE message_id = ANY($1::bigint[]) ORDER BY created_at",
+  const files = await pool.query<{ message_id: string; file_name: string; mime_type: string; content: Buffer | null; storage_key: string | null }>(
+    "SELECT message_id, file_name, mime_type, content, storage_key FROM chat_attachments WHERE message_id = ANY($1::bigint[]) ORDER BY created_at",
     [history.rows.filter((row) => row.role === "user").map((row) => row.id)],
   );
   // Files cost tokens on every turn, so only the latest turns that carried files get their full content.
@@ -181,7 +183,9 @@ async function modelHistory(sessionId: string): Promise<MessageParam[]> {
   for (const row of history.rows) {
     const own = files.rows.filter((file) => file.message_id === row.id);
     const blocks: Anthropic.Messages.ContentBlockParam[] = [
-      ...(fullIds.has(row.id) ? attachmentBlocks(own) : attachmentNote(own)),
+      ...(fullIds.has(row.id)
+        ? attachmentBlocks(await Promise.all(own.map(async (file) => ({ ...file, content: await attachmentContent(file) }))))
+        : attachmentNote(own)),
       { type: "text", text: row.content },
     ];
     const last = messages[messages.length - 1];
@@ -367,6 +371,7 @@ async function runTurn(
   if (stopped) reply = said ? `${said}\n\n_Stopped._` : "_Stopped before replying._";
   else if (error) reply = `${said ? `${said}\n\n` : ""}Sorry, I couldn't complete that: ${error}`;
   else reply = said || "Done.";
+  chatTurns.inc({ outcome: stopped ? "stopped" : error ? "error" : "ok" });
   const assistant = await pool.query<{ id: string }>(
     `INSERT INTO chat_messages (session_id, role, content, model, data, input_tokens, output_tokens)
      VALUES ($1, 'assistant', $2, $3, $4, $5, $6) RETURNING id`,
@@ -413,32 +418,42 @@ export async function uploadAttachment(user: AuthenticatedUser, sessionId: strin
     [sessionId],
   );
   if (Number(pending.rows[0].count) >= MAX_PENDING_ATTACHMENTS) throw badRequest("Too many files are waiting to be sent; send or remove some first");
-  const result = await pool.query<AttachmentMeta>(
-    `INSERT INTO chat_attachments (session_id, uploaded_by_id, file_name, mime_type, size_bytes, content)
-     VALUES ($1, $2, $3, $4, $5, $6) RETURNING id, file_name, mime_type, size_bytes`,
-    [sessionId, user.id, file.file_name, file.mime_type, file.content.length, file.content],
-  );
-  return result.rows[0];
+  const storageKey = await storeAttachmentContent(sessionId, file.content, file.mime_type);
+  try {
+    const result = await pool.query<AttachmentMeta>(
+      `INSERT INTO chat_attachments (session_id, uploaded_by_id, file_name, mime_type, size_bytes, storage_key)
+       VALUES ($1, $2, $3, $4, $5, $6) RETURNING id, file_name, mime_type, size_bytes`,
+      [sessionId, user.id, file.file_name, file.mime_type, file.content.length, storageKey],
+    );
+    return result.rows[0];
+  } catch (error) {
+    await removeQueuedBlobs([storageKey]).catch(() => undefined);
+    throw error;
+  }
 }
 
 export async function getAttachment(user: AuthenticatedUser, attachmentId: string) {
-  const result = await pool.query<AttachmentMeta & { content: Buffer }>(
-    `SELECT a.id, a.file_name, a.mime_type, a.size_bytes, a.content FROM chat_attachments a
+  const result = await pool.query<AttachmentMeta & { content: Buffer | null; storage_key: string | null }>(
+    `SELECT a.id, a.file_name, a.mime_type, a.size_bytes, a.content, a.storage_key FROM chat_attachments a
      JOIN chat_sessions s ON s.id = a.session_id WHERE a.id = $1 AND s.user_id = $2`,
     [attachmentId, user.id],
   );
-  if (!result.rows[0]) throw notFound("Attachment not found");
-  return result.rows[0];
+  const row = result.rows[0];
+  if (!row) throw notFound("Attachment not found");
+  const { storage_key: _key, ...meta } = row;
+  return { ...meta, content: await attachmentContent(row) };
 }
 
 /** Removes a file that was uploaded but not sent yet. */
 export async function deleteAttachment(user: AuthenticatedUser, attachmentId: string): Promise<void> {
-  const result = await pool.query(
+  const result = await pool.query<{ storage_key: string | null }>(
     `DELETE FROM chat_attachments a USING chat_sessions s
-     WHERE a.id = $1 AND s.id = a.session_id AND s.user_id = $2 AND a.message_id IS NULL`,
+     WHERE a.id = $1 AND s.id = a.session_id AND s.user_id = $2 AND a.message_id IS NULL RETURNING a.storage_key`,
     [attachmentId, user.id],
   );
   if (!result.rowCount) throw notFound("Attachment not found or already sent");
+  const keys = result.rows.flatMap((row) => (row.storage_key ? [row.storage_key] : []));
+  if (keys.length) await removeQueuedBlobs(keys).catch(() => undefined);
 }
 
 // ---- Plans ---------------------------------------------------------------------------------

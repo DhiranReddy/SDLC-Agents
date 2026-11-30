@@ -83,7 +83,12 @@ services:
       USAGE_PRICES:
       MAIL_PROVIDER:
       SANDBOX_DRIVER:
+      STORAGE_DRIVER:
+      STORAGE_AZURE_CONTAINER_SAS_URL:
+      METRICS_TOKEN:
     volumes:
+      # Chat attachments for STORAGE_DRIVER=local (the default).
+      - attachments:/app/sdlc-admin/data/attachments
       - type: bind
         source: ./config/config.yaml
         target: /app/config/config.yaml
@@ -115,3 +120,4 @@ volumes:
   pgdata:
   redisdata:
   miniodata:
+  attachments:

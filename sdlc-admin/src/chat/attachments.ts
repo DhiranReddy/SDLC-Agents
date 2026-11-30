@@ -1,5 +1,7 @@
 import type Anthropic from "@anthropic-ai/sdk";
+import { randomUUID } from "node:crypto";
 import { badRequest } from "../errors.js";
+import { storage } from "../storage/index.js";
 
 export const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
 export const MAX_ATTACHMENTS_PER_MESSAGE = 5;
@@ -30,6 +32,7 @@ export interface AttachmentUpload {
  * as active content.
  */
 export function validateAttachment(input: AttachmentUpload): { file_name: string; mime_type: string; content: Buffer } {
+  // eslint-disable-next-line no-control-regex -- strip control characters from uploaded file names
   const fileName = input.file_name.trim().replace(/[\\/]/g, "_").replace(/[\x00-\x1f]/g, "").slice(0, 255);
   if (!fileName) throw badRequest("file_name is required");
   const base64 = input.data_base64.replace(/^data:[^,]*,/, "").replace(/\s/g, "");
@@ -55,6 +58,20 @@ export function validateAttachment(input: AttachmentUpload): { file_name: string
 
 export function checkAttachmentCount(count: number): void {
   if (count > MAX_ATTACHMENTS_PER_MESSAGE) throw badRequest(`Attach at most ${MAX_ATTACHMENTS_PER_MESSAGE} files per message`);
+}
+
+/** Writes an upload's bytes to blob storage; the row keeps only the returned key. */
+export async function storeAttachmentContent(sessionId: string, content: Buffer, mimeType: string): Promise<string> {
+  const key = `chat/${sessionId}/${randomUUID()}`;
+  await storage().put(key, content, mimeType);
+  return key;
+}
+
+/** Bytes of an attachment row: inline `content` for rows written before blob storage, else read from storage. */
+export async function attachmentContent(row: { content: Buffer | null; storage_key: string | null }): Promise<Buffer> {
+  if (row.content) return row.content;
+  if (!row.storage_key) throw new Error("attachment has no content");
+  return storage().get(row.storage_key);
 }
 
 /** Content blocks that show attachments to the model: images as images, text files inline. */

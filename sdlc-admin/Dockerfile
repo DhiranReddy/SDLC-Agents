@@ -35,7 +35,7 @@ COPY --from=build /app/sdlc-admin/dist sdlc-admin/dist
 # Applied on startup; resolved as dist/../migrations.
 COPY sdlc-admin/migrations sdlc-admin/migrations
 # config.ts looks for <repo root>/config/config.yaml, i.e. /app/config/config.yaml here.
-RUN mkdir -p /app/config && chown -R node:node /app/config
+RUN mkdir -p /app/config /app/sdlc-admin/data/attachments && chown -R node:node /app/config /app/sdlc-admin/data
 USER node
 WORKDIR /app/sdlc-admin
 EXPOSE 8000

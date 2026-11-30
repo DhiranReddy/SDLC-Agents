@@ -1,4 +1,5 @@
 import { pool, type Queryable } from "../db.js";
+import { observeRunStatus } from "../observability/runs.js";
 
 export type RunStatus =
   | "queued" | "cloning" | "preparing" | "fixing" | "verifying" | "pushing" | "needs_input"
@@ -30,6 +31,7 @@ export async function setRunStatus(runId: string, status: RunStatus, fields: Rec
     `UPDATE agent_runs SET ${sets.join(", ")} WHERE id = $1`,
     [runId, status, ...entries.map(([, value]) => (value !== null && typeof value === "object" && !(value instanceof Date) ? JSON.stringify(value) : value))],
   );
+  observeRunStatus(runId, status);
 }
 
 export async function postAssistantMessage(sessionId: string | null, content: string, runId: string | null = null, db: Queryable = pool): Promise<void> {
