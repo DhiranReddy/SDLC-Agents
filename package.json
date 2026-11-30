@@ -1,0 +1,25 @@
+{
+  "name": "agentic-sdlc",
+  "version": "0.1.0",
+  "private": true,
+  "engines": {
+    "node": ">=22"
+  },
+  "workspaces": [
+    "apps/api",
+    "apps/web",
+    "packages/sandbox"
+  ],
+  "scripts": {
+    "build": "npm run build --workspace @agentic-sdlc/sandbox && npm run build --workspace @agentic-sdlc/api && npm run build --workspace sdlc-web",
+    "test": "npm run build --workspace @agentic-sdlc/sandbox && npm run test --workspace @agentic-sdlc/api && npm run test --workspace @agentic-sdlc/sandbox",
+    "typecheck": "npm run build --workspace @agentic-sdlc/sandbox && npm run typecheck --workspace @agentic-sdlc/api && npm run typecheck --workspace @agentic-sdlc/sandbox && npm run typecheck --workspace sdlc-web",
+    "lint": "npm run typecheck"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "prettier": "^3.4.2",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.0"
+  }
+}
