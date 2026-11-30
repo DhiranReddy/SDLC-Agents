@@ -34,7 +34,8 @@ export interface ModelResponse {
 }
 
 export interface ModelProvider {
-  readonly id: ProviderId;
+  /** "fake" is the offline test model (see fake.ts); it is never listed in the model picker. */
+  readonly id: ProviderId | "fake";
   /** Runs one model call; throws AgentStopped when aborted and AppError for provider failures. */
   stream(turn: ModelTurn): Promise<ModelResponse>;
 }

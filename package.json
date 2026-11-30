@@ -13,7 +13,10 @@
     "build": "npm run build --workspace sdlc-admin && npm run build --workspace sdlc-ui",
     "test": "npm run test --workspace sdlc-admin && npm run test --workspace sdlc-ui",
     "typecheck": "npm run typecheck --workspace sdlc-admin && npm run typecheck --workspace sdlc-ui",
-    "lint": "npm run typecheck"
+    "lint": "npm run lint --workspaces",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test:e2e": "npm run test:e2e --workspace sdlc-ui"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
