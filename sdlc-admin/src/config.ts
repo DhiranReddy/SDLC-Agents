@@ -69,7 +69,7 @@ function readSecretsFile(file: string): unknown {
   try {
     return parseYaml(readFileSync(file, "utf8"));
   } catch (error) {
-    throw new Error(`Cannot parse ${file}: ${error instanceof Error ? error.message : String(error)}`);
+    throw new Error(`Cannot parse ${file}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
   }
 }
 
@@ -114,6 +114,8 @@ const settingsSchema = z.object({
   LOG_LEVEL: z.string().default("info"),
   API_HOST: z.string().default("0.0.0.0"),
   API_PORT: z.coerce.number().int().positive().default(8000),
+  // Largest request body accepted by most routes; attachment uploads and webhooks have their own larger limits.
+  API_BODY_LIMIT_KB: z.coerce.number().int().positive().default(1024),
   CORS_ORIGINS: csv(["http://localhost:3000"]),
   DATABASE_URL: z.string().default("postgresql://sdlc:sdlc@localhost:5432/sdlc"),
 
@@ -124,6 +126,10 @@ const settingsSchema = z.object({
   // 32 random bytes, base64. ENCRYPTION_KEY encrypts stored OAuth tokens; JWT_SECRET signs access tokens.
   SECURITY_ENCRYPTION_KEY: z.string().optional(),
   SECURITY_JWT_SECRET: z.string().optional(),
+  // Key ring: older encryption keys that can still decrypt (comma-separated / yaml list); `npm run rotate-keys` re-encrypts with the current key.
+  SECURITY_PREVIOUS_ENCRYPTION_KEYS: csv([]),
+  // Optional Azure Key Vault secret holding the encryption key (read with the host's managed identity); replaces encryption_key.
+  SECURITY_ENCRYPTION_KEY_VAULT_SECRET_URI: z.string().url().optional(),
 
   // Sessions: short-lived access token, rotating refresh token with idle and absolute lifetimes.
   SESSION_ACCESS_TTL_MINUTES: z.coerce.number().int().positive().default(15),
@@ -192,6 +198,8 @@ const settingsSchema = z.object({
   RUN_MAX_TOKENS: z.coerce.number().int().positive().default(2_000_000),
   RUN_MAX_WALL_SECONDS: z.coerce.number().int().positive().default(3600),
   RUN_MAX_AGENT_STEPS: z.coerce.number().int().positive().default(80),
+  // Tool calls allowed across all attempts of one fix run.
+  RUN_MAX_TOOL_CALLS: z.coerce.number().int().positive().default(300),
   RUN_MAX_ATTEMPTS: z.coerce.number().int().positive().default(3),
   RUN_MAX_PER_USER_PER_DAY: z.coerce.number().int().positive().default(25),
   WORKER_CONCURRENCY: z.coerce.number().int().positive().default(2),
@@ -199,6 +207,28 @@ const settingsSchema = z.object({
   WORKER_ENABLED: z.preprocess((value) => value === undefined ? undefined : String(value) === "true", z.boolean()).default(true),
   // Where repositories are cloned during a run; defaults to <OS temp>/sdlc-agent.
   WORKSPACE_DIR: z.string().optional(),
+  // Background jobs: default attempts per job, exponential backoff between attempts (base * 2^(attempt-1), capped).
+  JOB_MAX_ATTEMPTS: z.coerce.number().int().positive().default(3),
+  JOB_BACKOFF_BASE_SECONDS: z.coerce.number().positive().default(30),
+  JOB_BACKOFF_MAX_SECONDS: z.coerce.number().positive().default(3600),
+  // A job or run whose worker heartbeat is older than this is treated as abandoned and recovered.
+  WORKER_LEASE_SECONDS: z.coerce.number().int().positive().default(180),
+
+  // Observability: bearer token for GET /metrics and /ops/*; when unset they are only served outside production.
+  METRICS_TOKEN: z.string().optional(),
+  // When set, a standalone worker (`npm run worker`) serves its own /metrics on this port.
+  METRICS_WORKER_PORT: z.coerce.number().int().positive().optional(),
+
+  // Data retention, applied by the hourly maintenance job in the worker.
+  MAINTENANCE_INTERVAL_MINUTES: z.coerce.number().positive().default(60),
+  RETENTION_RUN_EVENTS_DAYS: z.coerce.number().int().positive().default(90),
+  RETENTION_UNSENT_ATTACHMENT_HOURS: z.coerce.number().positive().default(24),
+  RETENTION_DONE_JOBS_DAYS: z.coerce.number().int().positive().default(7),
+
+  // Chat attachment storage: "local" (STORAGE_LOCAL_DIR) or "azure" (a container SAS URL with read/write/delete rights).
+  STORAGE_DRIVER: z.enum(["local", "azure"]).default("local"),
+  STORAGE_LOCAL_DIR: z.string().default("./data/attachments"),
+  STORAGE_AZURE_CONTAINER_SAS_URL: z.string().url().optional(),
 
   // Development only: enables POST /auth/dev-login so the API can be used without Google.
   DEV_LOGIN_ENABLED: z.preprocess((value) => value === undefined ? undefined : String(value) === "true", z.boolean()).default(true),
