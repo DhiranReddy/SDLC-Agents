@@ -9,10 +9,17 @@ export interface SandboxSpec {
   pids_limit?: number;
   disk_mb?: number;
   timeout_seconds?: number;
-  allow_network?: boolean;
-  egress_allowlist?: string[];
+  /** "none" (default) blocks all traffic; "open" allows outbound traffic so dependencies can be installed. */
+  network?: "none" | "open";
   env?: Record<string, string>;
   labels?: Record<string, string>;
+}
+
+export interface CopyOptions {
+  /** Top-level or nested directory/file names to skip, e.g. [".git", "node_modules"]. */
+  exclude?: string[];
+  /** Copy only these repository-relative paths instead of the whole directory. */
+  only?: string[];
 }
 
 export interface ExecResult {
@@ -37,31 +44,27 @@ export interface SandboxDriver {
     command: string[],
     options?: { timeout_seconds?: number; workdir?: string },
   ): Promise<ExecResult>;
-  putDirectory(handle: SandboxHandle, localPath: string, remotePath: string): Promise<void>;
+  putDirectory(handle: SandboxHandle, localPath: string, remotePath: string, options?: CopyOptions): Promise<void>;
   getDirectory(handle: SandboxHandle, remotePath: string, localPath: string): Promise<void>;
   destroy(handle: SandboxHandle): Promise<void>;
   close?(): Promise<void>;
 }
 
-export function validateSpec(spec: SandboxSpec): Required<Pick<SandboxSpec, "workdir" | "cpu_limit" | "memory_mb" | "pids_limit" | "disk_mb" | "timeout_seconds" | "allow_network" | "egress_allowlist" | "env" | "labels">> {
+export function validateSpec(spec: SandboxSpec): Required<Pick<SandboxSpec, "workdir" | "cpu_limit" | "memory_mb" | "pids_limit" | "disk_mb" | "timeout_seconds" | "network" | "env" | "labels">> {
   const workdir = spec.workdir ?? "/workspace";
   if (!workdir.startsWith("/") || workdir.includes("\0")) {
     throw new TypeError("workdir must be an absolute POSIX path");
   }
-  const allowNetwork = spec.allow_network ?? false;
-  const allowlist = spec.egress_allowlist ?? [];
-  if (allowNetwork && allowlist.length === 0) {
-    throw new TypeError("allow_network=true requires a non-empty egress_allowlist; unrestricted egress is not permitted");
-  }
+  const network = spec.network ?? "none";
+  if (network !== "none" && network !== "open") throw new TypeError(`unsupported sandbox network mode ${JSON.stringify(network)}`);
   return {
     workdir,
     cpu_limit: spec.cpu_limit ?? 2,
     memory_mb: spec.memory_mb ?? 4096,
-    pids_limit: spec.pids_limit ?? 512,
+    pids_limit: spec.pids_limit ?? 1024,
     disk_mb: spec.disk_mb ?? 8192,
     timeout_seconds: spec.timeout_seconds ?? 1800,
-    allow_network: allowNetwork,
-    egress_allowlist: allowlist,
+    network,
     env: spec.env ?? {},
     labels: spec.labels ?? {},
   };

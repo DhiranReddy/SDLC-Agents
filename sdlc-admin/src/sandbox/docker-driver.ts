@@ -6,7 +6,7 @@ import path from "node:path";
 import { Readable, Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { extract, pack, type Pack } from "tar-stream";
-import type { ExecResult, SandboxDriver, SandboxHandle, SandboxSpec } from "./base.js";
+import type { CopyOptions, ExecResult, SandboxDriver, SandboxHandle, SandboxSpec } from "./base.js";
 import { SandboxError, SandboxTimeout, validateSpec } from "./base.js";
 
 interface ContainerRecord {
@@ -25,9 +25,7 @@ export class DockerDriver implements SandboxDriver {
 
   async create(spec: SandboxSpec): Promise<SandboxHandle> {
     const value = validateSpec(spec);
-    if (value.allow_network) {
-      throw new SandboxError("DockerDriver cannot enforce an egress allowlist; network access is refused");
-    }
+    await this.ensureImage(spec.image);
     const name = `sdlc-run-${randomUUID().replaceAll("-", "").slice(0, 12)}`;
     const options: Docker.ContainerCreateOptions = {
       Image: spec.image,
@@ -40,7 +38,7 @@ export class DockerDriver implements SandboxDriver {
       Labels: { app: "agentic-sdlc", ...value.labels },
       User: "1000:1000",
       HostConfig: {
-        NetworkMode: value.allow_network ? "bridge" : "none",
+        NetworkMode: value.network === "open" ? "bridge" : "none",
         ReadonlyRootfs: true,
         Privileged: false,
         CapDrop: ["ALL"],
@@ -125,26 +123,38 @@ export class DockerDriver implements SandboxDriver {
     };
   }
 
-  async putDirectory(handle: SandboxHandle, localPath: string, remotePath: string): Promise<void> {
+  async putDirectory(handle: SandboxHandle, localPath: string, remotePath: string, options: CopyOptions = {}): Promise<void> {
     const root = await realpath(localPath);
     const archive = pack();
     const container = this.requireContainer(handle).container;
     const put = container.putArchive(Readable.from(archive), { path: remotePath });
     const fs = await import("node:fs/promises");
-    const entries = await fs.readdir(root, { withFileTypes: true });
+    const exclude = new Set(options.exclude ?? []);
     try {
       await Promise.all([
         put,
         (async () => {
-          for (const entry of entries) {
-            const source = path.join(root, entry.name);
-            const info = await lstat(source);
-            if (info.isSymbolicLink()) continue;
-            if (info.isDirectory()) {
-              archive.entry({ name: entry.name, type: "directory", mode: info.mode }, Buffer.alloc(0));
-              await addDirectory(archive, source, entry.name);
-            } else if (info.isFile()) {
-              await addFile(archive, source, entry.name, info.mode);
+          if (options.only) {
+            for (const relative of options.only) {
+              const name = relative.replaceAll("\\", "/");
+              if (name.startsWith("/") || name.split("/").includes("..")) continue;
+              const source = path.join(root, name);
+              const info = await lstat(source).catch(() => null);
+              if (info?.isFile()) await addFile(archive, source, name, info.mode);
+            }
+          } else {
+            const entries = await fs.readdir(root, { withFileTypes: true });
+            for (const entry of entries) {
+              if (exclude.has(entry.name)) continue;
+              const source = path.join(root, entry.name);
+              const info = await lstat(source);
+              if (info.isSymbolicLink()) continue;
+              if (info.isDirectory()) {
+                archive.entry({ name: entry.name, type: "directory", mode: info.mode }, Buffer.alloc(0));
+                await addDirectory(archive, source, entry.name, exclude);
+              } else if (info.isFile()) {
+                await addFile(archive, source, entry.name, info.mode);
+              }
             }
           }
           archive.finalize();
@@ -206,6 +216,25 @@ export class DockerDriver implements SandboxDriver {
     for (const [id] of this.containers) await this.destroy({ id, driver: this.name, workdir: "/workspace" });
   }
 
+  private async ensureImage(image: string): Promise<void> {
+    try {
+      await this.docker.getImage(image).inspect();
+      return;
+    } catch (error) {
+      if ((error as { statusCode?: number }).statusCode !== 404) {
+        throw new SandboxError(`Docker is not available: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    try {
+      const stream = await this.docker.pull(image);
+      await new Promise<void>((resolve, reject) => {
+        this.docker.modem.followProgress(stream, (error: Error | null) => (error ? reject(error) : resolve()));
+      });
+    } catch (error) {
+      throw new SandboxError(`could not pull sandbox image ${image}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
   private requireContainer(handle: SandboxHandle): ContainerRecord {
     if (handle.driver !== this.name) throw new SandboxError(`handle belongs to ${handle.driver}, not ${this.name}`);
     const container = this.containers.get(handle.id);
@@ -214,17 +243,18 @@ export class DockerDriver implements SandboxDriver {
   }
 }
 
-async function addDirectory(archive: Pack, directory: string, prefix: string): Promise<void> {
+async function addDirectory(archive: Pack, directory: string, prefix: string, exclude: Set<string>): Promise<void> {
   const fs = await import("node:fs/promises");
   const entries = await fs.readdir(directory, { withFileTypes: true });
   for (const entry of entries) {
+    if (exclude.has(entry.name)) continue;
     const source = path.join(directory, entry.name);
     const info = await lstat(source);
     if (info.isSymbolicLink()) continue;
     const name = path.posix.join(prefix, entry.name);
     if (info.isDirectory()) {
       archive.entry({ name, type: "directory", mode: info.mode }, Buffer.alloc(0));
-      await addDirectory(archive, source, name);
+      await addDirectory(archive, source, name, exclude);
     } else if (info.isFile()) {
       await addFile(archive, source, name, info.mode);
     }

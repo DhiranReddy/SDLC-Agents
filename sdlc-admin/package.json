@@ -1,5 +1,5 @@
 {
-  "name": "@agentic-sdlc/api",
+  "name": "sdlc-admin",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -8,23 +8,33 @@
     "build": "tsc -p tsconfig.json",
     "start": "node dist/main.js",
     "migrate": "tsx src/migrate.ts",
-    "seed": "tsx src/seed.ts",
-    "test": "tsx --test src/*.test.ts",
-    "typecheck": "tsc --noEmit -p tsconfig.json",
-    "lint": "tsc --noEmit -p tsconfig.json"
+    "test": "tsx --test tests/*.test.ts tests/*/*.test.ts",
+    "typecheck": "tsc -p tsconfig.test.json",
+    "lint": "tsc -p tsconfig.test.json",
+    "worker": "tsx src/worker.ts",
+    "start:worker": "node dist/worker.js"
   },
   "dependencies": {
-    "@agentic-sdlc/sandbox": "0.1.0",
-    "@langchain/langgraph": "^1.0.0",
+    "@anthropic-ai/sdk": "^1.14.0",
+    "@fastify/cookie": "^11.1.5",
     "@fastify/cors": "^10.0.2",
+    "@fastify/swagger": "^9.9.5",
+    "@fastify/swagger-ui": "^5.2.6",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "dockerode": "^4.0.2",
     "dotenv": "^16.4.7",
     "fastify": "^5.2.1",
-    "ioredis": "^5.4.2",
+    "fastify-type-provider-zod": "^4.0.2",
     "jose": "^5.9.6",
     "pg": "^8.13.1",
+    "pino": "^10.4.0",
+    "tar-stream": "^3.1.7",
+    "yaml": "^2.9.1",
     "zod": "^3.24.1"
   },
   "devDependencies": {
-    "@types/pg": "^8.11.10"
+    "@types/dockerode": "^3.3.32",
+    "@types/pg": "^8.11.10",
+    "@types/tar-stream": "^3.1.3"
   }
 }

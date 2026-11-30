@@ -1,12 +1,87 @@
 import { z } from "zod";
 import dotenv from "dotenv";
 import path from "node:path";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { parse as parseYaml } from "yaml";
+
+// All secrets live in config/config.yaml at the repository root (git-ignored); SECRETS_FILE overrides the location.
+// Precedence: real environment variables, then config.yaml, then .env.
+export const SECRETS_FILE = process.env.SECRETS_FILE
+  ?? path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../config/config.yaml");
+
+type Section = Record<string, unknown>;
+const placeholder = /^<.*>$/;
+
+function isSection(value: unknown): value is Section {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+export function databaseUrl(db: Section): string {
+  const text = (key: string) => (db[key] === undefined || db[key] === null ? "" : String(db[key]));
+  const user = encodeURIComponent(text("user").trim());
+  const password = text("password") ? `:${encodeURIComponent(text("password"))}` : "";
+  const host = text("host").trim() || "localhost";
+  const port = text("port").trim() || "5432";
+  const name = encodeURIComponent(text("name").trim());
+  return `postgresql://${user ? `${user}${password}@` : ""}${host}:${port}/${name}`;
+}
+
+// Maps config.yaml to setting names: `database` builds DATABASE_URL; `google.client_id` becomes GOOGLE_CLIENT_ID.
+// Empty and `<placeholder>` values are skipped, so that feature stays "not configured".
+export function secretsToEnv(doc: unknown): Record<string, string> {
+  const env: Record<string, string> = {};
+  if (!isSection(doc)) return env;
+  for (const [section, values] of Object.entries(doc)) {
+    if (!isSection(values)) continue;
+    if (section === "database") {
+      env.DATABASE_URL = databaseUrl(values);
+      continue;
+    }
+    for (const [key, value] of Object.entries(values)) {
+      if (value === null || value === undefined || value === "" || typeof value === "object") continue;
+      if (typeof value === "string" && placeholder.test(value.trim())) continue;
+      env[`${section}_${key}`.toUpperCase()] = String(value);
+    }
+  }
+  return env;
+}
+
+/** Sections the API cannot start without; placeholders elsewhere only disable that integration. */
+export const REQUIRED_SECTIONS = ["database", "security"] as const;
+
+// Required entries still holding a `<placeholder>` value.
+export function unfilledSecrets(doc: unknown): string[] {
+  if (!isSection(doc)) return [];
+  return Object.entries(doc).flatMap(([section, values]) =>
+    isSection(values) && (REQUIRED_SECTIONS as readonly string[]).includes(section)
+      ? Object.entries(values)
+        .filter(([, value]) => typeof value === "string" && placeholder.test(value.trim()))
+        .map(([key]) => `${section}.${key}`)
+      : [],
+  );
+}
+
+function readSecretsFile(file: string): unknown {
+  if (!existsSync(file)) return undefined;
+  try {
+    return parseYaml(readFileSync(file, "utf8"));
+  } catch (error) {
+    throw new Error(`Cannot parse ${file}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+const secrets = readSecretsFile(SECRETS_FILE);
+export const secretsFileFound = existsSync(SECRETS_FILE);
+export const missingSecrets = unfilledSecrets(secrets);
+for (const [name, value] of Object.entries(secretsToEnv(secrets))) {
+  if (process.env[name] === undefined) process.env[name] = value;
+}
 
 for (const candidate of [
   path.resolve(process.cwd(), ".env"),
-  path.resolve(process.cwd(), "../../.env"),
-  path.resolve(process.cwd(), "apps/api/.env"),
+  path.resolve(process.cwd(), "../.env"),
+  path.resolve(process.cwd(), "sdlc-admin/.env"),
 ]) {
   if (existsSync(candidate)) {
     dotenv.config({ path: candidate });
@@ -31,6 +106,7 @@ const csv = (fallback: string[]) =>
     z.array(z.string()),
   );
 
+// Each setting maps to config/config.yaml as <section>.<key>, e.g. GOOGLE_CLIENT_ID -> google.client_id.
 const settingsSchema = z.object({
   ENVIRONMENT: z.enum(["development", "staging", "production"]).default("development"),
   LOG_LEVEL: z.string().default("info"),
@@ -38,37 +114,78 @@ const settingsSchema = z.object({
   API_PORT: z.coerce.number().int().positive().default(8000),
   CORS_ORIGINS: csv(["http://localhost:3000"]),
   DATABASE_URL: z.string().default("postgresql://sdlc:sdlc@localhost:5432/sdlc"),
-  REDIS_URL: z.string().default("redis://localhost:6379/0"),
-  S3_ENDPOINT_URL: z.string().optional(),
-  S3_REGION: z.string().default("us-east-1"),
-  S3_BUCKET: z.string().default("sdlc-artifacts"),
-  S3_ACCESS_KEY_ID: z.string().optional(),
-  S3_SECRET_ACCESS_KEY: z.string().optional(),
-  DEV_USER_EMAIL: z.string().email().default("dev@example.com"),
+
+  // Public URLs: OAuth callbacks are built from APP_PUBLIC_URL; browsers are sent back to APP_FRONTEND_URL.
+  APP_PUBLIC_URL: z.string().url().default("http://localhost:8000"),
+  APP_FRONTEND_URL: z.string().url().default("http://localhost:3000"),
+
+  // 32 random bytes, base64. ENCRYPTION_KEY encrypts stored OAuth tokens; JWT_SECRET signs access tokens.
+  SECURITY_ENCRYPTION_KEY: z.string().optional(),
+  SECURITY_JWT_SECRET: z.string().optional(),
+
+  // Sessions: short-lived access token, rotating refresh token with idle and absolute lifetimes.
+  SESSION_ACCESS_TTL_MINUTES: z.coerce.number().int().positive().default(15),
+  SESSION_REFRESH_IDLE_DAYS: z.coerce.number().int().positive().default(7),
+  SESSION_REFRESH_MAX_DAYS: z.coerce.number().int().positive().default(30),
+  // Refresh-token cookie. Use "none" (requires https) when the frontend and API are on different sites.
+  SESSION_COOKIE_SAMESITE: z.enum(["lax", "strict", "none"]).default("lax"),
+  SESSION_COOKIE_DOMAIN: z.string().optional(),
+
+  GOOGLE_CLIENT_ID: z.string().optional(),
+  GOOGLE_CLIENT_SECRET: z.string().optional(),
+  GITHUB_OAUTH_CLIENT_ID: z.string().optional(),
+  GITHUB_OAUTH_CLIENT_SECRET: z.string().optional(),
+  // Microsoft Entra ID app with the Azure DevOps delegated permission (covers Repos and Boards).
+  AZURE_DEVOPS_OAUTH_TENANT_ID: z.string().default("organizations"),
+  AZURE_DEVOPS_OAUTH_CLIENT_ID: z.string().optional(),
+  AZURE_DEVOPS_OAUTH_CLIENT_SECRET: z.string().optional(),
+  // Atlassian OAuth 2.0 (3LO) app for Jira Cloud.
+  ATLASSIAN_OAUTH_CLIENT_ID: z.string().optional(),
+  ATLASSIAN_OAUTH_CLIENT_SECRET: z.string().optional(),
+
+  ANTHROPIC_API_KEY: z.string().optional(),
+  ANTHROPIC_MODEL: z.string().default("claude-opus-5"),
+  ANTHROPIC_MAX_OUTPUT_TOKENS: z.coerce.number().int().positive().default(16_000),
+
+  // Outlook mail through Microsoft Graph (app-only Mail.Send) and Gmail through the Gmail API.
+  OUTLOOK_TENANT_ID: z.string().optional(),
+  OUTLOOK_CLIENT_ID: z.string().optional(),
+  OUTLOOK_CLIENT_SECRET: z.string().optional(),
+  OUTLOOK_SENDER: z.string().optional(),
+  GMAIL_CLIENT_ID: z.string().optional(),
+  GMAIL_CLIENT_SECRET: z.string().optional(),
+  GMAIL_REFRESH_TOKEN: z.string().optional(),
+  GMAIL_SENDER: z.string().optional(),
+
+  // Shared secrets configured on repository webhooks (GitHub) and service hooks (Azure DevOps).
+  WEBHOOKS_GITHUB_SECRET: z.string().optional(),
+  WEBHOOKS_AZURE_DEVOPS_SECRET: z.string().optional(),
+
   SANDBOX_DRIVER: z.enum(["docker", "fly"]).default("docker"),
-  SANDBOX_IMAGE: z.string().default("node:22-bookworm"),
   SANDBOX_CPU_LIMIT: z.coerce.number().positive().default(2),
   SANDBOX_MEMORY_MB: z.coerce.number().int().positive().default(4096),
-  SANDBOX_TIMEOUT_SECONDS: z.coerce.number().int().positive().default(1800),
-  SANDBOX_EGRESS_ALLOWLIST: csv([
-    "github.com",
-    "api.github.com",
-    "codeload.github.com",
-    "api.anthropic.com",
-  ]),
+  SANDBOX_DISK_MB: z.coerce.number().int().positive().default(8192),
+  // "none" blocks all network access; "open" allows it so dependencies can be installed.
+  // Production should use "open" only behind an egress allowlist proxy.
+  SANDBOX_NETWORK: z.enum(["none", "open"]).default("open"),
+  SANDBOX_COMMAND_TIMEOUT_SECONDS: z.coerce.number().int().positive().default(900),
   FLY_API_TOKEN: z.string().optional(),
   FLY_APP_NAME: z.string().optional(),
   FLY_REGION: z.string().default("iad"),
+
   RUN_MAX_TOKENS: z.coerce.number().int().positive().default(2_000_000),
   RUN_MAX_WALL_SECONDS: z.coerce.number().int().positive().default(3600),
-  RUN_MAX_REPO_MB: z.coerce.number().positive().default(512),
-  GITHUB_APP_ID: z.string().optional(),
-  GITHUB_APP_SLUG: z.string().optional(),
-  GITHUB_APP_PRIVATE_KEY: z.string().optional(),
-  GITHUB_APP_WEBHOOK_SECRET: z.string().optional(),
-  ANTHROPIC_API_KEY: z.string().optional(),
-  ANALYSIS_MODEL: z.string().default("claude-opus-5"),
-  ANALYSIS_EFFORT: z.enum(["low", "medium", "high", "xhigh", "max"]).default("xhigh"),
+  RUN_MAX_AGENT_STEPS: z.coerce.number().int().positive().default(80),
+  RUN_MAX_ATTEMPTS: z.coerce.number().int().positive().default(3),
+  RUN_MAX_PER_USER_PER_DAY: z.coerce.number().int().positive().default(25),
+  WORKER_CONCURRENCY: z.coerce.number().int().positive().default(2),
+  // Run the job worker inside the API process (simple setups); set false and run `npm run worker` separately in production.
+  WORKER_ENABLED: z.preprocess((value) => value === undefined ? undefined : String(value) === "true", z.boolean()).default(true),
+  // Where repositories are cloned during a run; defaults to <OS temp>/sdlc-agent.
+  WORKSPACE_DIR: z.string().optional(),
+
+  // Development only: enables POST /auth/dev-login so the API can be used without Google.
+  DEV_LOGIN_ENABLED: z.preprocess((value) => value === undefined ? undefined : String(value) === "true", z.boolean()).default(true),
 });
 
 export type Settings = z.infer<typeof settingsSchema>;

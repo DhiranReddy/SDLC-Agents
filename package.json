@@ -6,14 +6,13 @@
     "node": ">=22"
   },
   "workspaces": [
-    "apps/api",
-    "apps/web",
-    "packages/sandbox"
+    "sdlc-admin",
+    "sdlc-ui"
   ],
   "scripts": {
-    "build": "npm run build --workspace @agentic-sdlc/sandbox && npm run build --workspace @agentic-sdlc/api && npm run build --workspace sdlc-web",
-    "test": "npm run build --workspace @agentic-sdlc/sandbox && npm run test --workspace @agentic-sdlc/api && npm run test --workspace @agentic-sdlc/sandbox",
-    "typecheck": "npm run build --workspace @agentic-sdlc/sandbox && npm run typecheck --workspace @agentic-sdlc/api && npm run typecheck --workspace @agentic-sdlc/sandbox && npm run typecheck --workspace sdlc-web",
+    "build": "npm run build --workspace sdlc-admin && npm run build --workspace sdlc-ui",
+    "test": "npm run test --workspace sdlc-admin",
+    "typecheck": "npm run typecheck --workspace sdlc-admin && npm run typecheck --workspace sdlc-ui",
     "lint": "npm run typecheck"
   },
   "devDependencies": {

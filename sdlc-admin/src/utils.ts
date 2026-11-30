@@ -35,3 +35,41 @@ export function asIso(value: Date | string | null): string | null {
   if (value === null) return null;
   return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
 }
+
+/** Converts a glob ("**" any depth, "*" within a segment, "?" one char) to a full-path regular expression. */
+export function globToRegExp(glob: string): RegExp {
+  let pattern = "";
+  for (let index = 0; index < glob.length; index++) {
+    const char = glob[index];
+    if (char === "*" && glob[index + 1] === "*") {
+      const slash = glob[index + 2] === "/";
+      pattern += slash ? "(?:.*/)?" : ".*";
+      index += slash ? 2 : 1;
+    } else if (char === "*") {
+      pattern += "[^/]*";
+    } else if (char === "?") {
+      pattern += "[^/]";
+    } else {
+      pattern += char.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+    }
+  }
+  return new RegExp(`^${pattern}$`);
+}
+
+export function matchesAny(filePath: string, globs: string[]): string | null {
+  return globs.find((glob) => globToRegExp(glob).test(filePath)) ?? null;
+}
+
+/** Feature branch for a fix: ai-fix/<ticket>-<summary>. */
+export function fixBranchName(ticketId: string, title: string, suffix?: number): string {
+  const ticket = ticketId.replace(/[^A-Za-z0-9_-]/g, "") || "ticket";
+  return `ai-fix/${ticket}-${slugify(title, 40)}${suffix && suffix > 1 ? `-${suffix}` : ""}`;
+}
+
+export function truncate(text: string, max: number): string {
+  return text.length <= max ? text : `${text.slice(0, max)}\n…[truncated ${text.length - max} characters]`;
+}
+
+export function tail(text: string, max: number): string {
+  return text.length <= max ? text : `…[${text.length - max} earlier characters omitted]\n${text.slice(-max)}`;
+}

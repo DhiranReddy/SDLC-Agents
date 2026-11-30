@@ -1,155 +1,154 @@
-import { randomUUID } from "node:crypto";
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { FastifyInstance } from "fastify";
+import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
-import { authenticate } from "../auth.js";
-import { pool } from "../db.js";
+import { authenticate, currentUser, requireRole } from "../auth/middleware.js";
+import { adminRoles } from "../models.js";
+import { connectTicketSystem, listProjects, onboardProject } from "../projects.js";
+import { providers } from "../scm/repository-url.js";
+import { ticketProviders } from "../tickets/common.js";
+import { fetchTicket } from "../tickets/service.js";
+import { isSafeBranchName } from "../utils.js";
+import { bearer, errorResponse } from "./auth.js";
 
-const uuid = z.string().uuid();
-const pagination = z.object({
-  limit: z.coerce.number().int().min(1).default(50),
-  offset: z.coerce.number().int().min(0).default(0),
-  include_inactive: z.union([
-    z.boolean(),
-    z.enum(["true", "false"]).transform((value) => value === "true"),
-  ]).default(false),
+const branchName = z.string().trim().min(1).max(255).refine(isSafeBranchName, { message: "invalid git branch name" });
+const command = z.string().trim().max(2000).nullable().optional();
+
+const onboardBody = z.object({
+  project_name: z.string().trim().min(1).max(200),
+  description: z.string().trim().max(2000).optional(),
+  provider: z.enum(providers).describe("github or azure_devops (connect the account first via /connections/{provider}/authorize)"),
+  repository_url: z.string().trim().min(1).max(500).describe("https://github.com/<owner>/<repo> or https://dev.azure.com/<org>/<project>/_git/<repo>"),
+  branches: z.array(branchName).min(1).max(20).refine((items) => new Set(items).size === items.length, { message: "branches must be unique" }),
+  default_branch: branchName.optional().describe("Base branch fixes start from and PRs target, e.g. dev (defaults to the first branch)"),
+  run_config: z.object({
+    image: z.string().trim().max(300).optional().describe("Sandbox container image, e.g. node:20-bookworm"),
+    working_dir: z.string().trim().max(300).optional().describe("Sub-directory for monorepos"),
+    install: command,
+    build: command,
+    lint: command,
+    test: command,
+  }).optional().describe("Overrides for the auto-detected toolchain (any language)"),
+  policy: z.object({
+    max_files_changed: z.number().int().min(1).max(500).optional(),
+    max_lines_changed: z.number().int().min(1).max(50_000).optional(),
+    protected_paths: z.array(z.string().max(300)).max(100).optional().describe("Globs the agent must not modify, e.g. db/migrations/**"),
+    max_attempts: z.number().int().min(1).max(5).optional(),
+  }).optional(),
+}).refine((body) => !body.default_branch || body.branches.includes(body.default_branch), {
+  message: "default_branch must be one of branches",
+  path: ["default_branch"],
 });
-const createProjectSchema = z.object({
-  name: z.string().min(1).max(200),
-  repo_owner: z.string().min(1).max(200),
-  repo_name: z.string().min(1).max(200),
-  default_base_branch: z.string().default("main"),
-  branch_template: z.string().default("feat/{{run_id}}-{{slug}}"),
-  github_installation_id: z.number().int().positive().nullable().optional(),
+
+const projectOut = z.object({
+  id: z.string().uuid(),
+  name: z.string(),
+  description: z.string().nullable(),
+  default_branch: z.string(),
+  created_at: z.string(),
+  repository: z.object({
+    provider: z.enum(providers),
+    url: z.string(),
+    owner: z.string(),
+    azure_project: z.string().nullable(),
+    name: z.string(),
+    branches: z.array(z.string()),
+  }),
+  ticket_system: z.object({ provider: z.enum(ticketProviders), site_url: z.string(), project_key: z.string() }).nullable(),
+  run_config: z.unknown().describe("Detected toolchain: stack, languages, sandbox image, install/build/lint/test commands"),
+  policy: z.unknown().describe("Agent limits: max files/lines changed, protected paths, max attempts"),
 });
-const updateProjectSchema = z.object({
-  name: z.string().max(200).nullable().optional(),
-  default_base_branch: z.string().max(200).nullable().optional(),
-  branch_template: z.string().max(300).nullable().optional(),
-  is_active: z.boolean().nullable().optional(),
-}).strict();
 
-function user(request: FastifyRequest) {
-  if (!request.user) throw new Error("Authentication hook did not set a user");
-  return request.user;
-}
+const ticketIntegrationBody = z.object({
+  project_id: z.string().uuid(),
+  provider: z.enum(ticketProviders).describe("jira (needs the Atlassian connection) or azure_boards (needs the Azure DevOps connection)"),
+  project_key: z.string().trim().min(1).max(200).describe("Jira project key (e.g. BUG) or Azure DevOps project name"),
+  jira_site: z.string().trim().max(300).optional().describe("Jira site URL or cloud id; optional when your Atlassian account has one site"),
+  azure_organization: z.string().trim().max(200).optional().describe("Azure DevOps organization; defaults to the repository's organization"),
+  acceptance_criteria_field: z.string().trim().max(200).optional().describe("Jira custom field id (auto-detected by name when omitted) or Azure field reference name"),
+});
 
-function projectOut<T extends Record<string, unknown>>(project: T): T & { full_name: string } {
-  return { ...project, full_name: `${String(project.repo_owner)}/${String(project.repo_name)}` };
-}
+const ticketOut = z.object({
+  id: z.string().uuid(),
+  project_id: z.string().uuid(),
+  project_name: z.string(),
+  fetched_at: z.string(),
+  details: z.object({
+    provider: z.enum(ticketProviders),
+    ticket_id: z.string(),
+    url: z.string().nullable(),
+    title: z.string(),
+    type: z.string().nullable(),
+    status: z.string().nullable(),
+    priority: z.string().nullable(),
+    severity: z.string().nullable(),
+    assignee: z.string().nullable(),
+    reporter: z.string().nullable(),
+    labels: z.array(z.string()),
+    created_at: z.string().nullable(),
+    updated_at: z.string().nullable(),
+    description: z.string().nullable(),
+    acceptance_criteria: z.string().nullable(),
+    steps_to_reproduce: z.string().nullable(),
+    comments: z.array(z.object({ author: z.string().nullable(), created_at: z.string().nullable(), body: z.string() })),
+    attachments: z.array(z.object({ id: z.string(), name: z.string(), url: z.string(), size: z.number().nullable(), mime_type: z.string().nullable() })),
+    related: z.array(z.object({ relation: z.string(), id: z.string().nullable(), url: z.string().nullable() })),
+    raw: z.record(z.unknown()),
+  }),
+});
 
-async function ownedProject(projectId: string, orgId: string) {
-  const result = await pool.query(
-    "SELECT * FROM projects WHERE id = $1 AND org_id = $2",
-    [projectId, orgId],
-  );
-  return result.rows[0] ?? null;
-}
+export async function projectRoutes(fastify: FastifyInstance): Promise<void> {
+  const app = fastify.withTypeProvider<ZodTypeProvider>();
 
-export async function projectRoutes(app: FastifyInstance): Promise<void> {
-  app.get("/projects", { preHandler: authenticate }, async (request, reply) => {
-    const parsed = pagination.safeParse(request.query);
-    if (!parsed.success) return reply.code(422).send({ detail: "Invalid pagination parameters." });
-    const current = user(request);
-    const { limit, offset, include_inactive } = parsed.data;
-    const conditions = ["org_id = $1"];
-    const values: unknown[] = [current.org_id];
-    if (!include_inactive) conditions.push("is_active = true");
-    const [count, rows] = await Promise.all([
-      pool.query<{ total: string }>(
-        `SELECT count(*)::text AS total FROM projects WHERE ${conditions.join(" AND ")}`,
-        values,
-      ),
-      pool.query(
-        `SELECT * FROM projects WHERE ${conditions.join(" AND ")}
-         ORDER BY created_at DESC LIMIT $2 OFFSET $3`,
-        [current.org_id, Math.min(limit, 200), offset],
-      ),
-    ]);
-    return {
-      items: rows.rows.map(projectOut),
-      total: Number(count.rows[0]?.total ?? 0),
-      limit,
-      offset,
-    };
-  });
+  app.post("/user-project-onboarding", {
+    preHandler: requireRole(adminRoles),
+    schema: {
+      tags: ["Projects"],
+      summary: "Onboard a project from GitHub or Azure DevOps (OAuth)",
+      description: "Uses the user's connected GitHub / Azure DevOps account (no PAT). Verifies the repository and branches through the REST API, detects the language and build/test toolchain, and saves the project.",
+      security: bearer,
+      body: onboardBody,
+      response: { 201: projectOut, 400: errorResponse, 409: errorResponse, 412: errorResponse },
+    },
+  }, async (request, reply) => reply.code(201).send(await onboardProject(currentUser(request), request.body)));
 
-  app.post("/projects", { preHandler: authenticate }, async (request, reply) => {
-    const parsed = createProjectSchema.safeParse(request.body);
-    if (!parsed.success) return reply.code(422).send({ detail: parsed.error.issues });
-    const current = user(request);
-    const input = parsed.data;
-    if (input.github_installation_id !== undefined && input.github_installation_id !== null) {
-      const installation = await pool.query(
-        `SELECT id FROM github_installations
-         WHERE installation_id = $1 AND org_id = $2 AND suspended_at IS NULL AND removed_at IS NULL`,
-        [input.github_installation_id, current.org_id],
-      );
-      if (!installation.rowCount) {
-        return reply.code(400).send({ detail: "Unknown or unusable GitHub installation for this organisation." });
-      }
-    }
-    const id = randomUUID();
-    try {
-      const result = await pool.query(
-        `INSERT INTO projects (
-           id, org_id, name, repo_owner, repo_name, default_base_branch, branch_template, github_installation_id
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *`,
-        [
-          id, current.org_id, input.name, input.repo_owner, input.repo_name,
-          input.default_base_branch, input.branch_template, input.github_installation_id ?? null,
-        ],
-      );
-      await pool.query(
-        `INSERT INTO audit_log(org_id, actor, action, detail)
-         VALUES ($1, $2, 'project.create', $3)`,
-        [current.org_id, current.email, JSON.stringify({ project_id: id, repo: `${input.repo_owner}/${input.repo_name}` })],
-      );
-      return reply.code(201).send(projectOut(result.rows[0]));
-    } catch (error) {
-      if ((error as { code?: string }).code === "23505") {
-        return reply.code(409).send({ detail: `${input.repo_owner}/${input.repo_name} is already onboarded.` });
-      }
-      throw error;
-    }
-  });
+  app.get("/list-onboarded-projects", {
+    preHandler: authenticate,
+    schema: { tags: ["Projects"], summary: "List onboarded projects", security: bearer, response: { 200: z.object({ items: z.array(projectOut) }) } },
+  }, async (request) => ({ items: await listProjects(currentUser(request).org_id) }));
 
-  app.get<{ Params: { project_id: string } }>("/projects/:project_id", { preHandler: authenticate }, async (request, reply) => {
-    const id = uuid.safeParse(request.params.project_id);
-    if (!id.success) return reply.code(422).send({ detail: "Invalid project id." });
-    const project = await ownedProject(id.data, user(request).org_id);
-    if (!project) return reply.code(404).send({ detail: "Project not found" });
-    return projectOut(project);
-  });
+  app.post("/project-ticket-integration", {
+    preHandler: requireRole(adminRoles),
+    schema: {
+      tags: ["Ticket system"],
+      summary: "Connect a project to Jira or Azure Boards (OAuth)",
+      description: "Uses the user's connected Atlassian / Azure DevOps account, verifies the project through the REST API and saves the connection. Calling it again replaces it.",
+      security: bearer,
+      body: ticketIntegrationBody,
+      response: {
+        200: z.object({
+          project_id: z.string().uuid(),
+          provider: z.enum(ticketProviders),
+          site_url: z.string(),
+          project_key: z.string(),
+          remote_project_name: z.string(),
+          acceptance_criteria_field: z.string().nullable(),
+        }),
+        400: errorResponse,
+        404: errorResponse,
+        412: errorResponse,
+      },
+    },
+  }, async (request) => connectTicketSystem(currentUser(request), request.body));
 
-  app.patch<{ Params: { project_id: string } }>("/projects/:project_id", { preHandler: authenticate }, async (request, reply) => {
-    const id = uuid.safeParse(request.params.project_id);
-    const parsed = updateProjectSchema.safeParse(request.body);
-    if (!id.success) return reply.code(422).send({ detail: "Invalid project id." });
-    if (!parsed.success) return reply.code(422).send({ detail: parsed.error.issues });
-    const current = user(request);
-    const project = await ownedProject(id.data, current.org_id);
-    if (!project) return reply.code(404).send({ detail: "Project not found" });
-    const changes = Object.entries(parsed.data).filter(([, value]) => value !== undefined);
-    if (changes.length) {
-      const fields = ["name", "default_base_branch", "branch_template", "is_active"] as const;
-      const setClauses = changes.map(([field], index) => {
-        if (!fields.includes(field as (typeof fields)[number])) throw new Error("Unsupported project field");
-        return `${field} = $${index + 1}`;
-      });
-      const values = changes.map(([, value]) => value);
-      values.push(id.data, current.org_id);
-      const updated = await pool.query(
-        `UPDATE projects SET ${setClauses.join(", ")}
-         WHERE id = $${values.length - 1} AND org_id = $${values.length} RETURNING *`,
-        values,
-      );
-      await pool.query(
-        `INSERT INTO audit_log(org_id, actor, action, detail)
-         VALUES ($1, $2, 'project.update', $3)`,
-        [current.org_id, current.email, JSON.stringify({ project_id: id.data, fields: changes.map(([field]) => field).sort() })],
-      );
-      return projectOut(updated.rows[0]);
-    }
-    return projectOut(project);
-  });
+  app.get("/ticket-details", {
+    preHandler: authenticate,
+    schema: {
+      tags: ["Ticket system"],
+      summary: "Fetch and store full ticket / work item metadata",
+      description: "Reads the ticket live (Jira issue key or number, Azure Boards work item id) and stores a snapshot. project_id is optional when the ticket id identifies the project.",
+      security: bearer,
+      querystring: z.object({ ticket_id: z.string().trim().min(1).max(50), project_id: z.string().uuid().optional() }),
+      response: { 200: ticketOut, 400: errorResponse, 404: errorResponse, 409: errorResponse, 412: errorResponse },
+    },
+  }, async (request) => fetchTicket(currentUser(request), request.query.ticket_id, request.query.project_id ?? null));
 }

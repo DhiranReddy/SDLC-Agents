@@ -1,91 +1,68 @@
 import { execFile as execFileCallback } from "node:child_process";
 import { promisify } from "node:util";
-import { lstat, readdir } from "node:fs/promises";
-import path from "node:path";
 import { scanFiles } from "./secretscan.js";
 import { isSafeBranchName } from "./utils.js";
 
 const execFile = promisify(execFileCallback);
 const credentialUrl = /(https:\/\/)[^@/\s]+@/g;
-const gitEnv = {
-  GIT_TERMINAL_PROMPT: "0",
-  GIT_ASKPASS: "",
-  GCM_INTERACTIVE: "never",
-};
-
-const languages: Record<string, string> = {
-  ".py": "python", ".ts": "typescript", ".tsx": "typescript", ".js": "javascript",
-  ".jsx": "javascript", ".java": "java", ".kt": "kotlin", ".go": "go", ".rs": "rust",
-  ".rb": "ruby", ".php": "php", ".cs": "csharp", ".swift": "swift", ".scala": "scala",
-  ".c": "c", ".h": "c", ".cc": "cpp", ".cpp": "cpp", ".hpp": "cpp", ".sql": "sql",
-};
-
-const buildSystems: Array<[string, string, string]> = [
-  ["pnpm-lock.yaml", "pnpm", "pnpm test"],
-  ["yarn.lock", "yarn", "yarn test"],
-  ["package-lock.json", "npm", "npm test"],
-  ["uv.lock", "uv", "uv run pytest"],
-  ["poetry.lock", "poetry", "poetry run pytest"],
-  ["Cargo.toml", "cargo", "cargo test"],
-  ["go.mod", "go", "go test ./..."],
-  ["pom.xml", "maven", "mvn -q test"],
-  ["build.gradle.kts", "gradle", "./gradlew test"],
-  ["build.gradle", "gradle", "./gradlew test"],
-  ["Gemfile", "bundler", "bundle exec rspec"],
-  ["composer.json", "composer", "composer test"],
-  ["pyproject.toml", "python", "pytest"],
-  ["requirements.txt", "pip", "pytest"],
-  ["package.json", "npm", "npm test"],
-  ["Makefile", "make", "make test"],
-];
 
 export class RepoError extends Error {}
 export class PushRefused extends RepoError {}
 
-export const alwaysProtected = new Set(["main", "master", "develop", "trunk", "HEAD"]);
+/** Branch names the agent must never create or push to. */
+export const alwaysProtected = new Set(["main", "master", "develop", "dev", "qa", "uat", "staging", "release", "production", "prod", "trunk", "HEAD"]);
 
-export interface RepoProfile {
-  languages: string[];
-  primary_language: string | null;
-  build_system: string | null;
-  test_command: string | null;
-  file_count: number;
-  size_mb: number;
-  has_tests: boolean;
-  config_files: string[];
+export interface GitAuth {
+  /** Full HTTP header, e.g. "Authorization: Bearer <token>". */
+  header: string;
 }
 
 function redact(text: string): string {
-  return text.replace(credentialUrl, "$1***@");
+  return text.replace(credentialUrl, "$1***@").replace(/(Authorization:\s*\w+\s+)\S+/gi, "$1***");
 }
 
-export async function git(args: string[], cwd?: string, timeout = 300_000): Promise<string> {
-  const command = args[0] ?? "unknown";
+// Credentials reach git through GIT_CONFIG_* environment variables (git >= 2.31), so they never
+// appear in the remote URL, .git/config, or the process command line.
+function authEnv(auth?: GitAuth): Record<string, string> {
+  if (!auth) return {};
+  return { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "http.extraHeader", GIT_CONFIG_VALUE_0: auth.header };
+}
+
+export async function git(args: string[], cwd?: string, options: { auth?: GitAuth; timeoutMs?: number } = {}): Promise<string> {
+  const command = args.find((arg, index) => !arg.startsWith("-") && args[index - 1] !== "-c") ?? "git";
+  const timeout = options.timeoutMs ?? 300_000;
   try {
     const result = await execFile("git", args, {
       cwd,
       timeout,
-      maxBuffer: 10 * 1024 * 1024,
-      env: { ...process.env, ...gitEnv },
+      maxBuffer: 50 * 1024 * 1024,
+      env: {
+        ...process.env,
+        GIT_TERMINAL_PROMPT: "0",
+        GIT_ASKPASS: "",
+        GCM_INTERACTIVE: "never",
+        GIT_LFS_SKIP_SMUDGE: "1",
+        ...authEnv(options.auth),
+      },
       encoding: "utf8",
     });
     return result.stdout;
   } catch (error) {
     const failure = error as NodeJS.ErrnoException & { stderr?: string; killed?: boolean };
     if (failure.killed) throw new RepoError(`git ${command} timed out after ${timeout / 1000}s`);
-    throw new RepoError(`git ${command} failed: ${redact(failure.stderr ?? failure.message).slice(0, 500)}`);
+    throw new RepoError(`git ${command} failed: ${redact(failure.stderr ?? failure.message).slice(0, 800)}`);
   }
 }
 
 export async function cloneRepository(
   url: string,
   destination: string,
-  options: { branch?: string; depth?: number } = {},
+  options: { branch?: string; depth?: number; auth?: GitAuth } = {},
 ): Promise<void> {
   const args = ["clone", "--depth", String(options.depth ?? 1), "--single-branch", "--no-tags"];
   if (options.branch) args.push("--branch", options.branch);
   args.push(url, destination);
-  await git(args);
+  await git(args, undefined, { auth: options.auth, timeoutMs: 900_000 });
 }
 
 export async function headSha(directory: string): Promise<string> {
@@ -96,126 +73,96 @@ export async function trackedFiles(directory: string): Promise<string[]> {
   return (await git(["ls-files", "-z"], directory)).split("\0").filter(Boolean);
 }
 
-async function directorySize(directory: string): Promise<number> {
-  let total = 0;
-  const pending = [directory];
-  while (pending.length) {
-    const current = pending.pop()!;
-    const entries = await readdir(current, { withFileTypes: true });
-    for (const entry of entries) {
-      const target = path.join(current, entry.name);
-      if (entry.isDirectory()) pending.push(target);
-      else if (entry.isFile()) total += (await lstat(target)).size;
-    }
-  }
-  return total;
-}
-
-export async function profileRepository(directory: string, files?: string[]): Promise<RepoProfile> {
-  const names = files ?? await trackedFiles(directory);
-  const counts = new Map<string, number>();
-  for (const name of names) {
-    const language = languages[path.extname(name).toLowerCase()];
-    if (language) counts.set(language, (counts.get(language) ?? 0) + 1);
-  }
-  const ranked = [...counts.entries()].sort(([a, ac], [b, bc]) => bc - ac || a.localeCompare(b));
-  const topLevel = new Set(names.filter((name) => !name.includes("/")));
-  const matched = buildSystems.find(([marker]) => topLevel.has(marker));
-  const hasTests = names.some((name) =>
-    ["test/", "tests/", "spec/", "_test.", ".test.", ".spec."].some((part) => name.toLowerCase().includes(part)),
-  );
-  return {
-    languages: ranked.map(([language]) => language),
-    primary_language: ranked[0]?.[0] ?? null,
-    build_system: matched?.[1] ?? null,
-    test_command: hasTests ? matched?.[2] ?? null : null,
-    file_count: names.length,
-    size_mb: Math.round((await directorySize(directory) / 1_048_576) * 100) / 100,
-    has_tests: hasTests,
-    config_files: [...topLevel].filter((name) => buildSystems.some(([marker]) => marker === name)).sort(),
-  };
-}
-
-export async function cloneAndProfile(
-  url: string,
-  destination: string,
-  options: { branch?: string; maxMb?: number } = {},
-): Promise<{ sha: string; profile: RepoProfile }> {
-  await cloneRepository(url, destination, { branch: options.branch });
-  const sha = await headSha(destination);
-  const result = await profileRepository(destination);
-  if (result.size_mb > (options.maxMb ?? 512)) {
-    throw new RepoError(`repository is ${result.size_mb}MB, over the ${options.maxMb ?? 512}MB limit for a run`);
-  }
-  console.info("Cloned repository profile", {
-    file_count: result.file_count,
-    size_mb: result.size_mb,
-    primary_language: result.primary_language,
-    build_system: result.build_system,
-  });
-  return { sha, profile: result };
-}
-
-export async function currentBranch(directory: string): Promise<string> {
-  return (await git(["rev-parse", "--abbrev-ref", "HEAD"], directory)).trim();
-}
-
 export async function createBranch(directory: string, name: string): Promise<void> {
   if (!isSafeBranchName(name)) throw new PushRefused(`unsafe branch name: ${JSON.stringify(name)}`);
   if (alwaysProtected.has(name)) throw new PushRefused(`refusing to create a branch named ${JSON.stringify(name)}`);
-  await git(["checkout", "-b", name], directory);
+  await git(["checkout", "-q", "-b", name], directory);
 }
 
+/** Working-tree changes (including untracked files), as repository-relative paths. */
 export async function workingTreeChanges(directory: string): Promise<string[]> {
   const output = await git(["status", "--porcelain=v1", "-z", "--untracked-files=all"], directory);
-  return output.split("\0").filter((entry) => entry.length > 3).map((entry) => entry.slice(3));
+  const paths: string[] = [];
+  const entries = output.split("\0").filter(Boolean);
+  for (let index = 0; index < entries.length; index++) {
+    const entry = entries[index];
+    if (entry.length <= 3) continue;
+    paths.push(entry.slice(3));
+    // Renames and copies are followed by the original path, which is not a separate change.
+    if (entry[0] === "R" || entry[0] === "C") index++;
+  }
+  return paths;
 }
 
-export async function filesChangedSince(directory: string, base: string): Promise<string[]> {
-  return (await git(["diff", "--name-only", "-z", `${base}...HEAD`], directory)).split("\0").filter(Boolean);
+export interface DiffStats {
+  files: Array<{ path: string; added: number; removed: number }>;
+  added: number;
+  removed: number;
+}
+
+/** Line counts of uncommitted changes against HEAD, including new files. */
+export async function diffStats(directory: string): Promise<DiffStats> {
+  await git(["add", "-A", "--intent-to-add"], directory);
+  const output = await git(["diff", "--numstat", "-z", "HEAD"], directory);
+  const files: DiffStats["files"] = [];
+  for (const line of output.split("\0").filter(Boolean)) {
+    const [added, removed, ...rest] = line.split("\t");
+    const file = rest.join("\t");
+    if (!file) continue;
+    files.push({ path: file, added: Number(added) || 0, removed: Number(removed) || 0 });
+  }
+  return {
+    files,
+    added: files.reduce((sum, file) => sum + file.added, 0),
+    removed: files.reduce((sum, file) => sum + file.removed, 0),
+  };
+}
+
+export async function diffText(directory: string, maxChars = 200_000): Promise<string> {
+  await git(["add", "-A", "--intent-to-add"], directory);
+  return (await git(["diff", "HEAD"], directory)).slice(0, maxChars);
 }
 
 export async function stageAndCommit(
   directory: string,
   message: string,
-  authorName = "Agentic SDLC",
-  authorEmail = "noreply@agentic-sdlc.local",
+  author = { name: "SDLC Agent", email: "sdlc-agent@noreply.local" },
 ): Promise<string | null> {
   if (!(await workingTreeChanges(directory)).length) return null;
   await git(["add", "-A"], directory);
-  await git([
-    "-c", `user.name=${authorName}`,
-    "-c", `user.email=${authorEmail}`,
-    "commit", "-m", message,
-  ], directory);
+  await git(["-c", `user.name=${author.name}`, "-c", `user.email=${author.email}`, "commit", "-q", "-m", message], directory);
   return headSha(directory);
 }
 
-export async function remoteHasBranch(directory: string, remoteUrl: string, branch: string): Promise<boolean> {
-  return Boolean((await git(["ls-remote", "--heads", remoteUrl, `refs/heads/${branch}`], directory)).trim());
+export async function remoteHasBranch(directory: string, remoteUrl: string, branch: string, auth?: GitAuth): Promise<boolean> {
+  return Boolean((await git(["ls-remote", "--heads", remoteUrl, `refs/heads/${branch}`], directory, { auth })).trim());
 }
 
+/**
+ * Pushes a new feature branch. Refuses protected branches, the base branch, existing remote branches
+ * (never force-pushes) and any change the secret scanner flags. Returns the changed files.
+ */
 export async function pushBranch(
   directory: string,
   remoteUrl: string,
   branch: string,
-  options: { base: string; protectedBranches?: ReadonlySet<string> },
-): Promise<void> {
+  options: { base: string; protectedBranches?: Iterable<string>; auth?: GitAuth },
+): Promise<string[]> {
   if (!branch) throw new PushRefused("no branch to push");
   if (!isSafeBranchName(branch)) throw new PushRefused(`unsafe branch name: ${JSON.stringify(branch)}`);
   const blocked = new Set([...alwaysProtected, options.base, ...(options.protectedBranches ?? [])]);
   if (blocked.has(branch)) {
     throw new PushRefused(`refusing to push to ${JSON.stringify(branch)}: changes must land through a pull request`);
   }
-  if (await remoteHasBranch(directory, remoteUrl, branch)) {
+  if (await remoteHasBranch(directory, remoteUrl, branch, options.auth)) {
     throw new PushRefused(`branch ${JSON.stringify(branch)} already exists on the remote`);
   }
-  const changed = await filesChangedSince(directory, options.base);
+  const changed = (await git(["diff", "--name-only", "-z", `${options.base}...HEAD`], directory)).split("\0").filter(Boolean);
   if (!changed.length) throw new PushRefused("branch has no changes relative to the base");
   const hits = await scanFiles(directory, changed);
   if (hits.length) {
     throw new PushRefused(`secret scan blocked the push: ${hits.slice(0, 10).map((hit) => `${hit.file_path}:${hit.line}: possible ${hit.kind}`).join("; ")}`);
   }
-  await git(["push", "--set-upstream", remoteUrl, `refs/heads/${branch}`], directory);
-  console.info(`Pushed ${branch} (${changed.length} files changed)`);
+  await git(["push", "-q", remoteUrl, `refs/heads/${branch}:refs/heads/${branch}`], directory, { auth: options.auth });
+  return changed;
 }
