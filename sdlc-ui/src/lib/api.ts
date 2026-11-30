@@ -27,6 +27,7 @@ export interface CurrentUser {
   role: string;
   org: { id: string; name: string; domain: string | null };
   sign_in_methods: SignInMethod[];
+  email_verified?: boolean;
   connections: Array<Pick<Connection, "provider" | "account_name" | "connected_at">>;
   session: {
     id: string;
@@ -117,12 +118,95 @@ export interface ChatSession {
   updated_at: string;
 }
 
+export interface ChatAttachment {
+  id: string;
+  file_name: string;
+  mime_type: string;
+  size_bytes: number;
+}
+
+export interface ChatToolCall {
+  name: string;
+  label: string;
+  ok: boolean;
+  summary: string;
+}
+
+export type PlanStatus = "pending" | "approved" | "rejected" | "superseded";
+
+export interface ChatPlan {
+  ticket_id: string;
+  project_name: string;
+  summary: string;
+  steps: string[];
+  files: string[];
+  tests: string[];
+  risks: string[];
+  status: PlanStatus;
+  note?: string | null;
+  decided_at?: string;
+}
+
 export interface ChatMessage {
   id: number;
   role: "user" | "assistant";
   content: string;
   run_id: string | null;
+  model?: string | null;
+  kind?: "text" | "plan";
+  /** Plan details for kind "plan"; { tool_calls } for assistant replies that used tools. */
+  data?: (Partial<ChatPlan> & { tool_calls?: ChatToolCall[] }) | null;
+  input_tokens?: number;
+  output_tokens?: number;
+  attachments?: ChatAttachment[];
   created_at: string;
+}
+
+export interface ChatToolEvent {
+  id: string;
+  name: string;
+  label: string;
+  status: "running" | "done" | "error";
+  summary: string;
+}
+
+export interface ChatStreamHandlers {
+  onUser?: (message: ChatMessage) => void;
+  onDelta?: (text: string) => void;
+  onTool?: (event: ChatToolEvent) => void;
+  onPlan?: (message: ChatMessage) => void;
+  onDone?: (message: ChatMessage) => void;
+  /** The agent could not finish; `reply` is the stored apology when there is one. */
+  onError?: (message: string, reply: ChatMessage | null) => void;
+}
+
+export interface ChatModel {
+  id: string;
+  label: string;
+  is_default: boolean;
+  provider?: "anthropic" | "azure_openai";
+}
+
+export interface ToolGroup {
+  id: string;
+  label: string;
+  description: string;
+  tools: string[];
+}
+
+export interface ChatOptions {
+  models: ChatModel[];
+  mcp_servers: Array<{ id: string; label: string; description: string; external?: boolean; tools?: string[]; tool_groups: ToolGroup[] }>;
+  external_mcp_url: string;
+}
+
+export interface SendChatOptions {
+  model?: string;
+  tool_groups?: string[];
+  /** Ids of the organisation's external MCP servers to include; omitted includes all enabled. */
+  mcp_servers?: string[];
+  project_id?: string | null;
+  attachment_ids?: string[];
 }
 
 export interface ChatProgress {
@@ -238,7 +322,8 @@ async function refreshSession(): Promise<SessionTokenResponse | null> {
   return refreshInFlight;
 }
 
-async function request<T>(
+/** Authenticated JSON request to the API; feature modules in src/lib build on this. */
+export async function request<T>(
   path: string,
   init: RequestInit = {},
   retry = true,
@@ -261,30 +346,101 @@ async function request<T>(
     const refreshed = await refreshSession();
     if (refreshed) return request<T>(path, init, false);
   }
-  if (!response.ok) {
-    let detail = response.statusText || "Request failed";
-    try {
-      const body = (await response.json()) as { detail?: unknown };
-      if (typeof body.detail === "string") detail = body.detail;
-      else if (Array.isArray(body.detail)) {
-        detail = body.detail
-          .map((item) =>
-            item && typeof item === "object" && "message" in item
-              ? String(item.message)
-              : String(item),
-          )
-          .join("; ");
-      }
-    } catch {
-      // Keep the HTTP status when the server does not return JSON.
-    }
-    throw new Error(detail);
-  }
+  if (!response.ok) throw new Error(await errorDetail(response));
   if (response.status === 204) return undefined as T;
   return (await response.json()) as T;
 }
 
-const json = (value: unknown): RequestInit => ({
+async function errorDetail(response: Response): Promise<string> {
+  let detail = response.statusText || "Request failed";
+  try {
+    const body = (await response.json()) as { detail?: unknown };
+    if (typeof body.detail === "string") detail = body.detail;
+    else if (Array.isArray(body.detail)) {
+      detail = body.detail
+        .map((item) =>
+          item && typeof item === "object" && "message" in item
+            ? String(item.message)
+            : String(item),
+        )
+        .join("; ");
+    }
+  } catch {
+    // Keep the HTTP status when the server does not return JSON.
+  }
+  return detail;
+}
+
+/** fetch with the bearer token, refreshing the session once on 401; the caller reads the body. */
+async function authorizedFetch(path: string, init: RequestInit = {}): Promise<Response> {
+  const makeRequest = (token: string | null) => {
+    const headers = new Headers(init.headers);
+    if (token) headers.set("Authorization", `Bearer ${token}`);
+    return fetch(`${API_URL}${path}`, { ...init, headers, credentials: "include", cache: "no-store" });
+  };
+  let response = await makeRequest(accessToken());
+  if (response.status === 401) {
+    const session = await refreshSession();
+    if (session) response = await makeRequest(session.access_token);
+  }
+  return response;
+}
+
+/** Parses one Server-Sent Events frame ("event:" + JSON "data:"); null for comments, empty or malformed frames. */
+export function parseSseFrame(frame: string): { event: string; data: unknown } | null {
+  let eventType = "message";
+  const data: string[] = [];
+  for (const line of frame.split(/\r?\n/)) {
+    if (line.startsWith("event:")) eventType = line.slice(6).trim();
+    else if (line.startsWith("data:")) data.push(line.slice(5).trimStart());
+  }
+  if (!data.length) return null;
+  try {
+    return { event: eventType, data: JSON.parse(data.join("\n")) as unknown };
+  } catch {
+    return null;
+  }
+}
+
+/** Reads Server-Sent Events frames ("event:" + JSON "data:") until the stream ends or is aborted. */
+export async function readEvents(
+  response: Response,
+  onEvent: (event: string, data: unknown) => void,
+  signal: AbortSignal,
+): Promise<void> {
+  if (!response.body) throw new Error("The server did not return a stream");
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  const consume = (frame: string) => {
+    const parsed = parseSseFrame(frame);
+    // Malformed frames are ignored and the stream keeps being read.
+    if (parsed) onEvent(parsed.event, parsed.data);
+  };
+  try {
+    while (!signal.aborted) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const frames = buffer.split(/\r?\n\r?\n/);
+      buffer = frames.pop() ?? "";
+      for (const frame of frames) consume(frame);
+    }
+    if (!signal.aborted && buffer.trim()) consume(buffer);
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+}
+
+const fileToBase64 = (file: Blob) =>
+  new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).replace(/^data:[^,]*,/, ""));
+    reader.onerror = () => reject(reader.error ?? new Error("Could not read the file"));
+    reader.readAsDataURL(file);
+  });
+
+export const json = (value: unknown): RequestInit => ({
   method: "POST",
   body: JSON.stringify(value),
 });
@@ -365,8 +521,11 @@ export const api = {
     request<{ sent: boolean }>(`/notification-channels/${id}/test`, json({})),
   deleteChannel: (id: string) =>
     request<void>(`/notification-channels/${id}`, { method: "DELETE" }),
-  chatSessions: () =>
-    request<{ items: ChatSession[] }>("/chat/sessions"),
+  chatSessions: (search?: string) =>
+    request<{ items: ChatSession[] }>(`/chat/sessions${search?.trim() ? `?search=${encodeURIComponent(search.trim())}` : ""}`),
+  chatOptions: () => request<ChatOptions>("/chat/options"),
+  deleteChatSession: (id: string) =>
+    request<void>(`/chat/sessions/${id}`, { method: "DELETE" }),
   createChatSession: () =>
     request<{ session: ChatSession; messages: ChatMessage[] }>(
       "/chat/sessions",
@@ -376,10 +535,10 @@ export const api = {
     request<{ items: ChatMessage[] }>(
       `/chat/sessions/${id}/messages?after_id=0`,
     ),
-  sendChatMessage: (id: string, content: string) =>
+  sendChatMessage: (id: string, content: string, options: SendChatOptions = {}) =>
     request<{ items: ChatMessage[] }>(
       `/chat/sessions/${id}/messages`,
-      json({ content }),
+      json({ content, ...options }),
     ),
   streamChat: async (
     sessionId: string,
@@ -391,57 +550,71 @@ export const api = {
     },
     signal: AbortSignal,
   ) => {
-    const path = `/chat/sessions/${sessionId}/stream?after_message=${afterMessage}&after_event=${afterEvent}`;
-    const makeRequest = (token: string | null) => {
-      const headers = new Headers({ Accept: "text/event-stream" });
-      if (token) headers.set("Authorization", `Bearer ${token}`);
-      return fetch(`${API_URL}${path}`, {
-        headers,
-        credentials: "include",
-        cache: "no-store",
-        signal,
-      });
-    };
-
-    let response = await makeRequest(accessToken());
-    if (response.status === 401) {
-      const session = await refreshSession();
-      if (session) response = await makeRequest(session.access_token);
-    }
+    const response = await authorizedFetch(
+      `/chat/sessions/${sessionId}/stream?after_message=${afterMessage}&after_event=${afterEvent}`,
+      { headers: { Accept: "text/event-stream" }, signal },
+    );
     if (!response.ok || !response.body) {
       throw new Error(`Chat stream failed (${response.status})`);
     }
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-
-    const consume = (frame: string) => {
-      let eventType = "message";
-      const data: string[] = [];
-      for (const line of frame.split(/\r?\n/)) {
-        if (line.startsWith("event:")) eventType = line.slice(6).trim();
-        if (line.startsWith("data:")) data.push(line.slice(5).trimStart());
-      }
-      if (!data.length) return;
-      try {
-        const value = JSON.parse(data.join("\n")) as ChatMessage | ChatProgress;
-        if (eventType === "message") handlers.onMessage(value as ChatMessage);
-        else if (eventType === "progress") handlers.onProgress(value as ChatProgress);
-      } catch {
-        // Ignore malformed event frames and continue reading the stream.
-      }
-    };
-
-    while (!signal.aborted) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const frames = buffer.split(/\r?\n\r?\n/);
-      buffer = frames.pop() ?? "";
-      for (const frame of frames) consume(frame);
-    }
-    await reader.cancel().catch(() => undefined);
+    await readEvents(response, (event, value) => {
+      if (event === "message") handlers.onMessage(value as ChatMessage);
+      else if (event === "progress") handlers.onProgress(value as ChatProgress);
+    }, signal);
   },
+  /** Sends a message and streams the agent's reply: text as it is written, tool steps, plans, then the stored reply. */
+  streamChatMessage: async (
+    sessionId: string,
+    content: string,
+    options: SendChatOptions,
+    handlers: ChatStreamHandlers,
+    signal: AbortSignal,
+  ) => {
+    const response = await authorizedFetch(`/chat/sessions/${sessionId}/messages/stream`, {
+      method: "POST",
+      headers: { Accept: "text/event-stream", "Content-Type": "application/json" },
+      body: JSON.stringify({ content, ...options }),
+      signal,
+    });
+    if (!response.ok) throw new Error(await errorDetail(response));
+    let finished = false;
+    await readEvents(response, (event, value) => {
+      if (event === "user") handlers.onUser?.(value as ChatMessage);
+      else if (event === "delta") handlers.onDelta?.((value as { text: string }).text);
+      else if (event === "tool") handlers.onTool?.(value as ChatToolEvent);
+      else if (event === "plan") handlers.onPlan?.(value as ChatMessage);
+      else if (event === "done") {
+        finished = true;
+        handlers.onDone?.(value as ChatMessage);
+      } else if (event === "error") {
+        finished = true;
+        const body = value as { message: string; reply: ChatMessage | null };
+        handlers.onError?.(body.message, body.reply);
+      }
+    }, signal);
+    if (signal.aborted) throw new DOMException("The reply was stopped", "AbortError");
+    if (!finished) {
+      handlers.onError?.("The connection closed before the agent finished. Reload the conversation to see its reply.", null);
+    }
+  },
+  uploadChatAttachment: async (sessionId: string, file: File) =>
+    request<ChatAttachment>(
+      `/chat/sessions/${sessionId}/attachments`,
+      json({ file_name: file.name || "pasted-image.png", mime_type: file.type, data_base64: await fileToBase64(file) }),
+    ),
+  deleteChatAttachment: (id: string) =>
+    request<void>(`/chat/attachments/${id}`, { method: "DELETE" }),
+  /** The file's bytes (the endpoint needs the bearer token, so <img src> cannot load it directly). */
+  chatAttachmentBlob: async (id: string) => {
+    const response = await authorizedFetch(`/chat/attachments/${id}`);
+    if (!response.ok) throw new Error(await errorDetail(response));
+    return response.blob();
+  },
+  decidePlan: (sessionId: string, messageId: number, decision: "approve" | "reject", note?: string) =>
+    request<ChatMessage>(
+      `/chat/sessions/${sessionId}/plans/${messageId}/decision`,
+      json({ decision, ...(note ? { note } : {}) }),
+    ),
   runs: () => request<{ items: Run[] }>("/runs?limit=100"),
   run: (id: string) => request<Run>(`/runs/${id}`),
   runEvents: (id: string, afterId = 0) =>
