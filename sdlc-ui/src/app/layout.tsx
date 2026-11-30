@@ -1,10 +1,13 @@
 import type { Metadata } from "next";
-import Link from "next/link";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Agentic SDLC",
-  description: "Analyse, approve, and ship code changes with a human in the loop.",
+  title: {
+    default: "SDLC Agent — ship better software, with an agent on your team",
+    template: "%s · SDLC Agent",
+  },
+  description:
+    "Turn Jira and Azure Boards tickets into reviewed, tested pull requests with an AI software engineering agent.",
 };
 
 export default function RootLayout({
@@ -13,17 +16,9 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="en">
+    <html lang="en" data-scroll-behavior="smooth">
       <body>
-        <header className="top">
-          <div className="wrap">
-            <h1>
-              <Link href="/">Agentic SDLC</Link>
-            </h1>
-            <span className="env">phase 0 · dev auth</span>
-          </div>
-        </header>
-        <main className="wrap">{children}</main>
+        {children}
       </body>
     </html>
   );
