@@ -11,7 +11,7 @@
   ],
   "scripts": {
     "build": "npm run build --workspace sdlc-admin && npm run build --workspace sdlc-ui",
-    "test": "npm run test --workspace sdlc-admin",
+    "test": "npm run test --workspace sdlc-admin && npm run test --workspace sdlc-ui",
     "typecheck": "npm run typecheck --workspace sdlc-admin && npm run typecheck --workspace sdlc-ui",
     "lint": "npm run typecheck"
   },

@@ -1,0 +1,103 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Typecheck, test and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: sdlc
+          POSTGRES_PASSWORD: sdlc
+          POSTGRES_DB: sdlc_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U sdlc -d sdlc_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      # No config/config.yaml in CI: settings come from the environment (see sdlc-admin/src/config.ts).
+      DATABASE_URL: postgresql://sdlc:sdlc@localhost:5432/sdlc_test
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Generate throwaway security keys
+        run: |
+          encryption_key=$(openssl rand -base64 32)
+          jwt_secret=$(openssl rand -base64 48 | tr -d '\n')
+          echo "::add-mask::$encryption_key"
+          echo "::add-mask::$jwt_secret"
+          echo "SECURITY_ENCRYPTION_KEY=$encryption_key" >> "$GITHUB_ENV"
+          echo "SECURITY_JWT_SECRET=$jwt_secret" >> "$GITHUB_ENV"
+
+      - run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      # The API applies migrations on startup; the DB-backed tests need the schema in place first.
+      - name: Apply database migrations
+        run: npm run migrate --workspace sdlc-admin
+
+      - name: Backend tests
+        run: npm run test --workspace sdlc-admin
+
+      - name: UI tests
+        run: npm run test --workspace sdlc-ui
+
+      - name: Build API
+        run: npm run build --workspace sdlc-admin
+
+      - name: Build UI
+        run: npm run build --workspace sdlc-ui
+        env:
+          NEXT_PUBLIC_API_URL: http://localhost:8000
+
+  docker:
+    name: Docker image (${{ matrix.name }}, build only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: api
+            dockerfile: sdlc-admin/Dockerfile
+          - name: web
+            dockerfile: sdlc-ui/Dockerfile
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          push: false
+          tags: agentic-sdlc/${{ matrix.name }}:ci
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}

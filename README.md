@@ -72,7 +72,24 @@ github_oauth:   # optional: enables "Continue with GitHub" and repository listin
 google:         # optional: enables "Continue with Google"
   client_id: <client-id>
   client_secret: <client-secret>
+anthropic:      # optional: chat and fix runs (Anthropic models are listed even without a key)
+  api_key: <api-key>
+  model: claude-opus-5                     # default chat model
+  chat_models: claude-sonnet-5             # extra ids offered in the chat model picker
+azure_openai:   # optional: offers each deployment in the chat picker as azure:<deployment>
+  endpoint: https://<resource>.openai.azure.com
+  api_key: <api-key>
+  api_version: 2024-10-21                  # default
+  deployments: [gpt-4o, gpt-4o-mini]       # or "gpt-4o,gpt-4o-mini"
+  max_output_tokens: 16000                 # default
+agent:
+  fix_model: azure:gpt-4o                  # optional: model for fix runs; defaults to anthropic.model
 ```
+
+Azure OpenAI models appear in the picker (labelled e.g. "GPT-4o (Azure)") only when `endpoint`, `api_key` and
+`deployments` are all set. Requests go to `{endpoint}/openai/deployments/{deployment}/chat/completions` with the
+`api-key` header and streamed responses; the conversation and tool calls are translated from the Anthropic format,
+so chat history and fix runs work the same with either provider.
 
 **GitHub OAuth app.** Create one under *GitHub → Settings → Developer settings → OAuth Apps* and set the
 *Authorization callback URL* to the API's base URL (for example `http://localhost:8000`). GitHub accepts any
@@ -98,6 +115,56 @@ The schema (`sdlc-admin/migrations/0001_initial.sql`) covers identity (`orgs`, `
 `run_events`, `jobs`), notifications (`notification_channels`, `notifications`, `webhook_events`)
 and `audit_log`. `0002_sign_in_methods.sql` adds GitHub and email + password identities to `users`.
 
+## Testing, building and deploying
+
+```bash
+npm run typecheck                        # API + UI type-check
+npm test                                 # backend (node:test) then UI (Vitest) tests; make test
+npm run test --workspace sdlc-ui         # UI tests only; make test-ui
+npm run build                            # API -> sdlc-admin/dist, UI -> sdlc-ui/.next (standalone); make build
+make docker-build                        # agentic-sdlc/api:local and agentic-sdlc/web:local
+```
+
+Backend tests that need PostgreSQL use the database configured in `config/config.yaml` (or `DATABASE_URL`) and
+skip or fail when it is unreachable; apply migrations first (`make migrate`). `NEXT_DIST_DIR=.next-build npm run
+build --workspace sdlc-ui` builds the UI into a separate folder so it does not clash with a running `next dev`.
+
+**CI** (`.github/workflows/ci.yml`, on pushes to `main` and pull requests): `npm ci`, typecheck, migrations and
+backend tests against a `postgres:17` service (settings come from `DATABASE_URL`, `SECURITY_ENCRYPTION_KEY` and
+`SECURITY_JWT_SECRET` generated per run — no `config.yaml`), UI tests, both production builds, and a build-only job
+for each Docker image.
+
+**Docker images** build from the repository root (npm workspaces; `.dockerignore` keeps `config/` and `.env` out):
+
+- `sdlc-admin/Dockerfile` — API on port 8000 (`node dist/main.js`, non-root, applies migrations on startup).
+  Mount `config/config.yaml` read-only at `/app/config/config.yaml` and/or pass settings as environment variables
+  (environment wins over the file).
+- `sdlc-ui/Dockerfile` — Next.js standalone server on port 3000 (non-root). `NEXT_PUBLIC_API_URL` is a **build
+  argument**: it is inlined into the browser bundle, so it must be the API URL as seen from users' browsers.
+
+`docker compose --profile app up -d --build` starts both next to the existing postgres/redis/minio services
+(the `api` service gets `DATABASE_URL` pointing at the compose postgres; override with `DOCKER_DATABASE_URL`).
+
+Deployment settings (environment variable, or `<section>.<key>` in `config.yaml`):
+
+| Setting | Purpose |
+| --- | --- |
+| `NEXT_PUBLIC_API_URL` | UI build arg: public API base URL |
+| `APP_PUBLIC_URL` | Public API URL; OAuth callbacks are built from it (must be https outside development) |
+| `APP_FRONTEND_URL` | Where browsers are sent after sign-in / email links |
+| `CORS_ORIGINS` | Comma-separated UI origins allowed to call the API |
+| `ENVIRONMENT` | `development` / `staging` / `production`; dev login exists only in development, `/docs` is hidden in production |
+| `SECURITY_ENCRYPTION_KEY`, `SECURITY_JWT_SECRET` | Required; `openssl rand -base64 32` / `48` |
+| `USAGE_PRICES` | Optional JSON, USD per million tokens, e.g. `{"claude-opus-5":{"input":15,"output":75},"default":{"input":3,"output":15}}` |
+| `MAIL_PROVIDER` | `outlook` / `gmail` / `log`; unset picks the first configured of Outlook / Gmail, else logs emails |
+| `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_API_KEY`, `AZURE_OPENAI_DEPLOYMENTS` | Optional Azure OpenAI chat models |
+| `ANTHROPIC_API_KEY` | Anthropic models for chat and fix runs |
+
+**Sandbox / Docker socket.** Fix runs with `SANDBOX_DRIVER=docker` start sibling containers, so the API (or worker)
+container needs a Docker daemon: mount `/var/run/docker.sock` and add the socket's group (`group_add`), or set
+`DOCKER_HOST`. The socket grants root-equivalent access to the host, so it is **not** mounted by default (see the
+commented lines in `docker-compose.yml`); prefer a dedicated sandbox host or `SANDBOX_DRIVER=fly` in production.
+
 ## User flow
 
 1. **Sign up or sign in** with any of:
@@ -120,8 +187,23 @@ and `audit_log`. `0002_sign_in_methods.sql` adds GitHub and email + password ide
    The language and build/test toolchain are detected automatically (Python, TypeScript/JavaScript, React,
    Angular, Java Maven/Gradle, .NET, PHP, C/C++ CMake/Make, Go, Rust, Ruby, static HTML/CSS) and can be overridden.
 4. **Connect Jira or Azure Boards** (`POST /project-ticket-integration`).
-5. **Chat** (`/chat/sessions`): the agent greets the user, reads a ticket ("7325"), asks which project,
-   then starts a fix. Progress streams over SSE (`/chat/sessions/{id}/stream`).
+5. **Chat** (`/chat/sessions`, the home screen after sign-in): the agent greets the user, reads a ticket ("7325"), asks which project,
+   then starts a fix. Progress streams over SSE (`/chat/sessions/{id}/stream`). The composer offers:
+   - **Slash commands** — `/fix`, `/plan`, `/explain`, `/ticket`, `/status`, `/pr`, `/cancel`, `/runs`, `/ready`, `/projects`,
+     `/onboard`, `/connect`, `/notify`, `/checks`, plus `/new`, `/model`, `/tools`, `/project` for the chat itself.
+   - **Model picker** — `GET /chat/options` lists `anthropic.model` (the default) plus any ids in `anthropic.chat_models`
+     (comma-separated, e.g. `claude-opus-5,claude-sonnet-5`), then each `azure_openai.deployments` entry as `azure:<deployment>`
+     when Azure OpenAI is configured. Each reply records the model that wrote it.
+   - **Tools** — the sdlc-platform MCP server's tools grouped as Tickets, Fix runs, Projects, Accounts and Notifications; switched-off
+     groups are hidden from the model for that message. The popover also copies the `/mcp` endpoint for external clients.
+   - **Project focus** — pins the conversation to a project so the agent stops asking which one.
+   - **Streamed replies** — `POST /chat/sessions/{id}/messages/stream` (SSE: `user`, `delta`, `tool`, `plan`, `done` / `error`)
+     shows the reply as it is written, with a collapsible list of tool steps and a Stop button. One reply runs per conversation at a
+     time across API instances (Postgres advisory lock; 409 otherwise). Each reply stores its tool calls and token usage.
+   - **Plan → approve** — for `/plan` or risky fixes the agent calls `propose_plan`; the plan card's Approve / Request changes
+     (`POST /chat/sessions/{id}/plans/{message_id}/decision`) gates `start_fix`.
+   - **Attachments** — paperclip, paste or drag-and-drop images (PNG/JPEG/GIF/WebP) and text files (.txt/.log/.md/.csv/.json),
+     up to 5 MB each and 5 per message (`POST /chat/sessions/{id}/attachments`, `GET /chat/attachments/{id}`).
 6. **Fix run** (background job): clone into a temp folder, fix with Claude in a Docker sandbox using the
    project's own commands, re-verify independently (change limits, secret scan, install, build, lint, tests,
    regression test), push `ai-fix/<ticket>-<summary>` from the base branch, comment on the ticket and

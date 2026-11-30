@@ -56,6 +56,7 @@ dist/
 build/
 out/
 .next/
+.next-build/
 next-env.d.ts
 *.tsbuildinfo
 
