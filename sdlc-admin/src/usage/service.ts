@@ -2,6 +2,7 @@ import { z } from "zod";
 import { audit } from "../audit.js";
 import { settings } from "../config.js";
 import { pool, type Queryable } from "../db.js";
+import { AppError } from "../errors.js";
 import type { AuthenticatedUser } from "../models.js";
 import { modelLabel } from "../chat/options.js";
 import { estimateCost, parsePrices, priceFor, type PriceTable } from "./prices.js";
@@ -227,6 +228,27 @@ export async function usageSummary(user: AuthenticatedUser, days: number, db: Qu
     },
     prices_configured: prices !== null,
   };
+}
+
+/** HTTP 402: the org has used its monthly token budget, so no new chat replies or fix runs start until it resets or is raised. */
+export class BudgetExhausted extends AppError {
+  constructor(readonly used: number, readonly budget: number, readonly resetsAt: Date) {
+    super(402, `Your organisation has used its monthly AI token budget (${used.toLocaleString("en-US")} of ${budget.toLocaleString("en-US")} tokens). `
+      + `New chat replies and fix runs are paused until it resets on ${resetsAt.toISOString().slice(0, 10)}, or an org admin raises the budget on the Usage page.`);
+  }
+}
+
+/** Refuses new chat turns and fix runs once the org's month-to-date tokens reach its budget (no budget = unlimited). */
+export async function assertWithinBudget(orgId: string, db: Queryable = pool, now = new Date()): Promise<void> {
+  const org = await db.query<{ monthly_token_budget: string | null }>("SELECT monthly_token_budget FROM orgs WHERE id = $1", [orgId]);
+  const budget = org.rows[0]?.monthly_token_budget ? Number(org.rows[0].monthly_token_budget) : null;
+  if (!budget) return;
+  const month = monthStart(now);
+  const used = await db.query<{ tokens: string | null }>(`SELECT sum(input_tokens + output_tokens)::bigint AS tokens FROM (${usageEvents}) ev`, [orgId, month, null]);
+  const tokens = Number(used.rows[0]?.tokens ?? 0);
+  if (tokens >= budget) {
+    throw new BudgetExhausted(tokens, budget, new Date(Date.UTC(month.getUTCFullYear(), month.getUTCMonth() + 1, 1)));
+  }
 }
 
 export async function setBudget(user: AuthenticatedUser, budget: number | null, db: Queryable = pool): Promise<{ monthly_token_budget: number | null }> {

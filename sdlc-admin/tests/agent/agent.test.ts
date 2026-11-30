@@ -73,7 +73,7 @@ test("the agent edits code only through MCP tools, within the repository and out
       }
 
       const diff = await toolbox.call("show_diff", {});
-      assert.match(diff.text, /\+    return a \+ b/);
+      assert.match(diff.text, /\+ {4}return a \+ b/);
       const submitted = await toolbox.call("submit_fix", { root_cause: "sign", summary: "fix", acceptance_criteria: [], regression_tests: [], test_instructions: "run" });
       assert.ok(!submitted.is_error, submitted.text);
     } finally {

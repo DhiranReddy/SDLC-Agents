@@ -12,6 +12,7 @@ import { sseFrame } from "../chat/sse.js";
 import { settings } from "../config.js";
 import { AppError } from "../errors.js";
 import { listMcpServers } from "../mcp-servers/service.js";
+import { assertWithinBudget } from "../usage/service.js";
 import { developerRoles } from "../models.js";
 import { bearer, errorResponse } from "./auth.js";
 
@@ -105,10 +106,11 @@ export async function chatRoutes(fastify: FastifyInstance): Promise<void> {
       security: bearer,
       params: sessionParams,
       body: sendBody,
-      response: { 200: z.object({ items: z.array(messageOut).describe("The user's message and the agent's reply") }), 400: errorResponse, 404: errorResponse, 409: errorResponse },
+      response: { 200: z.object({ items: z.array(messageOut).describe("The user's message and the agent's reply") }), 400: errorResponse, 402: errorResponse, 404: errorResponse, 409: errorResponse },
     },
   }, async (request) => {
     const { content, ...options } = request.body;
+    await assertWithinBudget(currentUser(request).org_id);
     return { items: await sendMessage(currentUser(request), request.params.session_id, content, options) };
   });
 
@@ -124,10 +126,11 @@ export async function chatRoutes(fastify: FastifyInstance): Promise<void> {
       security: bearer,
       params: sessionParams,
       body: sendBody,
-      response: { 400: errorResponse, 404: errorResponse, 409: errorResponse },
+      response: { 400: errorResponse, 402: errorResponse, 404: errorResponse, 409: errorResponse },
     },
   }, async (request, reply) => {
     const { content, ...options } = request.body;
+    await assertWithinBudget(currentUser(request).org_id);
     const turn = await startTurn(currentUser(request), request.params.session_id, content, options);
     reply.hijack();
     reply.raw.writeHead(200, { ...pendingHeaders(reply.getHeaders()), ...sseHeaders });

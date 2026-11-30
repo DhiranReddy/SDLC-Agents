@@ -18,6 +18,8 @@ import { ticketBrief } from "../tickets/service.js";
 import { detectToolchain, keepOverrides, refineToolchain, type RunConfig } from "../toolchain.js";
 import { fixBranchName, matchesAny } from "../utils.js";
 import { emitRunEvent, postAssistantMessage, runStatus, setRunStatus } from "./events.js";
+import { RunGuard } from "./guardrails.js";
+import { assertWithinBudget } from "../usage/service.js";
 import { RunWorkspace, type CheckResult } from "./workspace.js";
 
 const MAX_TICKET_IMAGES = 4;
@@ -140,18 +142,20 @@ async function executeRun(runId: string): Promise<void> {
   const run = loaded.rows[0];
   if (!run || run.status !== "queued") return;
   const ticket = run.ticket_snapshot;
-  const deadline = Date.now() + settings.RUN_MAX_WALL_SECONDS * 1000;
+  const guard = new RunGuard();
   const checkpoint = async () => {
     if ((await runStatus(runId)) === "cancelled") throw new RunCancelled("cancelled");
-    if (Date.now() > deadline) throw new Error(`Run exceeded the ${Math.round(settings.RUN_MAX_WALL_SECONDS / 60)} minute time limit`);
+    guard.checkTime();
   };
   const root = workspaceRoot(runId);
   const repoDir = path.join(root, "repo");
   let workspace: RunWorkspace | undefined;
   let toolbox: McpToolbox | undefined;
-  const usage = { input_tokens: 0, output_tokens: 0 };
+  const usage = guard.usage;
 
   try {
+    // A run queued before the org ran out of budget does not start once it has.
+    await assertWithinBudget(run.org_id);
     const { project, repository, integration } = await loadProject(run.project_id);
     const policy = project.policy;
 
@@ -209,10 +213,15 @@ async function executeRun(runId: string): Promise<void> {
         messages,
         toolbox,
         maxSteps: settings.RUN_MAX_AGENT_STEPS,
-        maxTokens: settings.RUN_MAX_TOKENS,
+        maxTokens: guard.limits.maxTokens,
+        maxToolCalls: guard.limits.maxToolCalls,
+        toolCalls: guard.toolCalls,
         stopTools: ["submit_fix", "request_clarification"],
         usage,
-        shouldStop: async () => (await runStatus(runId)) === "cancelled" || Date.now() > deadline,
+        shouldStop: async () => {
+          guard.checkTime();
+          return (await runStatus(runId)) === "cancelled";
+        },
         onToolCall: async (name, input, outcome) => {
           const target = (input as { path?: string; command?: string; pattern?: string; steps?: string[] } | undefined);
           const detail = target?.path ?? target?.command ?? target?.pattern ?? target?.steps?.join(", ") ?? "";
@@ -230,8 +239,10 @@ async function executeRun(runId: string): Promise<void> {
         return;
       }
       if (result.stop_tool?.name !== "submit_fix") {
-        const reason = result.stop === "max_tokens" ? "the token budget" : result.stop === "max_steps" ? "the step limit" : "finishing without submitting";
-        if (attempt === policy.max_attempts || result.stop === "max_tokens") throw new Error(`The agent stopped (${reason}) before submitting a fix`);
+        const limit = guard.limitFor(result.stop);
+        if (limit) throw limit;
+        const reason = result.stop === "max_steps" ? "the step limit" : "finishing without submitting";
+        if (attempt === policy.max_attempts) throw new Error(`The agent stopped (${reason}) before submitting a fix`);
         messages.push({ role: "user", content: "You stopped without calling submit_fix. Continue the fix, run the checks, then call submit_fix (or request_clarification if the ticket is unclear)." });
         continue;
       }

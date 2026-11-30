@@ -33,10 +33,13 @@ export interface AgentOptions {
   shouldStop?: () => Promise<boolean>;
   /** Running token total across calls; the loop stops when it exceeds maxTokens. */
   usage?: { input_tokens: number; output_tokens: number };
+  /** Tool calls allowed in total; with `toolCalls` the count is shared across several loops (e.g. fix attempts). */
+  maxToolCalls?: number;
+  toolCalls?: { count: number };
 }
 
 export interface AgentResult {
-  stop: "end_turn" | "tool" | "max_steps" | "max_tokens";
+  stop: "end_turn" | "tool" | "max_steps" | "max_tokens" | "max_tool_calls";
   stop_tool?: { name: string; input: Record<string, unknown> };
   final_text: string;
   usage: { input_tokens: number; output_tokens: number };
@@ -60,6 +63,7 @@ function compact(messages: MessageParam[]): void {
 /** Tool-use loop: the model plans and acts only through MCP tools until it finishes or a limit is hit. */
 export async function runAgent(options: AgentOptions): Promise<AgentResult> {
   const usage = options.usage ?? { input_tokens: 0, output_tokens: 0 };
+  const toolCalls = options.toolCalls ?? { count: 0 };
   const stopIfAborted = () => {
     if (options.signal?.aborted) throw new AgentStopped("stopped");
   };
@@ -132,8 +136,16 @@ export async function runAgent(options: AgentOptions): Promise<AgentResult> {
     }
     const results: Anthropic.Messages.ToolResultBlockParam[] = [];
     let stopTool: AgentResult["stop_tool"];
+    let limitHit = false;
     for (const use of toolUses) {
       stopIfAborted();
+      if (limitHit || (options.maxToolCalls !== undefined && toolCalls.count >= options.maxToolCalls)) {
+        // Every tool_use still needs a result to keep the conversation valid.
+        limitHit = true;
+        results.push({ type: "tool_result", tool_use_id: use.id, content: [{ type: "text", text: "Tool call limit reached; not run." }], is_error: true });
+        continue;
+      }
+      toolCalls.count += 1;
       await options.onToolStart?.(use.id, use.name, use.input);
       const result = await options.toolbox.call(use.name, use.input);
       await options.onToolCall?.(use.name, use.input, result, use.id);
@@ -144,6 +156,7 @@ export async function runAgent(options: AgentOptions): Promise<AgentResult> {
     }
     options.messages.push({ role: "user", content: results });
     if (stopTool) return { stop: "tool", stop_tool: stopTool, final_text: finalText, usage };
+    if (limitHit) return { stop: "max_tool_calls", final_text: finalText, usage };
   }
   return { stop: "max_steps", final_text: finalText, usage };
 }

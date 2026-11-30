@@ -1,5 +1,6 @@
 const slugStrip = /[^a-z0-9]+/g;
 const templateVar = /\{\{\s*(\w+)\s*\}\}/g;
+// eslint-disable-next-line no-control-regex -- control characters are invalid in git ref names
 const unsafeBranch = /(^-)|(\.\.)|(@\{)|([\x00-\x20~^:?*[\]\\])|(\.lock$)|(\/$)/;
 
 export function slugify(text: string, maxLength = 48): string {
