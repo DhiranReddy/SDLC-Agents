@@ -1,13 +1,15 @@
 import { audit } from "../audit.js";
 import { settings } from "../config.js";
-import { pool } from "../db.js";
+import { inTransaction, pool, type Queryable } from "../db.js";
 import { AppError, conflict, notFound } from "../errors.js";
 import { enqueueJob } from "../jobs/queue.js";
 import type { AuthenticatedUser } from "../models.js";
 import { notifyRun } from "../notifications/service.js";
+import { observeRunStarted } from "../observability/runs.js";
 import { loadProject, scmClientFor, ticketClientFor } from "../projects.js";
 import type { TicketDetails } from "../tickets/common.js";
 import { fetchTicket } from "../tickets/service.js";
+import { assertWithinBudget } from "../usage/service.js";
 import { activeStatuses, emitRunEvent, postAssistantMessage, setRunStatus, type RunStatus } from "./events.js";
 
 export interface StartFixInput {
@@ -17,7 +19,23 @@ export interface StartFixInput {
   instructions?: string | null;
 }
 
+/** One active (queued or running) fix run per project; the 409 names the run to wait for or cancel. */
+export async function assertNoActiveRun(projectId: string, db: Queryable = pool): Promise<void> {
+  const active = await db.query<{ id: string; status: RunStatus; ticket: string | null; project_name: string }>(
+    `SELECT r.id, r.status, r.ticket_snapshot->>'ticket_id' AS ticket, p.name AS project_name
+     FROM agent_runs r JOIN projects p ON p.id = r.project_id
+     WHERE r.project_id = $1 AND r.status = ANY($2) ORDER BY r.created_at LIMIT 1`,
+    [projectId, activeStatuses],
+  );
+  const run = active.rows[0];
+  if (run) {
+    throw conflict(`${run.project_name} already has an active fix run${run.ticket ? ` for ${run.ticket}` : ""} (run ${run.id}, ${run.status}). `
+      + "Wait for it to finish or cancel it before starting another.");
+  }
+}
+
 export async function startFix(user: AuthenticatedUser, input: StartFixInput) {
+  await assertWithinBudget(user.org_id);
   const today = await pool.query<{ count: string }>(
     "SELECT count(*)::text AS count FROM agent_runs WHERE requested_by_id = $1 AND created_at > now() - interval '1 day'",
     [user.id],
@@ -25,24 +43,25 @@ export async function startFix(user: AuthenticatedUser, input: StartFixInput) {
   if (Number(today.rows[0].count) >= settings.RUN_MAX_PER_USER_PER_DAY) {
     throw new AppError(429, `Daily limit of ${settings.RUN_MAX_PER_USER_PER_DAY} fix runs reached; try again tomorrow`);
   }
+  await assertNoActiveRun(input.project_id);
   // Always snapshot the latest ticket so the fix is based on the current acceptance criteria.
   const ticket = await fetchTicket(user, input.ticket_id, input.project_id);
-  const active = await pool.query<{ id: string; status: RunStatus }>(
-    `SELECT r.id, r.status FROM agent_runs r JOIN tickets t ON t.id = r.ticket_id
-     WHERE r.project_id = $1 AND t.id = $2 AND r.status = ANY($3)`,
-    [input.project_id, ticket.id, activeStatuses],
-  );
-  if (active.rows[0]) throw conflict(`A fix for ${ticket.details.ticket_id} is already ${active.rows[0].status} (run ${active.rows[0].id})`);
   const { project } = await loadProject(input.project_id);
 
-  const run = await pool.query<{ id: string }>(
-    `INSERT INTO agent_runs (org_id, project_id, ticket_id, chat_session_id, requested_by_id, ticket_snapshot, instructions, base_branch)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
-    [user.org_id, project.id, ticket.id, input.chat_session_id ?? null, user.id, JSON.stringify(ticket.details),
-      input.instructions?.trim() || null, project.default_branch],
-  );
-  const runId = run.rows[0].id;
+  const runId = await inTransaction(async (client) => {
+    // Serialises starts per project so two concurrent requests cannot both pass the active-run check.
+    await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`run-start:${project.id}`]);
+    await assertNoActiveRun(project.id, client);
+    const run = await client.query<{ id: string }>(
+      `INSERT INTO agent_runs (org_id, project_id, ticket_id, chat_session_id, requested_by_id, ticket_snapshot, instructions, base_branch)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
+      [user.org_id, project.id, ticket.id, input.chat_session_id ?? null, user.id, JSON.stringify(ticket.details),
+        input.instructions?.trim() || null, project.default_branch],
+    );
+    return run.rows[0].id;
+  });
   await enqueueJob("fix_run", { run_id: runId });
+  observeRunStarted();
   await emitRunEvent(runId, "queued", `Fix for ${ticket.details.ticket_id} queued on ${project.name} (base branch ${project.default_branch}).`);
   await audit(user.org_id, user.email, "run.start", { run_id: runId, project_id: project.id, ticket: ticket.details.ticket_id });
   await notifyRun(runId, "fix_started");

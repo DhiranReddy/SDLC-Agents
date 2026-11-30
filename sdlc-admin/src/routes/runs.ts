@@ -81,6 +81,7 @@ export async function runRoutes(fastify: FastifyInstance): Promise<void> {
       }),
       response: {
         202: z.object({ run_id: z.string().uuid(), project: z.string(), ticket_id: z.string(), ticket_title: z.string(), base_branch: z.string() }),
+        402: errorResponse,
         404: errorResponse,
         409: errorResponse,
         412: errorResponse,

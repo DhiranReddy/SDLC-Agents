@@ -115,7 +115,7 @@ export class RunWorkspace {
   async search(pattern: string, glob?: string, limit = 200): Promise<string[]> {
     const args = ["grep", "-n", "-I", "--untracked", "-E", "--max-count", "50", "-e", pattern];
     if (glob) args.push("--", `:(glob)${glob}`);
-    let output = "";
+    let output: string;
     try {
       output = await git(args, this.root, { timeoutMs: 60_000 });
     } catch (error) {
