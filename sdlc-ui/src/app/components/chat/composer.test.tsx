@@ -55,6 +55,21 @@ describe("Composer slash menu", () => {
     expect(screen.queryByRole("listbox", { name: "Commands" })).not.toBeInTheDocument();
   });
 
+  it("is a combobox whose active option follows the arrow keys", () => {
+    render(<Harness />);
+    const input = screen.getByRole("combobox", { name: "Message the agent" });
+    expect(input).toHaveAttribute("aria-expanded", "false");
+    fireEvent.change(input, { target: { value: "/" } });
+    const listbox = screen.getByRole("listbox", { name: "Commands" });
+    expect(input).toHaveAttribute("aria-expanded", "true");
+    expect(input).toHaveAttribute("aria-controls", listbox.id);
+    const options = screen.getAllByRole("option");
+    expect(input).toHaveAttribute("aria-activedescendant", options[0].id);
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(input).toHaveAttribute("aria-activedescendant", options[1].id);
+    expect(options[1]).toHaveAttribute("aria-selected", "true");
+  });
+
   it("Escape dismisses the menu", () => {
     render(<Harness />);
     const input = screen.getByLabelText("Message the agent");

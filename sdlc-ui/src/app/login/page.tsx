@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
 import { ArrowLeft, ArrowRight, Eye, EyeOff, FolderGit2, LockKeyhole, ShieldCheck, Sparkles, TriangleAlert } from "lucide-react";
 import { api, githubLoginUrl, googleLoginUrl, type AuthProviders } from "@/lib/api";
+import { safeRedirectPath } from "@/lib/redirect";
 import { cn } from "@/lib/utils";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -19,10 +20,6 @@ import { GitHubMark, GoogleMark } from "../components/brand-marks";
 import { Logo } from "../components/ui";
 
 type Mode = "signin" | "signup";
-
-function safePath(value: string | null): string | null {
-  return value && value.startsWith("/") && !value.startsWith("//") && !value.includes("\\") ? value : null;
-}
 
 function passwordProblem(password: string): string | null {
   if (password.length < 8) return "Use at least 8 characters.";
@@ -65,7 +62,7 @@ export default function LoginPage() {
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     setMode(params.get("intent") === "signup" ? "signup" : "signin");
-    setRedirectTo(safePath(params.get("redirect_to")) ?? "/chat");
+    setRedirectTo(safeRedirectPath(params.get("redirect_to")) ?? "/chat");
     const message = params.get("error");
     if (message) setError(humanizeError(message));
     void api.providers().then(setProviders).catch(() => setProviders({ google: false, github: false, password: true, dev_login: false }));

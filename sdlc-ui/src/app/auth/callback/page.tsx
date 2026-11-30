@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { CircleX } from "lucide-react";
 import { api } from "@/lib/api";
+import { safeRedirectPath } from "@/lib/redirect";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Spinner } from "@/components/ui/spinner";
@@ -17,7 +18,7 @@ export default function AuthCallbackPage() {
   useEffect(() => {
     let active = true;
     const params = new URLSearchParams(window.location.search);
-    const requested = safePath(params.get("redirect_to"));
+    const requested = safeRedirectPath(params.get("redirect_to"));
     const next = params.get("new_user") === "1" && !requested?.startsWith("/invite")
       ? "/onboarding"
       : requested ?? "/chat";
@@ -65,10 +66,4 @@ export default function AuthCallbackPage() {
       </Card>
     </main>
   );
-}
-
-function safePath(value: string | null): string | null {
-  return value && value.startsWith("/") && !value.startsWith("//") && !value.includes("\\")
-    ? value
-    : null;
 }
