@@ -5,8 +5,10 @@ import { audit } from "../audit.js";
 import { completeGitHubLogin, githubAuthorizeUrl } from "../auth/github.js";
 import { completeGoogleLogin, googleAuthorizeUrl, safeRedirectPath, upsertGoogleUser } from "../auth/google.js";
 import { createPasswordUser, upsertOAuthUser } from "../auth/identities.js";
+import { changePassword, requestPasswordReset, resetPassword, sendVerificationEmail, verifyEmail } from "../auth/account.js";
 import { authenticate, currentUser } from "../auth/middleware.js";
-import { AttemptLimiter, PASSWORD_MAX_LENGTH, passwordProblem, verifyPassword } from "../auth/passwords.js";
+import { PASSWORD_MAX_LENGTH, passwordProblem, verifyPassword } from "../auth/passwords.js";
+import { hitRateLimit, resetRateLimit } from "../auth/rate-limit.js";
 import { createSession, revokeAllSessions, revokeRefreshToken, revokeSession, rotateSession, type IssuedSession } from "../auth/sessions.js";
 import { settings } from "../config.js";
 import { isProviderConfigured } from "../connections/providers.js";
@@ -28,6 +30,7 @@ const userOut = z.object({
   name: z.string().nullable(),
   picture_url: z.string().nullable(),
   role: z.string(),
+  email_verified: z.boolean(),
   org: z.object({ id: z.string().uuid(), name: z.string(), domain: z.string().nullable() }),
   sign_in_methods: z.array(signInMethod),
 });
@@ -42,11 +45,11 @@ const tokenOut = z.object({
 
 async function loadUser(userId: string) {
   const result = await pool.query<{
-    id: string; email: string; name: string | null; picture_url: string | null; role: string;
+    id: string; email: string; name: string | null; picture_url: string | null; role: string; email_verified: boolean;
     org_id: string; org_name: string; org_domain: string | null;
     has_google: boolean; has_github: boolean; has_password: boolean;
   }>(
-    `SELECT u.id, u.email, u.name, u.picture_url, u.role, o.id AS org_id, o.name AS org_name, o.domain AS org_domain,
+    `SELECT u.id, u.email, u.name, u.picture_url, u.role, u.email_verified, o.id AS org_id, o.name AS org_name, o.domain AS org_domain,
             (u.google_sub IS NOT NULL AND u.google_sub NOT LIKE 'dev:%') AS has_google,
             u.github_id IS NOT NULL AS has_github, u.password_hash IS NOT NULL AS has_password
      FROM users u JOIN orgs o ON o.id = u.org_id WHERE u.id = $1`,
@@ -59,7 +62,7 @@ async function loadUser(userId: string) {
   if (row.has_github) methods.push("github");
   if (row.has_password) methods.push("password");
   return {
-    id: row.id, email: row.email, name: row.name, picture_url: row.picture_url, role: row.role,
+    id: row.id, email: row.email, name: row.name, picture_url: row.picture_url, role: row.role, email_verified: row.email_verified,
     org: { id: row.org_id, name: row.org_name, domain: row.org_domain },
     sign_in_methods: methods,
   };
@@ -119,7 +122,15 @@ const oauthCallbackQuery = z.object({
 const loginQuery = z.object({ redirect_to: z.string().max(500).optional().describe("Frontend path to return to, e.g. /onboarding") });
 
 const emailField = z.string().trim().toLowerCase().email("Enter a valid email address").max(320);
-const passwordLimiter = new AttemptLimiter(10, 15 * 60_000);
+const ATTEMPT_LIMIT = 10;
+const ATTEMPT_WINDOW_MS = 15 * 60_000;
+
+/** Counts an attempt against every key (shared across API instances); 429 when any is over the limit. */
+async function throttle(keys: string[], message = "Too many attempts."): Promise<void> {
+  const waits = await Promise.all(keys.map((key) => hitRateLimit(key, ATTEMPT_LIMIT, ATTEMPT_WINDOW_MS)));
+  const wait = Math.max(0, ...waits);
+  if (wait) throw new AppError(429, `${message} Try again in ${Math.ceil(wait / 60)} minute(s).`);
+}
 
 export async function authRoutes(fastify: FastifyInstance): Promise<void> {
   const app = fastify.withTypeProvider<ZodTypeProvider>();
@@ -205,7 +216,7 @@ export async function authRoutes(fastify: FastifyInstance): Promise<void> {
     schema: {
       tags: [TAG],
       summary: "Create an account with email and password",
-      description: "Creates a personal workspace. The email is unverified, so a later Google or GitHub sign-in with the same address creates a separate verified account rather than merging into this one.",
+      description: "Creates a personal workspace and emails a verification link. Until the email is verified, a later Google or GitHub sign-in with the same address creates a separate verified account rather than merging into this one; once verified, those sign-ins are linked to this account.",
       body: z.object({
         name: z.string().trim().min(1, "Enter your name").max(200),
         email: emailField,
@@ -217,10 +228,10 @@ export async function authRoutes(fastify: FastifyInstance): Promise<void> {
     const { name, email, password } = request.body;
     const problem = passwordProblem(password, email);
     if (problem) throw new AppError(400, problem);
-    const wait = passwordLimiter.hit(`signup:${request.ip}`);
-    if (wait) throw new AppError(429, `Too many attempts. Try again in ${Math.ceil(wait / 60)} minute(s).`);
+    await throttle([`signup:${request.ip}`]);
     const user = await createPasswordUser({ name, email, password });
     await audit(null, email, "user.login", { method: "password", new_user: true });
+    sendVerificationEmail(user.id, request.log).catch((error: unknown) => request.log.warn({ err: error }, "Verification email failed"));
     return reply.code(201).send(await tokenResponse(reply, await createSession(user.id, clientInfo(request)), user.id));
   });
 
@@ -234,8 +245,7 @@ export async function authRoutes(fastify: FastifyInstance): Promise<void> {
   }, async (request, reply) => {
     const { email, password } = request.body;
     const keys = [`login:ip:${request.ip}`, `login:email:${email}`];
-    const wait = Math.max(...keys.map((key) => passwordLimiter.hit(key)));
-    if (wait) throw new AppError(429, `Too many sign-in attempts. Try again in ${Math.ceil(wait / 60)} minute(s).`);
+    await throttle(keys, "Too many sign-in attempts.");
     const result = await pool.query<{ id: string; is_active: boolean; password_hash: string | null; has_oauth: boolean }>(
       `SELECT id, is_active, password_hash, (google_sub IS NOT NULL OR github_id IS NOT NULL) AS has_oauth
        FROM users WHERE lower(email) = $1`,
@@ -248,9 +258,88 @@ export async function authRoutes(fastify: FastifyInstance): Promise<void> {
     }
     if (!row || !valid) throw new AppError(401, "Incorrect email or password");
     if (!row.is_active) throw new AppError(403, "Your account has been deactivated");
-    for (const key of keys) passwordLimiter.reset(key);
+    for (const key of keys) await resetRateLimit(key);
     await audit(null, email, "user.login", { method: "password", new_user: false });
     return tokenResponse(reply, await createSession(row.id, clientInfo(request)), row.id);
+  });
+
+  app.post("/auth/verify-email", {
+    schema: {
+      tags: [TAG],
+      summary: "Confirm an email address with the emailed link's token",
+      description: "Single use; links expire after 24 hours. A verified address lets later Google or GitHub sign-ins with the same email link to this account.",
+      body: z.object({ token: z.string().min(1).max(200) }),
+      response: { 204: z.null(), 400: errorResponse, 429: errorResponse },
+    },
+  }, async (request, reply) => {
+    await throttle([`verify:ip:${request.ip}`]);
+    await verifyEmail(request.body.token);
+    return reply.code(204).send(null);
+  });
+
+  app.post("/auth/verify-email/resend", {
+    preHandler: authenticate,
+    schema: {
+      tags: [TAG],
+      summary: "Email a new verification link",
+      security: bearer,
+      response: { 204: z.null(), 400: errorResponse, 429: errorResponse },
+    },
+  }, async (request, reply) => {
+    const user = currentUser(request);
+    await throttle([`resend:${user.id}`]);
+    await sendVerificationEmail(user.id, request.log);
+    return reply.code(204).send(null);
+  });
+
+  app.post("/auth/password/forgot", {
+    schema: {
+      tags: [TAG],
+      summary: "Email a password reset link",
+      description: "Always returns 204, whether or not an account exists for the address. Links expire after 1 hour.",
+      body: z.object({ email: emailField }),
+      response: { 204: z.null(), 429: errorResponse },
+    },
+  }, async (request, reply) => {
+    const { email } = request.body;
+    await throttle([`forgot:ip:${request.ip}`, `forgot:email:${email}`]);
+    // Not awaited, so the response time does not reveal whether the account exists.
+    requestPasswordReset(email, request.log).catch((error: unknown) => request.log.warn({ err: error }, "Password reset email failed"));
+    return reply.code(204).send(null);
+  });
+
+  app.post("/auth/password/reset", {
+    schema: {
+      tags: [TAG],
+      summary: "Set a new password with the emailed reset token",
+      description: "Also works for accounts that only used Google or GitHub. Signs the user out of every device and marks the email as verified.",
+      body: z.object({ token: z.string().min(1).max(200), password: z.string().max(PASSWORD_MAX_LENGTH) }),
+      response: { 204: z.null(), 400: errorResponse, 429: errorResponse },
+    },
+  }, async (request, reply) => {
+    await throttle([`reset:ip:${request.ip}`]);
+    await resetPassword(request.body.token, request.body.password);
+    return reply.code(204).send(null);
+  });
+
+  app.post("/auth/password/change", {
+    preHandler: authenticate,
+    schema: {
+      tags: [TAG],
+      summary: "Set or change your password",
+      description: "current_password is required when the account already has a password. Other devices are signed out.",
+      security: bearer,
+      body: z.object({
+        current_password: z.string().max(PASSWORD_MAX_LENGTH).optional(),
+        new_password: z.string().max(PASSWORD_MAX_LENGTH),
+      }),
+      response: { 204: z.null(), 400: errorResponse, 429: errorResponse },
+    },
+  }, async (request, reply) => {
+    const user = currentUser(request);
+    await throttle([`password-change:${user.id}`]);
+    await changePassword(user, request.body.current_password || undefined, request.body.new_password);
+    return reply.code(204).send(null);
   });
 
   app.post("/auth/refresh", {

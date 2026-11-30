@@ -3,7 +3,8 @@ import { createHash, randomBytes } from "node:crypto";
 import test from "node:test";
 import { pickVerifiedEmail } from "../../src/auth/github.js";
 import { safeRedirectPath } from "../../src/auth/google.js";
-import { AttemptLimiter, hashPassword, passwordProblem, verifyPassword } from "../../src/auth/passwords.js";
+import { hashPassword, passwordProblem, verifyPassword } from "../../src/auth/passwords.js";
+import { mailProvider, toMessage } from "../../src/mail/mailer.js";
 import { pkceChallenge, signAccessToken, verifyAccessToken } from "../../src/auth/tokens.js";
 
 const secret = randomBytes(48).toString("base64");
@@ -46,18 +47,6 @@ test("weak passwords are rejected with a reason", () => {
   assert.equal(passwordProblem("correct-horse-9", "ana@example.com"), null);
 });
 
-test("attempt limiter blocks after the limit until the window resets", () => {
-  const limiter = new AttemptLimiter(2, 60_000);
-  assert.equal(limiter.hit("k", 0), 0);
-  assert.equal(limiter.hit("k", 1), 0);
-  assert.equal(limiter.hit("k", 2), 60);
-  assert.equal(limiter.hit("other", 2), 0);
-  assert.equal(limiter.hit("k", 60_001), 0);
-  limiter.hit("k", 60_002);
-  limiter.reset("k");
-  assert.equal(limiter.hit("k", 60_003), 0);
-});
-
 test("GitHub sign-in uses only a verified email, preferring the primary one", () => {
   assert.equal(pickVerifiedEmail([
     { email: "Old@Example.com", primary: false, verified: true },
@@ -68,4 +57,16 @@ test("GitHub sign-in uses only a verified email, preferring the primary one", ()
     { email: "alt@example.com", primary: false, verified: true },
   ]), "alt@example.com");
   assert.equal(pickVerifiedEmail([{ email: "main@example.com", primary: true, verified: false }]), null);
+});
+
+test("transactional mail uses the configured provider, else the first fully configured sender, else the log", () => {
+  const outlook = { OUTLOOK_TENANT_ID: "t", OUTLOOK_CLIENT_ID: "c", OUTLOOK_CLIENT_SECRET: "s", OUTLOOK_SENDER: "a@x.test" };
+  const gmail = { GMAIL_CLIENT_ID: "c", GMAIL_CLIENT_SECRET: "s", GMAIL_REFRESH_TOKEN: "r", GMAIL_SENDER: "a@x.test" };
+  assert.equal(mailProvider({}), "log");
+  assert.equal(mailProvider({ ...gmail, OUTLOOK_TENANT_ID: "t" }), "gmail");
+  assert.equal(mailProvider({ ...outlook, ...gmail }), "outlook");
+  assert.equal(mailProvider({ ...outlook, MAIL_PROVIDER: "log" }), "log");
+  const message = toMessage({ to: "a@x.test", subject: "Reset", lines: ["Hi"], action: { label: "Reset password", url: "https://app/reset" }, note: "1 hour" });
+  assert.deepEqual(message.links, [{ title: "Reset password", url: "https://app/reset" }]);
+  assert.deepEqual(message.lines, ["Hi", "", "1 hour"]);
 });

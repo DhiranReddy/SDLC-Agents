@@ -43,28 +43,3 @@ export function passwordProblem(password: string, email?: string): string | null
   }
   return null;
 }
-
-/** Fixed-window attempt counter, per process; enough to slow online guessing against one account or IP. */
-export class AttemptLimiter {
-  private readonly attempts = new Map<string, { count: number; resetAt: number }>();
-
-  constructor(private readonly limit: number, private readonly windowMs: number) {}
-
-  /** Records an attempt; returns seconds to wait when the key is over its limit, else 0. */
-  hit(key: string, now = Date.now()): number {
-    if (this.attempts.size > 10_000) {
-      for (const [entry, value] of this.attempts) if (value.resetAt <= now) this.attempts.delete(entry);
-    }
-    const current = this.attempts.get(key);
-    if (!current || current.resetAt <= now) {
-      this.attempts.set(key, { count: 1, resetAt: now + this.windowMs });
-      return 0;
-    }
-    current.count += 1;
-    return current.count > this.limit ? Math.ceil((current.resetAt - now) / 1000) : 0;
-  }
-
-  reset(key: string): void {
-    this.attempts.delete(key);
-  }
-}
