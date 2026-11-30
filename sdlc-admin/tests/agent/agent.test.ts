@@ -21,7 +21,7 @@ test("the platform MCP server covers setup, tickets, fixes and notifications, an
     assert.deepEqual(toolbox.tools.map((tool) => tool.name).sort(), [
       "add_notification_channel", "cancel_fix", "connect_account", "connect_ticket_system", "get_project", "get_run_status",
       "get_ticket", "list_connections", "list_my_runs", "list_notification_channels", "list_projects", "list_repositories",
-      "onboard_project", "raise_pull_request", "start_fix", "test_notification_channel",
+      "onboard_project", "propose_plan", "raise_pull_request", "start_fix", "test_notification_channel",
     ]);
     for (const [tool, args] of [
       ["onboard_project", { project_name: "x", provider: "github", repository_url: "https://github.com/a/b", branches: ["dev"] }],

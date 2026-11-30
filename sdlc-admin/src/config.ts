@@ -38,7 +38,9 @@ export function secretsToEnv(doc: unknown): Record<string, string> {
       env.DATABASE_URL = databaseUrl(values);
       continue;
     }
-    for (const [key, value] of Object.entries(values)) {
+    for (const [key, rawValue] of Object.entries(values)) {
+      // Lists of plain values (e.g. azure_openai.deployments) become comma-separated settings.
+      const value = Array.isArray(rawValue) && rawValue.every((item) => typeof item !== "object") ? rawValue.join(",") : rawValue;
       if (value === null || value === undefined || value === "" || typeof value === "object") continue;
       if (typeof value === "string" && placeholder.test(value.trim())) continue;
       env[`${section}_${key}`.toUpperCase()] = String(value);
@@ -145,7 +147,18 @@ const settingsSchema = z.object({
 
   ANTHROPIC_API_KEY: z.string().optional(),
   ANTHROPIC_MODEL: z.string().default("claude-opus-5"),
+  // Extra models users may pick in chat (comma-separated ids); ANTHROPIC_MODEL is always offered and is the default.
+  ANTHROPIC_CHAT_MODELS: csv([]),
   ANTHROPIC_MAX_OUTPUT_TOKENS: z.coerce.number().int().positive().default(16_000),
+
+  // Azure OpenAI chat models; each deployment is offered in chat as `azure:<deployment>` once endpoint, key and deployments are set.
+  AZURE_OPENAI_ENDPOINT: z.string().url().optional(),
+  AZURE_OPENAI_API_KEY: z.string().optional(),
+  AZURE_OPENAI_API_VERSION: z.string().default("2024-10-21"),
+  AZURE_OPENAI_DEPLOYMENTS: csv([]),
+  AZURE_OPENAI_MAX_OUTPUT_TOKENS: z.coerce.number().int().positive().default(16_000),
+  // Model for fix runs (any chat model id, e.g. `azure:gpt-4o`); defaults to ANTHROPIC_MODEL.
+  AGENT_FIX_MODEL: z.string().optional(),
 
   // Outlook mail through Microsoft Graph (app-only Mail.Send) and Gmail through the Gmail API.
   OUTLOOK_TENANT_ID: z.string().optional(),
@@ -156,6 +169,9 @@ const settingsSchema = z.object({
   GMAIL_CLIENT_SECRET: z.string().optional(),
   GMAIL_REFRESH_TOKEN: z.string().optional(),
   GMAIL_SENDER: z.string().optional(),
+  // Transactional email (verification, password reset): "outlook" | "gmail" | "log" (written to the API log).
+  // Unset: the first fully configured of outlook/gmail, else "log".
+  MAIL_PROVIDER: z.enum(["outlook", "gmail", "log"]).optional(),
 
   // Shared secrets configured on repository webhooks (GitHub) and service hooks (Azure DevOps).
   WEBHOOKS_GITHUB_SECRET: z.string().optional(),
