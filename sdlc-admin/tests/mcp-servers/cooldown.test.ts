@@ -20,7 +20,7 @@ test("a failed server is skipped until its wait passes, and the wait doubles up 
 });
 
 test("clearing a server lets it be tried immediately and resets its backoff", () => {
-  let now = 0;
+  const now = 0;
   const cooldown = new ConnectCooldown(() => now);
   cooldown.failed("a", "refused");
   cooldown.failed("a", "refused");
