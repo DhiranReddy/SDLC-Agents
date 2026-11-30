@@ -3,9 +3,12 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import { CircleX, LoaderCircle } from "lucide-react";
+import { CircleX } from "lucide-react";
 import { api } from "@/lib/api";
-import { UiIcon } from "../../components/ui-icon";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent } from "@/components/ui/card";
+import { Spinner } from "@/components/ui/spinner";
+import { Logo } from "../../components/ui";
 
 export default function AuthCallbackPage() {
   const router = useRouter();
@@ -33,22 +36,32 @@ export default function AuthCallbackPage() {
   }, [router]);
 
   return (
-    <main className="callback-page">
-      <Link className="brand" href="/"><span className="brand-symbol">s</span><span>SDLC<span className="brand-light">Agent</span></span></Link>
-      {error ? (
-        <section className="callback-card">
-          <span className="callback-icon error-icon"><UiIcon icon={CircleX} size={22} /></span>
-          <h1>We couldn&apos;t finish signing you in</h1>
-          <p>{error}</p>
-          <Link className="button button-dark" href="/login">Try again</Link>
-        </section>
-      ) : (
-        <section className="callback-card">
-          <span className="callback-icon"><UiIcon icon={LoaderCircle} size={22} className="icon-spin" /></span>
-          <h1>Opening your workspace</h1>
-          <p>Finishing your secure sign-in…</p>
-        </section>
-      )}
+    <main className="flex min-h-svh flex-col items-center justify-center gap-8 bg-background px-5 py-12">
+      <Logo />
+      <Card className="w-full max-w-sm animate-in fade-in slide-in-from-bottom-2 duration-500">
+        <CardContent className="flex flex-col items-center px-8 py-6 text-center">
+          {error ? (
+            <>
+              <span className="grid size-12 place-items-center rounded-full bg-danger-soft text-destructive">
+                <CircleX className="size-6" aria-hidden="true" />
+              </span>
+              <h1 className="mt-5 text-lg font-semibold tracking-[-0.02em] text-foreground">We couldn&apos;t finish signing you in</h1>
+              <p className="mt-2 text-sm text-muted-foreground" role="alert">{error}</p>
+              <Button asChild className="mt-6 w-full">
+                <Link href="/login">Try again</Link>
+              </Button>
+            </>
+          ) : (
+            <div className="flex flex-col items-center" role="status" aria-live="polite">
+              <span className="grid size-12 place-items-center rounded-full bg-muted text-foreground">
+                <Spinner className="size-6" />
+              </span>
+              <h1 className="mt-5 text-lg font-semibold tracking-[-0.02em] text-foreground">Opening your workspace</h1>
+              <p className="mt-2 text-sm text-muted-foreground">Finishing your secure sign-in…</p>
+            </div>
+          )}
+        </CardContent>
+      </Card>
     </main>
   );
 }

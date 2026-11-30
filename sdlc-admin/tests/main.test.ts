@@ -9,7 +9,8 @@ test("API documents the full flow and rejects unauthenticated or invalid request
     assert.equal(docs.statusCode, 200);
     const paths = Object.keys((docs.json() as { paths: Record<string, unknown> }).paths);
     for (const expected of [
-      "/auth/google/login", "/auth/refresh", "/auth/me", "/connections/{provider}/authorize",
+      "/auth/google/login", "/auth/github/login", "/auth/signup", "/auth/login", "/auth/providers", "/auth/refresh", "/auth/me",
+      "/connections/{provider}/authorize", "/connections/{provider}/repositories", "/connections/{provider}/branches",
       "/user-project-onboarding", "/list-onboarded-projects", "/project-ticket-integration", "/ticket-details",
       "/chat/sessions", "/chat/sessions/{session_id}/messages", "/runs/{run_id}/pull-request", "/notification-channels",
       "/webhooks/github", "/webhooks/azure-devops", "/mcp",

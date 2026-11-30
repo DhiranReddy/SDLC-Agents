@@ -94,7 +94,7 @@ export function platformServer(context: ChatContext): McpServer {
     },
   }, guarded(async ({ provider, search }: { provider: ScmProvider; search?: string }) => {
     requireRole(user, adminRoles);
-    const repositories = await listAccessibleRepositories(user, provider);
+    const { items: repositories } = await listAccessibleRepositories(user, provider);
     const filtered = search ? repositories.filter((repo) => repo.full_name.toLowerCase().includes(search.toLowerCase())) : repositories;
     return okJson({ total: filtered.length, items: filtered.slice(0, 100) });
   }));

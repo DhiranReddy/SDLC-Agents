@@ -17,6 +17,8 @@ export interface Connection {
   connected_at: string;
 }
 
+export type SignInMethod = "google" | "github" | "password";
+
 export interface CurrentUser {
   id: string;
   email: string;
@@ -24,6 +26,7 @@ export interface CurrentUser {
   picture_url: string | null;
   role: string;
   org: { id: string; name: string; domain: string | null };
+  sign_in_methods: SignInMethod[];
   connections: Array<Pick<Connection, "provider" | "account_name" | "connected_at">>;
   session: {
     id: string;
@@ -75,6 +78,24 @@ export interface AccessibleRepository {
   default_branch: string | null;
   private: boolean;
   organization: string | null;
+  description: string | null;
+  language: string | null;
+  updated_at: string | null;
+  can_push: boolean | null;
+  archived: boolean;
+}
+
+export interface RepositoryListing {
+  items: AccessibleRepository[];
+  truncated: boolean;
+  manage_access_url: string | null;
+}
+
+export interface AuthProviders {
+  google: boolean;
+  github: boolean;
+  password: boolean;
+  dev_login: boolean;
 }
 
 export interface NotificationChannel {
@@ -189,6 +210,11 @@ export function clearSession(): void {
 
 let refreshInFlight: Promise<SessionTokenResponse | null> | null = null;
 
+function storeSession(session: SessionTokenResponse): SessionTokenResponse {
+  window.localStorage.setItem(ACCESS_TOKEN_KEY, session.access_token);
+  return session;
+}
+
 async function refreshSession(): Promise<SessionTokenResponse | null> {
   if (refreshInFlight) return refreshInFlight;
   refreshInFlight = (async () => {
@@ -265,7 +291,15 @@ const json = (value: unknown): RequestInit => ({
 
 export const api = {
   refreshSession,
+  providers: () => request<AuthProviders>("/auth/providers", {}, false),
+  signUp: async (body: { name: string; email: string; password: string }) =>
+    storeSession(await request<SessionTokenResponse>("/auth/signup", json(body), false)),
+  signIn: async (body: { email: string; password: string }) =>
+    storeSession(await request<SessionTokenResponse>("/auth/login", json(body), false)),
+  devSignIn: async (email: string) =>
+    storeSession(await request<SessionTokenResponse>("/auth/dev-login", json({ email }), false)),
   me: () => request<CurrentUser>("/auth/me"),
+  logoutAll: () => request<{ revoked_sessions: number }>("/auth/logout-all", json({})),
   logout: async () => {
     try {
       await request<void>("/auth/logout", json({}));
@@ -285,8 +319,10 @@ export const api = {
   deleteConnection: (provider: ConnectionProvider) =>
     request<void>(`/connections/${provider}`, { method: "DELETE" }),
   repositories: (provider: RepositoryProvider) =>
-    request<{ items: AccessibleRepository[] }>(
-      `/connections/${provider}/repositories`,
+    request<RepositoryListing>(`/connections/${provider}/repositories`),
+  branches: (provider: RepositoryProvider, repositoryUrl: string) =>
+    request<{ items: string[]; default_branch: string | null }>(
+      `/connections/${provider}/branches?repository_url=${encodeURIComponent(repositoryUrl)}`,
     ),
   projects: () => request<{ items: Project[] }>("/list-onboarded-projects"),
   onboardProject: (body: {
@@ -423,4 +459,8 @@ export const api = {
 
 export function googleLoginUrl(redirectTo: string): string {
   return `${API_URL}/auth/google/login?redirect_to=${encodeURIComponent(redirectTo)}`;
+}
+
+export function githubLoginUrl(redirectTo: string): string {
+  return `${API_URL}/auth/github/login?redirect_to=${encodeURIComponent(redirectTo)}`;
 }

@@ -35,12 +35,26 @@ interface ProviderDefinition {
 const AZURE_DEVOPS_SCOPE = "499b84ac-1321-427f-aa17-267ca6975798/user_impersonation";
 const azureAuthority = () => `https://login.microsoftonline.com/${encodeURIComponent(settings.AZURE_DEVOPS_OAUTH_TENANT_ID)}/oauth2/v2.0`;
 
+export const GITHUB_SCOPE = "repo read:user user:email";
+
+/** Where the user can grant this OAuth app access to organization repositories. */
+export function githubManageAccessUrl(): string | null {
+  return settings.GITHUB_OAUTH_CLIENT_ID
+    ? `https://github.com/settings/connections/applications/${encodeURIComponent(settings.GITHUB_OAUTH_CLIENT_ID)}`
+    : null;
+}
+
+export function isProviderConfigured(provider: ConnectionProvider): boolean {
+  const { clientId, clientSecret } = definitions[provider].credentials();
+  return Boolean(clientId && clientSecret);
+}
+
 const definitions: Record<ConnectionProvider, ProviderDefinition> = {
   github: {
     label: "GitHub",
     authorizeUrl: () => "https://github.com/login/oauth/authorize",
     tokenUrl: () => "https://github.com/login/oauth/access_token",
-    scope: "repo read:user user:email",
+    scope: GITHUB_SCOPE,
     extraAuthorizeParams: { allow_signup: "false" },
     pkce: true,
     jsonTokenRequest: false,
@@ -169,11 +183,11 @@ async function tokenRequest(provider: ConnectionProvider, body: Record<string, s
   };
 }
 
-export function exchangeCode(provider: ConnectionProvider, code: string, codeVerifier: string, fetchImpl?: FetchLike) {
+export function exchangeCode(provider: ConnectionProvider, code: string, codeVerifier: string, fetchImpl?: FetchLike, redirectUri = connectionRedirectUri(provider)) {
   const body: Record<string, string> = {
     grant_type: "authorization_code",
     code,
-    redirect_uri: connectionRedirectUri(provider),
+    redirect_uri: redirectUri,
   };
   if (definitions[provider].pkce) body.code_verifier = codeVerifier;
   return tokenRequest(provider, body, fetchImpl);

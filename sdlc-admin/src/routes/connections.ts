@@ -2,10 +2,11 @@ import type { FastifyInstance } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
 import { safeRedirectPath } from "../auth/google.js";
+import { consumeOAuthState } from "../auth/oauth-state.js";
 import { authenticate, currentUser, requireRole } from "../auth/middleware.js";
 import { settings } from "../config.js";
 import { connectionProviders, type ConnectionProvider } from "../connections/providers.js";
-import { listAccessibleRepositories } from "../connections/repositories.js";
+import { listAccessibleRepositories, listRepositoryBranches } from "../connections/repositories.js";
 import { completeConnection, deleteConnection, listConnections, startConnection } from "../connections/service.js";
 import { adminRoles } from "../models.js";
 import { bearer, errorResponse } from "./auth.js";
@@ -58,18 +59,28 @@ export async function connectionRoutes(fastify: FastifyInstance): Promise<void> 
     },
   }, async (request, reply) => {
     const provider = request.params.provider as ConnectionProvider;
-    let redirectTo = "/";
+    let redirectTo = "/integrations";
     const target = new URL(settings.APP_FRONTEND_URL);
-    try {
-      if (request.query.error) throw new Error(request.query.error_description ?? request.query.error);
-      redirectTo = (await completeConnection(provider, request.query.code, request.query.state)).redirect_to ?? "/";
-      const [pathname, search] = redirectTo.split("?");
+    const applyRedirect = (path: string) => {
+      const [pathname, search] = path.split("?");
       target.pathname = pathname;
       target.search = search ?? "";
+    };
+    try {
+      if (request.query.error) {
+        // The user cancelled or the provider refused; still return them to the page they started from.
+        const state = await consumeOAuthState(request.query.state, `connect:${provider}`).catch(() => null);
+        if (state?.redirect_to) redirectTo = state.redirect_to;
+        throw new Error(request.query.error === "access_denied" ? "Authorization was cancelled" : request.query.error_description ?? request.query.error);
+      }
+      redirectTo = (await completeConnection(provider, request.query.code, request.query.state)).redirect_to ?? redirectTo;
+      applyRedirect(redirectTo);
       target.searchParams.set("connected", provider);
     } catch (error) {
       request.log.warn({ err: error, provider }, "OAuth connection failed");
-      target.pathname = redirectTo;
+      const carried = (error as { redirect_to?: unknown }).redirect_to;
+      if (typeof carried === "string") redirectTo = safeRedirectPath(carried);
+      applyRedirect(redirectTo);
       target.searchParams.set("connection_error", error instanceof Error ? error.message.slice(0, 300) : "connection_failed");
       target.searchParams.set("provider", provider);
     }
@@ -88,15 +99,40 @@ export async function connectionRoutes(fastify: FastifyInstance): Promise<void> 
     preHandler: requireRole(adminRoles),
     schema: {
       tags: [TAG],
-      summary: "Repositories the connected account can access (for the onboarding dropdown)",
+      summary: "Public and private repositories the connected account can access (for the onboarding picker)",
       security: bearer,
       params: z.object({ provider: z.enum(["github", "azure_devops"]) }),
       response: {
         200: z.object({
-          items: z.array(z.object({ full_name: z.string(), url: z.string(), default_branch: z.string().nullable(), private: z.boolean(), organization: z.string().nullable() })),
+          items: z.array(z.object({
+            full_name: z.string(),
+            url: z.string(),
+            default_branch: z.string().nullable(),
+            private: z.boolean(),
+            organization: z.string().nullable(),
+            description: z.string().nullable(),
+            language: z.string().nullable(),
+            updated_at: z.string().nullable(),
+            can_push: z.boolean().nullable(),
+            archived: z.boolean(),
+          })),
+          truncated: z.boolean(),
+          manage_access_url: z.string().nullable().describe("GitHub page to grant this app access to organization repositories"),
         }),
         412: errorResponse,
       },
     },
-  }, async (request) => ({ items: await listAccessibleRepositories(currentUser(request), request.params.provider) }));
+  }, async (request) => listAccessibleRepositories(currentUser(request), request.params.provider));
+
+  app.get("/connections/:provider/branches", {
+    preHandler: requireRole(adminRoles),
+    schema: {
+      tags: [TAG],
+      summary: "Branches of a repository the connected account can access",
+      security: bearer,
+      params: z.object({ provider: z.enum(["github", "azure_devops"]) }),
+      querystring: z.object({ repository_url: z.string().trim().min(1).max(500) }),
+      response: { 200: z.object({ items: z.array(z.string()), default_branch: z.string().nullable() }), 400: errorResponse, 404: errorResponse, 412: errorResponse },
+    },
+  }, async (request) => listRepositoryBranches(currentUser(request), request.params.provider, request.query.repository_url));
 }

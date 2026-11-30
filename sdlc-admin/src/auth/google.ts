@@ -1,9 +1,8 @@
 import { createRemoteJWKSet, jwtVerify } from "jose";
-import { audit } from "../audit.js";
 import { settings } from "../config.js";
-import { inTransaction } from "../db.js";
 import { AppError, notConfigured } from "../errors.js";
 import { requestJson, type FetchLike } from "../http.js";
+import { upsertOAuthUser } from "./identities.js";
 import { consumeOAuthState, createOAuthState } from "./oauth-state.js";
 import { pkceChallenge } from "./tokens.js";
 
@@ -92,51 +91,14 @@ export async function completeGoogleLogin(
   };
 }
 
-/**
- * Sign-in and sign-up in one step. A new user joins the org for their Google Workspace domain
- * (created on first sign-in, first user becomes org_admin); personal accounts get their own org.
- */
-export async function upsertGoogleUser(profile: GoogleProfile): Promise<{ id: string; is_new: boolean }> {
-  return inTransaction(async (client) => {
-    const existing = await client.query<{ id: string; is_active: boolean }>(
-      `UPDATE users SET email = $2, name = COALESCE($3, name), picture_url = $4
-       WHERE google_sub = $1 RETURNING id, is_active`,
-      [profile.sub, profile.email, profile.name, profile.picture],
-    );
-    if (existing.rows[0]) {
-      if (!existing.rows[0].is_active) throw new AppError(403, "Your account has been deactivated");
-      return { id: existing.rows[0].id, is_new: false };
-    }
-    const sameEmail = await client.query("SELECT 1 FROM users WHERE email = $1", [profile.email]);
-    if (sameEmail.rowCount) throw new AppError(409, "This email is already linked to a different Google account");
-
-    let orgId: string;
-    let role = "developer";
-    if (profile.hosted_domain) {
-      await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`org-domain:${profile.hosted_domain}`]);
-      const org = await client.query<{ id: string }>("SELECT id FROM orgs WHERE domain = $1", [profile.hosted_domain]);
-      if (org.rows[0]) {
-        orgId = org.rows[0].id;
-      } else {
-        orgId = (await client.query<{ id: string }>(
-          "INSERT INTO orgs (name, domain) VALUES ($1, $1) RETURNING id",
-          [profile.hosted_domain],
-        )).rows[0].id;
-        role = "org_admin";
-      }
-    } else {
-      orgId = (await client.query<{ id: string }>(
-        "INSERT INTO orgs (name) VALUES ($1) RETURNING id",
-        [profile.name ?? profile.email],
-      )).rows[0].id;
-      role = "org_admin";
-    }
-    const created = await client.query<{ id: string }>(
-      `INSERT INTO users (org_id, google_sub, email, name, picture_url, role)
-       VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
-      [orgId, profile.sub, profile.email, profile.name, profile.picture, role],
-    );
-    await audit(orgId, profile.email, "user.signup", { role }, client);
-    return { id: created.rows[0].id, is_new: true };
+/** Sign-in and sign-up in one step; see upsertOAuthUser for org assignment and account linking. */
+export function upsertGoogleUser(profile: GoogleProfile): Promise<{ id: string; is_new: boolean }> {
+  return upsertOAuthUser({
+    kind: "google",
+    subject: profile.sub,
+    email: profile.email,
+    name: profile.name,
+    picture: profile.picture,
+    hosted_domain: profile.hosted_domain,
   });
 }

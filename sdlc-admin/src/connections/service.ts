@@ -12,7 +12,9 @@ import {
   fetchProfile,
   providerLabel,
   refreshTokens,
+  type AccountProfile,
   type ConnectionProvider,
+  type TokenSet,
 } from "./providers.js";
 
 const REFRESH_MARGIN_MS = 2 * 60_000;
@@ -43,17 +45,37 @@ export async function completeConnection(
   fetchImpl?: FetchLike,
 ): Promise<{ redirect_to: string | null }> {
   const state = await consumeOAuthState(stateValue, `connect:${provider}`);
-  if (!code) throw badRequest(`${providerLabel(provider)} did not return an authorization code`);
-  if (!state.user_id) throw badRequest("OAuth state has no user");
-  const user = await pool.query<{ id: string; org_id: string; email: string }>(
-    "SELECT id, org_id, email FROM users WHERE id = $1 AND is_active",
-    [state.user_id],
-  );
-  const owner = user.rows[0];
-  if (!owner) throw badRequest("User no longer exists");
+  try {
+    if (!code) throw badRequest(`${providerLabel(provider)} did not return an authorization code`);
+    if (!state.user_id) throw badRequest("OAuth state has no user");
+    const user = await pool.query<{ id: string; org_id: string; email: string }>(
+      "SELECT id, org_id, email FROM users WHERE id = $1 AND is_active",
+      [state.user_id],
+    );
+    const owner = user.rows[0];
+    if (!owner) throw badRequest("User no longer exists");
 
-  const tokens = await exchangeCode(provider, code, state.code_verifier, fetchImpl);
-  const profile = await fetchProfile(provider, tokens.access_token, fetchImpl);
+    const tokens = await exchangeCode(provider, code, state.code_verifier, fetchImpl);
+    const profile = await fetchProfile(provider, tokens.access_token, fetchImpl);
+    await saveConnection(owner, provider, tokens, profile);
+    return { redirect_to: state.redirect_to };
+  } catch (error) {
+    // Lets the callback send the user back to the page they started from.
+    throw Object.assign(error instanceof Error ? error : new Error(String(error)), { redirect_to: state.redirect_to });
+  }
+}
+
+/**
+ * Stores (or refreshes) a user's connection. With `keepExisting`, a connection to a different
+ * account of the same provider is left untouched.
+ */
+export async function saveConnection(
+  owner: { id: string; org_id: string; email: string },
+  provider: ConnectionProvider,
+  tokens: TokenSet,
+  profile: AccountProfile,
+  options: { keepExisting?: boolean } = {},
+): Promise<void> {
   await pool.query(
     `INSERT INTO oauth_connections (org_id, user_id, provider, account_id, account_name, access_token_ciphertext,
        refresh_token_ciphertext, token_expires_at, scopes, metadata)
@@ -63,13 +85,13 @@ export async function completeConnection(
        access_token_ciphertext = EXCLUDED.access_token_ciphertext,
        refresh_token_ciphertext = EXCLUDED.refresh_token_ciphertext,
        token_expires_at = EXCLUDED.token_expires_at, scopes = EXCLUDED.scopes,
-       metadata = EXCLUDED.metadata, updated_at = now()`,
+       metadata = EXCLUDED.metadata, updated_at = now()
+     ${options.keepExisting ? "WHERE oauth_connections.account_id = EXCLUDED.account_id" : ""}`,
     [owner.org_id, owner.id, provider, profile.account_id, profile.account_name, encryptSecret(tokens.access_token),
       tokens.refresh_token ? encryptSecret(tokens.refresh_token) : null, tokens.expires_at, tokens.scope,
       JSON.stringify(profile.metadata)],
   );
   await audit(owner.org_id, owner.email, "connection.connect", { provider, account: profile.account_name });
-  return { redirect_to: state.redirect_to };
 }
 
 export async function listConnections(userId: string): Promise<ConnectionSummary[]> {

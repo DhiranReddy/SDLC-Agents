@@ -100,7 +100,10 @@ export async function chatRoutes(fastify: FastifyInstance): Promise<void> {
     let afterEvent = request.query.after_event;
     await chatUpdates(user, request.params.session_id, afterMessage, afterEvent);
     reply.hijack();
+    // Hijacking bypasses Fastify's header handling; forward what hooks (CORS, security headers) already set.
+    const pending = Object.fromEntries(Object.entries(reply.getHeaders()).filter(([, value]) => value !== undefined)) as Record<string, string | number | string[]>;
     reply.raw.writeHead(200, {
+      ...pending,
       "Content-Type": "text/event-stream; charset=utf-8",
       "Cache-Control": "no-cache, no-transform",
       Connection: "keep-alive",

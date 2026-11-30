@@ -2,19 +2,25 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
 import { audit } from "../audit.js";
+import { completeGitHubLogin, githubAuthorizeUrl } from "../auth/github.js";
 import { completeGoogleLogin, googleAuthorizeUrl, safeRedirectPath, upsertGoogleUser } from "../auth/google.js";
+import { createPasswordUser, upsertOAuthUser } from "../auth/identities.js";
 import { authenticate, currentUser } from "../auth/middleware.js";
+import { AttemptLimiter, PASSWORD_MAX_LENGTH, passwordProblem, verifyPassword } from "../auth/passwords.js";
 import { createSession, revokeAllSessions, revokeRefreshToken, revokeSession, rotateSession, type IssuedSession } from "../auth/sessions.js";
 import { settings } from "../config.js";
-import { listConnections } from "../connections/service.js";
+import { isProviderConfigured } from "../connections/providers.js";
+import { listConnections, saveConnection } from "../connections/service.js";
 import { pool } from "../db.js";
-import { notFound } from "../errors.js";
+import { AppError, notFound } from "../errors.js";
 
 export const REFRESH_COOKIE = "sdlc_refresh";
 const TAG = "Authentication";
 
 export const errorResponse = z.object({ detail: z.unknown() });
 export const bearer = [{ bearerAuth: [] }];
+
+const signInMethod = z.enum(["google", "github", "password"]);
 
 const userOut = z.object({
   id: z.string().uuid(),
@@ -23,6 +29,7 @@ const userOut = z.object({
   picture_url: z.string().nullable(),
   role: z.string(),
   org: z.object({ id: z.string().uuid(), name: z.string(), domain: z.string().nullable() }),
+  sign_in_methods: z.array(signInMethod),
 });
 
 const tokenOut = z.object({
@@ -37,14 +44,25 @@ async function loadUser(userId: string) {
   const result = await pool.query<{
     id: string; email: string; name: string | null; picture_url: string | null; role: string;
     org_id: string; org_name: string; org_domain: string | null;
+    has_google: boolean; has_github: boolean; has_password: boolean;
   }>(
-    `SELECT u.id, u.email, u.name, u.picture_url, u.role, o.id AS org_id, o.name AS org_name, o.domain AS org_domain
+    `SELECT u.id, u.email, u.name, u.picture_url, u.role, o.id AS org_id, o.name AS org_name, o.domain AS org_domain,
+            (u.google_sub IS NOT NULL AND u.google_sub NOT LIKE 'dev:%') AS has_google,
+            u.github_id IS NOT NULL AS has_github, u.password_hash IS NOT NULL AS has_password
      FROM users u JOIN orgs o ON o.id = u.org_id WHERE u.id = $1`,
     [userId],
   );
   const row = result.rows[0];
   if (!row) throw notFound("User not found");
-  return { id: row.id, email: row.email, name: row.name, picture_url: row.picture_url, role: row.role, org: { id: row.org_id, name: row.org_name, domain: row.org_domain } };
+  const methods: Array<z.infer<typeof signInMethod>> = [];
+  if (row.has_google) methods.push("google");
+  if (row.has_github) methods.push("github");
+  if (row.has_password) methods.push("password");
+  return {
+    id: row.id, email: row.email, name: row.name, picture_url: row.picture_url, role: row.role,
+    org: { id: row.org_id, name: row.org_name, domain: row.org_domain },
+    sign_in_methods: methods,
+  };
 }
 
 function setRefreshCookie(reply: FastifyReply, session: IssuedSession) {
@@ -75,44 +93,164 @@ async function tokenResponse(reply: FastifyReply, session: IssuedSession, userId
 
 const clientInfo = (request: FastifyRequest) => ({ user_agent: request.headers["user-agent"], ip: request.ip });
 
+/** OAuth problems are shown on the frontend sign-in page instead of as raw JSON. */
+function loginErrorRedirect(reply: FastifyReply, error: unknown, fallback = "sign_in_failed") {
+  const frontend = new URL(settings.APP_FRONTEND_URL);
+  frontend.pathname = "/login";
+  frontend.searchParams.set("error", error instanceof Error ? error.message.slice(0, 300) : typeof error === "string" ? error : fallback);
+  return reply.redirect(frontend.toString());
+}
+
+function signedInRedirect(reply: FastifyReply, redirectTo: string, isNew: boolean) {
+  // The frontend exchanges the refresh cookie for an access token with POST /auth/refresh.
+  const frontend = new URL(settings.APP_FRONTEND_URL);
+  frontend.pathname = "/auth/callback";
+  frontend.searchParams.set("redirect_to", safeRedirectPath(redirectTo));
+  if (isNew) frontend.searchParams.set("new_user", "1");
+  return reply.redirect(frontend.toString());
+}
+
+const oauthCallbackQuery = z.object({
+  code: z.string().optional(),
+  state: z.string().optional(),
+  error: z.string().optional(),
+  error_description: z.string().optional(),
+});
+const loginQuery = z.object({ redirect_to: z.string().max(500).optional().describe("Frontend path to return to, e.g. /onboarding") });
+
+const emailField = z.string().trim().toLowerCase().email("Enter a valid email address").max(320);
+const passwordLimiter = new AttemptLimiter(10, 15 * 60_000);
+
 export async function authRoutes(fastify: FastifyInstance): Promise<void> {
   const app = fastify.withTypeProvider<ZodTypeProvider>();
+
+  app.get("/auth/providers", {
+    schema: {
+      tags: [TAG],
+      summary: "Sign-in methods this server offers",
+      response: { 200: z.object({ google: z.boolean(), github: z.boolean(), password: z.boolean(), dev_login: z.boolean() }) },
+    },
+  }, async () => ({
+    google: Boolean(settings.GOOGLE_CLIENT_ID && settings.GOOGLE_CLIENT_SECRET),
+    github: isProviderConfigured("github"),
+    password: true,
+    dev_login: settings.ENVIRONMENT === "development" && settings.DEV_LOGIN_ENABLED,
+  }));
 
   app.get("/auth/google/login", {
     schema: {
       tags: [TAG],
       summary: "Start Google sign-in (sign-up happens automatically on first sign-in)",
       description: "Redirects the browser to Google. After consent Google returns to /auth/google/callback, which sets the refresh cookie and redirects to the frontend.",
-      querystring: z.object({ redirect_to: z.string().max(500).optional().describe("Frontend path to return to, e.g. /onboarding") }),
+      querystring: loginQuery,
     },
-  }, async (request, reply) => reply.redirect(await googleAuthorizeUrl(request.query.redirect_to)));
+  }, async (request, reply) => {
+    try {
+      return reply.redirect(await googleAuthorizeUrl(request.query.redirect_to));
+    } catch (error) {
+      return loginErrorRedirect(reply, error);
+    }
+  });
 
   app.get("/auth/google/callback", {
-    schema: { hide: true, querystring: z.object({ code: z.string().optional(), state: z.string().optional(), error: z.string().optional() }) },
+    schema: { hide: true, querystring: oauthCallbackQuery },
   }, async (request, reply) => {
-    const frontend = new URL(settings.APP_FRONTEND_URL);
-    if (request.query.error) {
-      frontend.pathname = "/login";
-      frontend.searchParams.set("error", request.query.error);
-      return reply.redirect(frontend.toString());
-    }
+    if (request.query.error) return loginErrorRedirect(reply, request.query.error_description ?? request.query.error);
     try {
       const { profile, redirect_to } = await completeGoogleLogin(request.query.code, request.query.state);
       const user = await upsertGoogleUser(profile);
-      const session = await createSession(user.id, clientInfo(request));
-      setRefreshCookie(reply, session);
+      setRefreshCookie(reply, await createSession(user.id, clientInfo(request)));
       await audit(null, profile.email, "user.login", { method: "google", new_user: user.is_new });
-      // The frontend exchanges the refresh cookie for an access token with POST /auth/refresh.
-      frontend.pathname = "/auth/callback";
-      frontend.searchParams.set("redirect_to", safeRedirectPath(redirect_to));
-      if (user.is_new) frontend.searchParams.set("new_user", "1");
-      return reply.redirect(frontend.toString());
+      return signedInRedirect(reply, redirect_to, user.is_new);
     } catch (error) {
       request.log.warn({ err: error }, "Google sign-in failed");
-      frontend.pathname = "/login";
-      frontend.searchParams.set("error", error instanceof Error ? error.message : "sign_in_failed");
-      return reply.redirect(frontend.toString());
+      return loginErrorRedirect(reply, error);
     }
+  });
+
+  app.get("/auth/github/login", {
+    schema: {
+      tags: [TAG],
+      summary: "Start GitHub sign-in (also connects GitHub so your repositories are ready for onboarding)",
+      description: "Redirects the browser to GitHub. The granted token is stored as the user's GitHub connection, so public and private repositories can be listed right away.",
+      querystring: loginQuery,
+    },
+  }, async (request, reply) => {
+    try {
+      return reply.redirect(await githubAuthorizeUrl(request.query.redirect_to));
+    } catch (error) {
+      return loginErrorRedirect(reply, error);
+    }
+  });
+
+  app.get("/auth/github/callback", {
+    schema: { hide: true, querystring: oauthCallbackQuery },
+  }, async (request, reply) => {
+    if (request.query.error) return loginErrorRedirect(reply, request.query.error_description ?? request.query.error);
+    try {
+      const login = await completeGitHubLogin(request.query.code, request.query.state);
+      const user = await upsertOAuthUser(login.identity);
+      const owner = await pool.query<{ id: string; org_id: string; email: string }>("SELECT id, org_id, email FROM users WHERE id = $1", [user.id]);
+      await saveConnection(owner.rows[0], "github", login.tokens, login.profile, { keepExisting: true });
+      setRefreshCookie(reply, await createSession(user.id, clientInfo(request)));
+      await audit(owner.rows[0].org_id, login.identity.email, "user.login", { method: "github", new_user: user.is_new });
+      return signedInRedirect(reply, login.redirect_to, user.is_new);
+    } catch (error) {
+      request.log.warn({ err: error }, "GitHub sign-in failed");
+      return loginErrorRedirect(reply, error);
+    }
+  });
+
+  app.post("/auth/signup", {
+    schema: {
+      tags: [TAG],
+      summary: "Create an account with email and password",
+      description: "Creates a personal workspace. The email is unverified, so a later Google or GitHub sign-in with the same address creates a separate verified account rather than merging into this one.",
+      body: z.object({
+        name: z.string().trim().min(1, "Enter your name").max(200),
+        email: emailField,
+        password: z.string().max(PASSWORD_MAX_LENGTH),
+      }),
+      response: { 201: tokenOut, 400: errorResponse, 409: errorResponse, 429: errorResponse },
+    },
+  }, async (request, reply) => {
+    const { name, email, password } = request.body;
+    const problem = passwordProblem(password, email);
+    if (problem) throw new AppError(400, problem);
+    const wait = passwordLimiter.hit(`signup:${request.ip}`);
+    if (wait) throw new AppError(429, `Too many attempts. Try again in ${Math.ceil(wait / 60)} minute(s).`);
+    const user = await createPasswordUser({ name, email, password });
+    await audit(null, email, "user.login", { method: "password", new_user: true });
+    return reply.code(201).send(await tokenResponse(reply, await createSession(user.id, clientInfo(request)), user.id));
+  });
+
+  app.post("/auth/login", {
+    schema: {
+      tags: [TAG],
+      summary: "Sign in with email and password",
+      body: z.object({ email: emailField, password: z.string().min(1, "Enter your password").max(PASSWORD_MAX_LENGTH) }),
+      response: { 200: tokenOut, 401: errorResponse, 403: errorResponse, 429: errorResponse },
+    },
+  }, async (request, reply) => {
+    const { email, password } = request.body;
+    const keys = [`login:ip:${request.ip}`, `login:email:${email}`];
+    const wait = Math.max(...keys.map((key) => passwordLimiter.hit(key)));
+    if (wait) throw new AppError(429, `Too many sign-in attempts. Try again in ${Math.ceil(wait / 60)} minute(s).`);
+    const result = await pool.query<{ id: string; is_active: boolean; password_hash: string | null; has_oauth: boolean }>(
+      `SELECT id, is_active, password_hash, (google_sub IS NOT NULL OR github_id IS NOT NULL) AS has_oauth
+       FROM users WHERE lower(email) = $1`,
+      [email],
+    );
+    const row = result.rows[0];
+    const valid = await verifyPassword(password, row?.password_hash);
+    if (row && !row.password_hash && row.has_oauth) {
+      throw new AppError(401, "This account uses Google or GitHub sign-in. Continue with one of those instead.");
+    }
+    if (!row || !valid) throw new AppError(401, "Incorrect email or password");
+    if (!row.is_active) throw new AppError(403, "Your account has been deactivated");
+    for (const key of keys) passwordLimiter.reset(key);
+    await audit(null, email, "user.login", { method: "password", new_user: false });
+    return tokenResponse(reply, await createSession(row.id, clientInfo(request)), row.id);
   });
 
   app.post("/auth/refresh", {

@@ -21,7 +21,7 @@ payload shown to the reviewer.
 | Runtime and language | Node.js 22+ / TypeScript |
 | API | Fastify, PostgreSQL (`pg`), Redis (`ioredis`) |
 | Orchestration | LangGraph.js |
-| Dashboard | Next.js (App Router) |
+| Dashboard | Next.js (App Router), Tailwind CSS v4, shadcn/ui (Radix primitives), Geist font |
 | Sandbox | Docker locally; Fly Machines adapter reserved for production |
 | Datastores | PostgreSQL, Redis, MinIO for local object storage |
 
@@ -59,6 +59,32 @@ OAuth apps, Anthropic, Outlook, Gmail, webhook secrets) enables one integration;
 placeholder that integration reports "not configured". Real environment variables still override
 the file, and `SECRETS_FILE` can point to a different location.
 
+A minimal local `config/config.yaml`:
+
+```yaml
+database: { host: localhost, port: 5432, name: sdlc_agent, user: postgres, password: <db-password> }
+security:
+  encryption_key: <32 random bytes, base64>   # openssl rand -base64 32
+  jwt_secret: <48 random bytes, base64>       # openssl rand -base64 48
+github_oauth:   # optional: enables "Continue with GitHub" and repository listing
+  client_id: <client-id>
+  client_secret: <client-secret>
+google:         # optional: enables "Continue with Google"
+  client_id: <client-id>
+  client_secret: <client-secret>
+```
+
+**GitHub OAuth app.** Create one under *GitHub → Settings → Developer settings → OAuth Apps* and set the
+*Authorization callback URL* to the API's base URL (for example `http://localhost:8000`). GitHub accepts any
+callback below it, which covers both `/auth/github/callback` (sign-in) and `/connections/github/callback`
+(connecting an account). Organization repositories appear once the organization approves the app; the onboarding
+page links to the GitHub page where users request that access.
+
+**Google OAuth client.** Add `http://localhost:8000/auth/google/callback` as an authorized redirect URI.
+
+If port 3000 is taken, run the UI elsewhere and point the API at it, e.g. `APP_FRONTEND_URL=http://localhost:3001`
+and `CORS_ORIGINS=http://localhost:3001`.
+
 ### Database migrations
 
 Migrations run automatically when the API starts. Create the database (for example in
@@ -70,16 +96,27 @@ The schema (`sdlc-admin/migrations/0001_initial.sql`) covers identity (`orgs`, `
 `auth_sessions`, `oauth_states`, `oauth_connections`), projects (`projects`, `repositories`,
 `ticket_integrations`), work (`tickets`, `chat_sessions`, `chat_messages`, `agent_runs`,
 `run_events`, `jobs`), notifications (`notification_channels`, `notifications`, `webhook_events`)
-and `audit_log`.
+and `audit_log`. `0002_sign_in_methods.sql` adds GitHub and email + password identities to `users`.
 
 ## User flow
 
-1. **Sign in with Google** (`GET /auth/google/login`). Sign-up is automatic; users of the same Google
-   Workspace domain share an organisation. Sessions use a 15-minute JWT access token plus a rotating
-   httpOnly refresh cookie (7 days idle, 30 days maximum); reusing an old refresh token revokes the session.
+1. **Sign up or sign in** with any of:
+   - **GitHub** (`GET /auth/github/login`) — also stores a GitHub connection with the `repo` scope, so onboarding can
+     list the user's public and private repositories immediately.
+   - **Google** (`GET /auth/google/login`) — users of the same Google Workspace domain share an organisation.
+   - **Email and password** (`POST /auth/signup`, `POST /auth/login`) — scrypt-hashed, rate-limited, personal workspace.
+
+   `GET /auth/providers` reports which methods are configured so the sign-in page can disable the rest. Google and
+   GitHub identities with the same verified email are linked to one account. Password sign-ups are unverified, so
+   they are never merged: if Google or GitHub later proves that email, the unverified account is deleted when empty
+   or deactivated (data kept for an administrator) and the verified owner gets a fresh account. Sessions use a 15-minute
+   JWT access token plus a rotating httpOnly refresh cookie (7 days idle, 30 days maximum); reusing an old refresh
+   token revokes the session.
 2. **Connect accounts with OAuth** (`GET /connections/{github|azure_devops|atlassian}/authorize`). Tokens
    are stored AES-256-GCM encrypted and refreshed automatically. No personal access tokens.
-3. **Onboard a project** (`POST /user-project-onboarding`): repository, branches and base branch (e.g. `dev`).
+3. **Onboard a project** (`POST /user-project-onboarding`): pick a repository from the searchable list
+   (`GET /connections/{provider}/repositories`, public and private, filterable by owner and visibility) and a base
+   branch (`GET /connections/{provider}/branches`, e.g. `dev`).
    The language and build/test toolchain are detected automatically (Python, TypeScript/JavaScript, React,
    Angular, Java Maven/Gradle, .NET, PHP, C/C++ CMake/Make, Go, Rust, Ruby, static HTML/CSS) and can be overridden.
 4. **Connect Jira or Azure Boards** (`POST /project-ticket-integration`).
@@ -93,7 +130,8 @@ and `audit_log`.
    events arrive through `/webhooks/github` and `/webhooks/azure-devops`.
 
 Swagger is served at `http://localhost:8000/docs` outside production. In development,
-`POST /auth/dev-login` returns an access token without Google; click **Authorize** and paste it.
+`POST /auth/dev-login` returns an access token without an OAuth provider (the sign-in page also shows a
+"Development: continue without a password" button); click **Authorize** and paste it.
 
 ## MCP
 
