@@ -18,6 +18,7 @@ import { ticketProviders } from "../../tickets/common.js";
 import { fetchTicket, getStoredTicket, ticketBrief } from "../../tickets/service.js";
 import { isSafeBranchName } from "../../utils.js";
 import { fail, guarded, ok, okJson } from "../toolbox.js";
+import { planMarkdown, type PlanData, type PlanInput } from "../../chat/plans.js";
 
 export interface ChatContext {
   user: AuthenticatedUser;
@@ -177,8 +178,33 @@ export function platformServer(context: ChatContext): McpServer {
     return ok(`Ticket stored (ticket system of project "${ticket.project_name}").\n\n${ticketBrief(ticket.details)}`);
   }));
 
+  server.registerTool("propose_plan", {
+    description: "Shows the user a fix plan for approval (summary, steps, files, tests, risks). Use it for /plan requests and for risky or large fixes; after calling it, stop and wait — do not call start_fix until the user approves the plan.",
+    inputSchema: {
+      ticket_id: z.string().trim().min(1).max(100),
+      project_name: z.string().trim().min(1).max(200),
+      summary: z.string().trim().min(1).max(4000).describe("The approach in a few sentences"),
+      steps: z.array(z.string().trim().min(1).max(1000)).min(1).max(20),
+      files: z.array(z.string().trim().min(1).max(500)).max(50).describe("Repository paths likely to change"),
+      tests: z.array(z.string().trim().min(1).max(1000)).max(20).describe("Tests to add or run"),
+      risks: z.array(z.string().trim().min(1).max(1000)).max(20),
+    },
+  }, guarded(async (input: PlanInput) => {
+    const plan = { ...input, ticket_id: input.ticket_id.replace(/^#/, "") };
+    if (!context.session_id) return ok(`Share this plan with the user and wait for approval:\n\n${planMarkdown(plan)}`);
+    await pool.query(
+      "UPDATE chat_messages SET data = data || '{\"status\": \"superseded\"}'::jsonb WHERE session_id = $1 AND kind = 'plan' AND data->>'status' = 'pending'",
+      [context.session_id],
+    );
+    await pool.query(
+      "INSERT INTO chat_messages (session_id, role, content, kind, data) VALUES ($1, 'assistant', $2, 'plan', $3)",
+      [context.session_id, planMarkdown(plan), JSON.stringify({ ...plan, status: "pending" } satisfies PlanData)],
+    );
+    return ok("Plan shown to the user; wait for approval before starting the fix.");
+  }));
+
   server.registerTool("start_fix", {
-    description: "Starts the automated fix for the current (or given) ticket on the named project: clone, fix, test in a sandbox, push an ai-fix/<ticket> branch. Only call after the user confirmed the project.",
+    description: "Starts the automated fix for the current (or given) ticket on the named project: clone, fix, test in a sandbox, push an ai-fix/<ticket> branch. Only call after the user confirmed the project, and after they approved the plan if you proposed one.",
     inputSchema: {
       project_name: z.string().min(1).describe("Onboarded project name confirmed by the user"),
       ticket_id: z.string().optional().describe("Defaults to the ticket currently discussed in this chat"),
@@ -186,6 +212,10 @@ export function platformServer(context: ChatContext): McpServer {
     },
   }, guarded(async ({ project_name, ticket_id, instructions }: { project_name: string; ticket_id?: string; instructions?: string }) => {
     requireRole(user, developerRoles);
+    if (context.session_id) {
+      const pending = await pool.query("SELECT 1 FROM chat_messages WHERE session_id = $1 AND kind = 'plan' AND data->>'status' = 'pending'", [context.session_id]);
+      if (pending.rowCount) return fail("A proposed plan is waiting for the user's decision; ask them to approve it (or request changes) first");
+    }
     const project = await findProjectByName(user.org_id, project_name);
     let ticketId: string | undefined = ticket_id?.replace(/^#/, "");
     if (!ticketId) {

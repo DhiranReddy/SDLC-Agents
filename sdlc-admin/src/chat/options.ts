@@ -1,0 +1,108 @@
+import { settings } from "../config.js";
+import { badRequest } from "../errors.js";
+import { AZURE_PREFIX, azureDeployments, parseModelId, type ProviderId } from "../agent/providers/index.js";
+
+export interface ToolGroup {
+  id: string;
+  label: string;
+  description: string;
+  /** Tools on the sdlc-platform MCP server that belong to this group. */
+  tools: string[];
+}
+
+/** Capabilities of the built-in sdlc-platform MCP server, grouped so users can switch them on and off per chat. */
+export const TOOL_GROUPS: ToolGroup[] = [
+  { id: "tickets", label: "Tickets", description: "Read Jira and Azure Boards tickets", tools: ["get_ticket"] },
+  { id: "fixes", label: "Fix runs", description: "Start, track and cancel fixes; raise pull requests", tools: ["propose_plan", "start_fix", "get_run_status", "list_my_runs", "raise_pull_request", "cancel_fix"] },
+  { id: "projects", label: "Projects", description: "List projects, browse repositories and onboard new ones", tools: ["list_projects", "get_project", "list_repositories", "onboard_project", "connect_ticket_system"] },
+  { id: "accounts", label: "Accounts", description: "Check and connect GitHub, Azure DevOps and Atlassian", tools: ["list_connections", "connect_account"] },
+  { id: "notifications", label: "Notifications", description: "Manage Slack, Teams and email updates", tools: ["list_notification_channels", "add_notification_channel", "test_notification_channel"] },
+];
+
+export const PLATFORM_SERVER = {
+  id: "sdlc-platform",
+  label: "SDLC platform",
+  description: "Built-in MCP server the agent uses to act on your workspace",
+};
+
+export interface ChatModel {
+  id: string;
+  label: string;
+  is_default: boolean;
+  provider: ProviderId;
+}
+
+function anthropicLabel(id: string): string {
+  const words: string[] = [];
+  for (const part of id.split(/[-_]/).filter(Boolean)) {
+    const previous = words[words.length - 1];
+    if (/^\d+$/.test(part) && previous && /^\d+(\.\d+)*$/.test(previous)) words[words.length - 1] = `${previous}.${part}`;
+    else words.push(/^\d/.test(part) ? part : part[0].toUpperCase() + part.slice(1));
+  }
+  return words.join(" ");
+}
+
+/** "gpt-4o" -> "GPT-4o", "gpt-35-turbo" -> "GPT-3.5 Turbo", "o3-mini" -> "o3 Mini" */
+function deploymentLabel(deployment: string): string {
+  const parts = deployment.split(/[-_\s]/).filter(Boolean);
+  if (!parts.length) return deployment;
+  const words: string[] = [];
+  if (/^gpt$/i.test(parts[0]) && parts[1]) {
+    words.push(`GPT-${parts[1] === "35" ? "3.5" : parts[1]}`);
+    parts.splice(0, 2);
+  }
+  for (const part of parts) {
+    if (/^gpt/i.test(part)) words.push(`GPT${part.slice(3)}`);
+    else if (/^(o\d|\d)/.test(part)) words.push(part);
+    else words.push(part[0].toUpperCase() + part.slice(1));
+  }
+  return words.join(" ");
+}
+
+/** "claude-opus-5" -> "Claude Opus 5", "claude-sonnet-4-5" -> "Claude Sonnet 4.5", "azure:gpt-4o" -> "GPT-4o (Azure)" */
+export function modelLabel(id: string): string {
+  const { provider, model } = parseModelId(id);
+  return provider === "azure_openai" ? `${deploymentLabel(model)} (Azure)` : anthropicLabel(model);
+}
+
+/**
+ * Models offered in chat: ANTHROPIC_MODEL (the default) and ANTHROPIC_CHAT_MODELS, listed even without an API key,
+ * then each Azure OpenAI deployment as `azure:<deployment>` when Azure OpenAI is fully configured.
+ */
+export function chatModels(
+  defaultModel = settings.ANTHROPIC_MODEL,
+  extra: string[] = settings.ANTHROPIC_CHAT_MODELS,
+  deployments: string[] = azureDeployments(),
+): ChatModel[] {
+  const ids = [
+    defaultModel,
+    ...extra.map((item) => item.trim()).filter((item) => item && !item.startsWith(AZURE_PREFIX)),
+    ...deployments.map((item) => item.trim()).filter(Boolean).map((item) => `${AZURE_PREFIX}${item}`),
+  ];
+  return [...new Set(ids)].map((id) => ({ id, label: modelLabel(id), is_default: id === defaultModel, provider: parseModelId(id).provider }));
+}
+
+export interface ResolvedChatOptions {
+  model: string;
+  /** Allowed tool names, or null when every tool is enabled. */
+  allowed_tools: Set<string> | null;
+  disabled_groups: ToolGroup[];
+}
+
+/** Validates the user's model and tool-group choices against what the server offers. */
+export function resolveChatOptions(
+  input: { model?: string; tool_groups?: string[] },
+  models: ChatModel[] = chatModels(),
+): ResolvedChatOptions {
+  const model = input.model ?? models.find((item) => item.is_default)?.id ?? models[0].id;
+  if (!models.some((item) => item.id === model)) throw badRequest(`Model ${model} is not available`);
+  if (!input.tool_groups) return { model, allowed_tools: null, disabled_groups: [] };
+  const unknown = input.tool_groups.filter((id) => !TOOL_GROUPS.some((group) => group.id === id));
+  if (unknown.length) throw badRequest(`Unknown tool groups: ${unknown.join(", ")}`);
+  const enabled = TOOL_GROUPS.filter((group) => input.tool_groups!.includes(group.id));
+  return {
+    model,
+    allowed_tools: new Set(enabled.flatMap((group) => group.tools)),
+    disabled_groups: TOOL_GROUPS.filter((group) => !enabled.includes(group)),
+  };
+}
