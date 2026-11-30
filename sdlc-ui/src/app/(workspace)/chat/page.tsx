@@ -96,6 +96,8 @@ export default function ChatPage() {
   const [openMenu, setOpenMenu] = useState<ComposerMenu>(null);
   const [pendingDelete, setPendingDelete] = useState<ChatSession | null>(null);
   const [live, setLive] = useState<LiveReply | null>(null);
+  // Screen-reader summary of the streamed reply; the streaming text itself is not announced token by token.
+  const [announcement, setAnnouncement] = useState("");
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
   const bottomRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -127,11 +129,11 @@ export default function ChatPage() {
       const savedModel = window.localStorage.getItem(MODEL_KEY);
       setModel(result.models.some((item) => item.id === savedModel) ? savedModel! : result.models.find((item) => item.is_default)?.id ?? result.models[0]?.id ?? "");
       const allGroups = result.mcp_servers.filter((server) => !server.external).flatMap((server) => server.tool_groups.map((group) => group.id));
-      let saved: string[] | null = null;
+      let saved: string[] | null;
       try { saved = JSON.parse(window.localStorage.getItem(TOOLS_KEY) ?? "null") as string[] | null; } catch { saved = null; }
       setToolGroups(Array.isArray(saved) ? saved.filter((id) => allGroups.includes(id)) : allGroups);
       const external = result.mcp_servers.filter((server) => server.external).map((server) => server.id);
-      let savedServers: string[] | null = null;
+      let savedServers: string[] | null;
       try { savedServers = JSON.parse(window.localStorage.getItem(MCP_SERVERS_KEY) ?? "null") as string[] | null; } catch { savedServers = null; }
       setMcpServers(Array.isArray(savedServers) ? savedServers.filter((id) => external.includes(id)) : external);
     }).catch((reason: unknown) => setError(errorText(reason)));
@@ -321,7 +323,7 @@ export default function ChatPage() {
     const controller = new AbortController();
     replyAbort.current = controller;
     let stored = false;
-    let target: ChatSession | null = null;
+    let target: ChatSession;
     const restore = () => {
       if (verbatim) return;
       setDraft((current) => current || raw);
@@ -333,6 +335,7 @@ export default function ChatPage() {
       const active = () => sessionRef.current?.id === sessionId && !controller.signal.aborted;
       setMessages((current) => [...current, optimistic]);
       setLive({ sessionId, userId: null, text: "", steps: [], stopped: false });
+      setAnnouncement("The agent is working on a reply…");
       await api.streamChatMessage(sessionId, content, {
         model: model || undefined,
         tool_groups: options ? toolGroups : undefined,
@@ -355,12 +358,15 @@ export default function ChatPage() {
           if (active()) setLive((current) => current && { ...current, steps: upsertStep(current.steps, event) });
         },
         onPlan: (message) => {
-          if (active()) setMessages((current) => mergeMessages(current, [message]));
+          if (!active()) return;
+          setMessages((current) => mergeMessages(current, [message]));
+          setAnnouncement("The agent proposed a plan for your review.");
         },
         onDone: (message) => {
           if (!active()) return;
           setMessages((current) => mergeMessages(current, [message]));
           setLive(null);
+          setAnnouncement(`The agent replied: ${plainText(message.content)}`);
           if (message.data?.tool_calls?.some((call) => ["start_fix", "raise_pull_request", "cancel_fix"].includes(call.name) && call.ok)) {
             void refresh().catch(() => undefined);
           }
@@ -368,6 +374,7 @@ export default function ChatPage() {
         onError: (message, reply) => {
           if (!active()) return;
           setLive(null);
+          setAnnouncement(`The agent could not finish: ${message}`);
           if (reply) setMessages((current) => mergeMessages(current, [reply]));
           else setError(message);
           restore();
@@ -463,6 +470,7 @@ export default function ChatPage() {
 
   return (
     <div className="grid h-[calc(100svh-3.5rem)] min-h-[560px] grid-cols-1 md:grid-cols-[264px_minmax(0,1fr)]">
+      <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">{announcement}</p>
       {/* Conversations */}
       <aside className="hidden min-h-0 flex-col border-r bg-muted/30 md:flex">
         <div className="space-y-3 p-3 pt-4">
@@ -685,7 +693,7 @@ function AssistantMessage({ message, modelLabel }: { message: ChatMessage; model
 function LiveAssistantMessage({ reply }: { reply: LiveReply }) {
   const working = !reply.stopped;
   return (
-    <article className="flex gap-3" aria-live="polite" aria-busy={working}>
+    <article className="flex gap-3" aria-busy={working}>
       <LogoMark size={30} className="mt-0.5 rounded-lg" />
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-2 text-sm">
@@ -703,4 +711,10 @@ function LiveAssistantMessage({ reply }: { reply: LiveReply }) {
       </div>
     </article>
   );
+}
+
+/** Markdown reduced to readable text for the screen-reader announcement, capped so long replies stay short. */
+function plainText(markdown: string): string {
+  const text = markdown.replace(/```[\s\S]*?```/g, " (code block) ").replace(/[`*_#>|~]+/g, "").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/\s+/g, " ").trim();
+  return text.length > 600 ? `${text.slice(0, 600)}… (continues on screen)` : text;
 }

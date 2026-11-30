@@ -1,3 +1,5 @@
+import { toast } from "sonner";
+
 export const API_URL =
   process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
@@ -294,8 +296,50 @@ export function clearSession(): void {
 
 let refreshInFlight: Promise<SessionTokenResponse | null> | null = null;
 
+/** Endpoints that work without a session; a 401 from these is an answer, not an expired session. */
+const ANONYMOUS_AUTH_PATHS = new Set([
+  "/auth/login",
+  "/auth/signup",
+  "/auth/dev-login",
+  "/auth/refresh",
+  "/auth/providers",
+  "/auth/logout",
+  "/auth/verify-email",
+  "/auth/password/forgot",
+  "/auth/password/reset",
+]);
+
+let sessionExpiring = false;
+let navigateToLogin: ((href: string) => void) | null = null;
+
+/** Lets the app route to the login page client-side (keeping the toast) instead of a full page load. */
+export function setSessionExpiredNavigator(navigate: ((href: string) => void) | null): void {
+  navigateToLogin = navigate;
+}
+
+/**
+ * Called when an authenticated request still gets 401 after a refresh attempt: clears the token, shows one toast
+ * and sends the user to sign in, returning them to the current page afterwards. Runs once until the next sign-in.
+ */
+export function handleSessionExpired(): void {
+  if (typeof window === "undefined" || sessionExpiring) return;
+  clearSession();
+  const { pathname, search } = window.location;
+  if (pathname === "/login" || pathname.startsWith("/auth/")) return;
+  sessionExpiring = true;
+  toast.error("Your session expired — sign in again", { id: "session-expired" });
+  const href = `/login?redirect_to=${encodeURIComponent(`${pathname}${search}`)}`;
+  if (navigateToLogin) navigateToLogin(href);
+  else window.location.assign(href);
+}
+
+function isAuthenticatedPath(path: string): boolean {
+  return !ANONYMOUS_AUTH_PATHS.has(path.split("?")[0]);
+}
+
 function storeSession(session: SessionTokenResponse): SessionTokenResponse {
   window.localStorage.setItem(ACCESS_TOKEN_KEY, session.access_token);
+  sessionExpiring = false;
   return session;
 }
 
@@ -313,9 +357,7 @@ async function refreshSession(): Promise<SessionTokenResponse | null> {
       clearSession();
       return null;
     }
-    const session = (await response.json()) as SessionTokenResponse;
-    window.localStorage.setItem(ACCESS_TOKEN_KEY, session.access_token);
-    return session;
+    return storeSession((await response.json()) as SessionTokenResponse);
   })().finally(() => {
     refreshInFlight = null;
   });
@@ -342,9 +384,13 @@ export async function request<T>(
     cache: "no-store",
   });
 
-  if (response.status === 401 && retry && path !== "/auth/refresh") {
-    const refreshed = await refreshSession();
-    if (refreshed) return request<T>(path, init, false);
+  if (response.status === 401 && retry && isAuthenticatedPath(path)) {
+    // Once the session is known to be gone, skip further refresh attempts from parallel requests.
+    if (!sessionExpiring) {
+      const refreshed = await refreshSession();
+      if (refreshed) return request<T>(path, init, false);
+    }
+    if (token) handleSessionExpired();
   }
   if (!response.ok) throw new Error(await errorDetail(response));
   if (response.status === 204) return undefined as T;
@@ -378,10 +424,12 @@ async function authorizedFetch(path: string, init: RequestInit = {}): Promise<Re
     if (token) headers.set("Authorization", `Bearer ${token}`);
     return fetch(`${API_URL}${path}`, { ...init, headers, credentials: "include", cache: "no-store" });
   };
-  let response = await makeRequest(accessToken());
+  const token = accessToken();
+  let response = await makeRequest(token);
   if (response.status === 401) {
-    const session = await refreshSession();
+    const session = sessionExpiring ? null : await refreshSession();
     if (session) response = await makeRequest(session.access_token);
+    else if (token) handleSessionExpired();
   }
   return response;
 }

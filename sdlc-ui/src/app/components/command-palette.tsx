@@ -1,6 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
+import { useLayoutEffect, useRef } from "react";
 import { useTheme } from "next-themes";
 import { Cable, FolderGit2, FolderKanban, FolderPlus, LayoutDashboard, LogOut, MessageSquareText, Moon, Settings, Sun, Workflow } from "lucide-react";
 import type { Project, Run } from "@/lib/api";
@@ -35,6 +36,19 @@ export function CommandPalette({ open, onOpenChange, projects, runs, onSignOut }
 }) {
   const router = useRouter();
   const { resolvedTheme, setTheme } = useTheme();
+  // The palette opens from a shortcut, not a trigger button, so remember where focus was to return it on close.
+  const returnFocus = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    if (open) returnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  }, [open]);
+
+  function restoreFocus(event: Event) {
+    const target = returnFocus.current;
+    if (target && target.isConnected && target !== document.body) {
+      event.preventDefault();
+      target.focus();
+    }
+  }
 
   function run(action: () => void) {
     onOpenChange(false);
@@ -42,8 +56,8 @@ export function CommandPalette({ open, onOpenChange, projects, runs, onSignOut }
   }
 
   return (
-    <CommandDialog open={open} onOpenChange={onOpenChange} title="Search" description="Jump to a page, project or fix run">
-      <Command>
+    <CommandDialog open={open} onOpenChange={onOpenChange} onCloseAutoFocus={restoreFocus} title="Search" description="Jump to a page, project or fix run">
+      <Command label="Search pages, projects and fix runs">
       <CommandInput placeholder="Search pages, projects and fix runs…" />
       <CommandList className="max-h-[420px]">
         <CommandEmpty>No results found.</CommandEmpty>

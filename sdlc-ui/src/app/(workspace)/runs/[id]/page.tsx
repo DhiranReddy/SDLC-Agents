@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { LucideIcon } from "lucide-react";
 import {
   Activity,
@@ -46,10 +46,10 @@ import {
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { Eyebrow, IconTile, isActiveRun, Page, RunBadge } from "../../../components/ui";
+import { RunDetailSkeleton } from "../../../components/page-skeletons";
+import { Eyebrow, IconTile, isActiveRun, Page, RunBadge, runStatusLabel } from "../../../components/ui";
 import { useWorkspace } from "../../../components/workspace-shell";
 
 function SectionCard({ title, icon: Icon, action, children, className }: { title: string; icon: LucideIcon; action?: ReactNode; children: ReactNode; className?: string }) {
@@ -91,7 +91,18 @@ export default function RunDetailPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [copied, setCopied] = useState(false);
+  const [announcement, setAnnouncement] = useState("");
+  const announcedStatus = useRef<string | null>(null);
+  const status = run?.status;
 
+  // Tell screen reader users when the polled status moves on (not on the first load).
+  useEffect(() => {
+    if (!status) return;
+    if (announcedStatus.current && announcedStatus.current !== status) {
+      setAnnouncement(`Run status changed to ${runStatusLabel(status)}`);
+    }
+    announcedStatus.current = status;
+  }, [status]);
   const load = useCallback(async () => {
     try {
       const [detail, timeline] = await Promise.all([api.run(id), api.runEvents(id)]);
@@ -141,22 +152,7 @@ export default function RunDetailPage() {
     }
   }
 
-  if (loading) {
-    return (
-      <Page>
-        <Skeleton className="h-4 w-28" />
-        <div className="space-y-3">
-          <Skeleton className="h-3 w-40" />
-          <Skeleton className="h-8 w-2/3" />
-          <Skeleton className="h-6 w-64" />
-        </div>
-        <div className="grid gap-6 lg:grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)]">
-          <div className="space-y-6"><Skeleton className="h-48 rounded-xl" /><Skeleton className="h-40 rounded-xl" /></div>
-          <div className="space-y-6"><Skeleton className="h-64 rounded-xl" /><Skeleton className="h-40 rounded-xl" /></div>
-        </div>
-      </Page>
-    );
-  }
+  if (loading) return <RunDetailSkeleton />;
 
   if (!run) {
     return (
@@ -177,6 +173,7 @@ export default function RunDetailPage() {
 
   return (
     <Page>
+      <p className="sr-only" role="status" aria-live="polite">{announcement}</p>
       <Button asChild variant="ghost" size="sm" className="-ml-2 w-fit text-muted-foreground"><Link href="/runs"><ArrowLeft data-icon="inline-start" /> All fix runs</Link></Button>
 
       <header className="flex flex-wrap items-start justify-between gap-4">

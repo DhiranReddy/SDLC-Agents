@@ -125,7 +125,7 @@ export function WorkspaceShell({ children, defaultOpen = true }: { children: Rea
         await refresh().catch(() => undefined);
       })
       .catch(() => {
-        if (active) router.replace(`/login?redirect_to=${encodeURIComponent(window.location.pathname)}`);
+        if (active) router.replace(`/login?redirect_to=${encodeURIComponent(`${window.location.pathname}${window.location.search}`)}`);
       });
     return () => {
       active = false;
@@ -159,7 +159,7 @@ export function WorkspaceShell({ children, defaultOpen = true }: { children: Rea
 
   if (!context || !user) {
     return (
-      <div className="flex min-h-svh flex-col items-center justify-center gap-4 text-sm text-muted-foreground">
+      <div className="flex min-h-svh flex-col items-center justify-center gap-4 text-sm text-muted-foreground" role="status">
         <LogoMark size={40} className="animate-pulse" />
         Opening your workspace…
       </div>
@@ -176,6 +176,7 @@ export function WorkspaceShell({ children, defaultOpen = true }: { children: Rea
   return (
     <WorkspaceContext.Provider value={context}>
       <SidebarProvider defaultOpen={defaultOpen}>
+        <a href="#main-content" className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:rounded-md focus:bg-background focus:px-3 focus:py-2 focus:text-sm focus:font-medium focus:shadow-md focus:ring-3 focus:ring-ring/50 focus:outline-none">Skip to content</a>
         <Sidebar collapsible="icon">
           <SidebarHeader className="gap-3 pt-4">
             <div className="flex h-8 items-center px-2 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0">
@@ -333,7 +334,7 @@ export function WorkspaceShell({ children, defaultOpen = true }: { children: Rea
               </Tooltip>
             </div>
           </header>
-          <main className="flex min-w-0 flex-1 flex-col">{children}</main>
+          <main id="main-content" tabIndex={-1} className="flex min-w-0 flex-1 flex-col outline-none">{children}</main>
         </SidebarInset>
         <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} projects={projects} runs={runs} onSignOut={signOut} />
       </SidebarProvider>
