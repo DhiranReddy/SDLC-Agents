@@ -3,6 +3,8 @@ import { settings } from "../config.js";
 import { notConfigured, unauthorized } from "../errors.js";
 import { applyPullRequestEvent, firstDelivery, verifyBasicSecret, verifyGitHubSignature } from "../webhooks/service.js";
 
+// Pull request payloads can be large (long descriptions, many labels); everything else keeps the small default limit.
+const WEBHOOK_BODY_LIMIT = 5 * 1024 * 1024;
 const header = (value: string | string[] | undefined) => (Array.isArray(value) ? value[0] : value);
 
 interface GitHubPullRequestPayload {
@@ -25,7 +27,7 @@ interface AzurePullRequestPayload {
 
 /** Inbound webhooks: pull request outcomes from GitHub and Azure DevOps, signature-verified and deduplicated. */
 export async function webhookRoutes(app: FastifyInstance): Promise<void> {
-  app.post("/webhooks/github", { schema: { tags: ["Webhooks"], summary: "GitHub repository webhook (pull_request events)", description: "Configure on the repository with content type application/json and the secret from webhooks.github_secret." } }, async (request, reply) => {
+  app.post("/webhooks/github", { bodyLimit: WEBHOOK_BODY_LIMIT, schema: { tags: ["Webhooks"], summary: "GitHub repository webhook (pull_request events)", description: "Configure on the repository with content type application/json and the secret from webhooks.github_secret." } }, async (request, reply) => {
     if (!settings.WEBHOOKS_GITHUB_SECRET) throw notConfigured("webhooks.github_secret");
     if (!verifyGitHubSignature(settings.WEBHOOKS_GITHUB_SECRET, request.rawBody ?? Buffer.alloc(0), header(request.headers["x-hub-signature-256"]))) {
       throw unauthorized("Bad signature");
@@ -48,7 +50,7 @@ export async function webhookRoutes(app: FastifyInstance): Promise<void> {
     return reply.code(204).send();
   });
 
-  app.post("/webhooks/azure-devops", { schema: { tags: ["Webhooks"], summary: "Azure DevOps service hook (pull request created / updated / merged)", description: "Configure a Web Hooks service hook with basic authentication; the password must be webhooks.azure_devops_secret." } }, async (request, reply) => {
+  app.post("/webhooks/azure-devops", { bodyLimit: WEBHOOK_BODY_LIMIT, schema: { tags: ["Webhooks"], summary: "Azure DevOps service hook (pull request created / updated / merged)", description: "Configure a Web Hooks service hook with basic authentication; the password must be webhooks.azure_devops_secret." } }, async (request, reply) => {
     if (!settings.WEBHOOKS_AZURE_DEVOPS_SECRET) throw notConfigured("webhooks.azure_devops_secret");
     if (!verifyBasicSecret(settings.WEBHOOKS_AZURE_DEVOPS_SECRET, header(request.headers.authorization))) throw unauthorized("Bad credentials");
     const payload = (request.body ?? {}) as AzurePullRequestPayload;

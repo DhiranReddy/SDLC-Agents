@@ -16,6 +16,9 @@ import { missingSecrets, SECRETS_FILE, secretsFileFound, settings } from "./conf
 import { pool } from "./db.js";
 import { startWorker } from "./jobs/queue.js";
 import { runMigrations } from "./migrate.js";
+import { observability, requestIdOptions } from "./observability/http.js";
+import { keyRing } from "./secrets.js";
+import { corsProblems, registerSecurityHeaders } from "./security-headers.js";
 import { authRoutes } from "./routes/auth.js";
 import { chatRoutes } from "./routes/chat.js";
 import { connectionRoutes } from "./routes/connections.js";
@@ -44,9 +47,11 @@ export function buildApp() {
       level: settings.LOG_LEVEL,
       redact: ["req.headers.authorization", "req.headers.cookie", "res.headers['set-cookie']"],
     },
-    bodyLimit: 2 * 1024 * 1024,
+    bodyLimit: settings.API_BODY_LIMIT_KB * 1024,
     trustProxy: settings.ENVIRONMENT !== "development",
+    ...requestIdOptions,
   });
+  app.register(observability);
 
   // Raw bytes are kept so webhook signatures can be verified against the exact body.
   app.addContentTypeParser("application/json", { parseAs: "buffer" }, (request: FastifyRequest, body: Buffer, done) => {
@@ -64,13 +69,7 @@ export function buildApp() {
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allowedHeaders: ["Content-Type", "Authorization", "Last-Event-ID", "Mcp-Protocol-Version", "Mcp-Session-Id"],
   });
-  app.addHook("onSend", async (_request, reply, payload) => {
-    reply.header("X-Content-Type-Options", "nosniff");
-    reply.header("X-Frame-Options", "DENY");
-    reply.header("Referrer-Policy", "no-referrer");
-    if (settings.ENVIRONMENT !== "development") reply.header("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
-    return payload;
-  });
+  registerSecurityHeaders(app, settings.ENVIRONMENT);
 
   // Routes that declare Zod schemas are validated, serialized and documented from those schemas.
   app.setValidatorCompiler(validatorCompiler);
@@ -133,6 +132,13 @@ export function startupProblems(): string[] {
   if (!settings.SECURITY_ENCRYPTION_KEY) problems.push("security.encryption_key is required");
   if (!settings.SECURITY_JWT_SECRET) problems.push("security.jwt_secret is required");
   if (settings.ENVIRONMENT !== "development" && settings.APP_PUBLIC_URL.startsWith("http://")) problems.push("app.public_url must use https outside development");
+  if (settings.SECURITY_ENCRYPTION_KEY) {
+    try {
+      keyRing();
+    } catch (error) {
+      problems.push(error instanceof Error ? error.message : String(error));
+    }
+  }
   return problems;
 }
 
@@ -145,7 +151,7 @@ if (isEntryPoint(import.meta.url)) {
   let worker: { stop: () => Promise<void> } | null = null;
   try {
     if (!secretsFileFound) app.log.warn(`${SECRETS_FILE} not found; using environment variables only`);
-    const problems = startupProblems();
+    const problems = [...startupProblems(), ...corsProblems(settings.ENVIRONMENT, process.env.CORS_ORIGINS, settings.CORS_ORIGINS)];
     if (problems.length) throw new Error(problems.join("; "));
     await runMigrations({ log: (message) => app.log.info(message) });
     await app.listen({ host: settings.API_HOST, port: settings.API_PORT });
