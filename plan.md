@@ -24,7 +24,7 @@ Status: `[ ]` not started · `[~]` in progress · `[x]` done · `[!]` blocked
 - [~] **11. Accessibility** — axe audit, keyboard paths through the composer and its menus, focus management, dark-mode contrast. _(Automated WCAG axe checks pass on sign-in, sign-up, chat and run-detail screens in the fake-provider browser journey; full keyboard, screen-reader, dark-mode and other-page audits remain.)_
 
 ### Process
-- [~] **12. Tooling** — ESLint + Prettier for both packages, Dependabot, CI runs lint; CI and Docker images validated on a real runner. _(CI workflow and Docker images not yet verified on a real GitHub runner. npm audit currently reports 10 production dependency vulnerabilities, including 4 high; review upgrades and compatibility before release.)_
+- [~] **12. Tooling** — ESLint + Prettier for both packages, Dependabot, CI runs lint; CI and Docker images validated on a real runner. _(CI workflow and Docker images not yet verified on a real GitHub runner. The Swagger UI update removes the vulnerable static-file dependency; npm audit still reports 6 production dependency vulnerabilities, including 3 high. Review remaining upgrades and compatibility before release.)_
 - [~] **13. End-to-end tests** — Playwright: login → onboarding → chat → start run → run detail, using a fake model provider so CI needs no keys. _(The current test skips onboarding and stops before a real branch or PR.)_
 
 ## Phase 2 — soon after launch
@@ -37,8 +37,8 @@ Status: `[ ]` not started · `[~]` in progress · `[x]` done · `[!]` blocked
 
 ### Admin
 - [ ] **Enterprise sign-in** — SAML/OIDC SSO, email-domain allowlist, enforced 2FA for password accounts.
-- [ ] **Fine-grained roles** — viewer / developer / admin per project.
-- [ ] **Audit log export** — CSV export and a webhook feed.
+- [~] **Fine-grained roles** — viewer / developer / admin per project. _(Team-level roles and contributor hand-off exist; per-project roles remain.)_
+- [~] **Audit log export** — CSV export and a webhook feed. _(Activity views exist; export and webhook delivery remain.)_
 - [ ] **Notification preferences** — per-user Slack/Teams/email choices and digests.
 
 ### Usability

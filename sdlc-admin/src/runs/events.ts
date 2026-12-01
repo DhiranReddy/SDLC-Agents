@@ -4,11 +4,11 @@ import type { JobContext } from "../jobs/queue.js";
 import { observeRunStatus } from "../observability/runs.js";
 
 export type RunStatus =
-  | "queued" | "cloning" | "preparing" | "fixing" | "verifying" | "pushing" | "needs_input"
+  | "queued" | "cloning" | "preparing" | "fixing" | "verifying" | "pushing" | "needs_input" | "prepared"
   | "ready_for_test" | "failed" | "cancelled" | "pr_raised" | "merged" | "closed";
 
 export const activeStatuses: RunStatus[] = ["queued", "cloning", "preparing", "fixing", "verifying", "pushing"];
-export const finishedStatuses: RunStatus[] = ["needs_input", "ready_for_test", "failed", "cancelled", "pr_raised", "merged", "closed"];
+export const finishedStatuses: RunStatus[] = ["needs_input", "prepared", "ready_for_test", "failed", "cancelled", "pr_raised", "merged", "closed"];
 
 /** Appends a progress step for a run; the chat console streams these as they happen. */
 export async function emitRunEvent(

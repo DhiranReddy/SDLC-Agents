@@ -66,8 +66,11 @@ export async function createInvite(
   const email = input.email.trim().toLowerCase();
   const token = randomToken();
   const invite = await inTransaction(async (client) => {
-    const member = await client.query("SELECT 1 FROM users WHERE org_id = $1 AND lower(email) = $2", [actor.org_id, email]);
-    if (member.rowCount) throw conflict(`${email} is already a member of this workspace`);
+    const member = await client.query(
+      "SELECT 1 FROM team_memberships m JOIN users u ON u.id = m.user_id WHERE m.org_id = $1 AND lower(u.email) = $2",
+      [actor.org_id, email],
+    );
+    if (member.rowCount) throw conflict(`${email} is already a member of this team`);
     const replaced = await client.query(
       `UPDATE org_invites SET revoked_at = now()
        WHERE org_id = $1 AND lower(email) = $2 AND accepted_at IS NULL AND revoked_at IS NULL RETURNING id`,
@@ -128,57 +131,42 @@ export async function lookupInvite(token: string): Promise<InviteLookup> {
 }
 
 /**
- * Moves the signed-in user into the inviting org with the invited role. Only allowed when their current
- * org is a personal one (no other members, no projects); that org is deleted afterwards.
+ * Adds the signed-in user to the inviting team with the invited role and makes it their current team.
+ * Users can belong to several teams, so their other teams are kept.
  */
 export async function acceptInvite(user: AuthenticatedUser, token: string): Promise<{ org_id: string; org_name: string; role: UserRole }> {
   return inTransaction(async (client) => {
     const found = await client.query<{
       id: string; org_id: string; org_name: string; email: string; role: UserRole; expires_at: Date;
-      accepted_at: Date | null; revoked_at: Date | null;
+      accepted_at: Date | null; revoked_at: Date | null; invited_by_id: string | null;
     }>(
-      `SELECT i.id, i.org_id, o.name AS org_name, i.email, i.role, i.expires_at, i.accepted_at, i.revoked_at
+      `SELECT i.id, i.org_id, o.name AS org_name, i.email, i.role, i.expires_at, i.accepted_at, i.revoked_at, i.invited_by_id
        FROM org_invites i JOIN orgs o ON o.id = i.org_id WHERE i.token_hash = $1 FOR UPDATE OF i`,
       [sha256(token)],
     );
     const invite = found.rows[0];
     if (!invite) throw notFound("This invitation link is not valid");
     if (invite.accepted_at) throw new AppError(410, "This invitation has already been used");
-    if (invite.revoked_at) throw new AppError(410, "This invitation was revoked; ask an admin for a new one");
-    if (invite.expires_at.getTime() <= Date.now()) throw new AppError(410, "This invitation has expired; ask an admin for a new one");
+    if (invite.revoked_at) throw new AppError(410, "This invitation was revoked; ask a super admin for a new one");
+    if (invite.expires_at.getTime() <= Date.now()) throw new AppError(410, "This invitation has expired; ask a super admin for a new one");
 
-    const me = await client.query<{ org_id: string; email: string; email_verified: boolean; org_name: string }>(
-      "SELECT u.org_id, u.email, u.email_verified, o.name AS org_name FROM users u JOIN orgs o ON o.id = u.org_id WHERE u.id = $1 FOR UPDATE OF u",
-      [user.id],
-    );
+    const me = await client.query<{ email: string; email_verified: boolean }>("SELECT email, email_verified FROM users WHERE id = $1 FOR UPDATE", [user.id]);
     const current = me.rows[0];
     if (!current) throw notFound("User not found");
     if (current.email.toLowerCase() !== invite.email.toLowerCase()) {
       throw forbidden(`This invitation was sent to ${invite.email}; you are signed in as ${current.email}`);
     }
     if (!current.email_verified) throw forbidden("Verify your email address before accepting this invitation");
-    if (current.org_id === invite.org_id) throw conflict(`You are already a member of ${invite.org_name}`);
+    const existing = await client.query("SELECT 1 FROM team_memberships WHERE org_id = $1 AND user_id = $2", [invite.org_id, user.id]);
+    if (existing.rowCount) throw conflict(`You are already a member of ${invite.org_name}`);
 
-    const usage = await client.query<{ members: number; projects: number }>(
-      `SELECT (SELECT count(*)::int FROM users WHERE org_id = $1 AND id <> $2) AS members,
-              (SELECT count(*)::int FROM projects WHERE org_id = $1) AS projects`,
-      [current.org_id, user.id],
+    await client.query(
+      "INSERT INTO team_memberships (org_id, user_id, role, added_by_id) VALUES ($1, $2, $3, $4)",
+      [invite.org_id, user.id, invite.role, invite.invited_by_id],
     );
-    const { members, projects } = usage.rows[0];
-    if (members > 0 || projects > 0) {
-      const what = [members > 0 && `${members} other member${members === 1 ? "" : "s"}`, projects > 0 && `${projects} project${projects === 1 ? "" : "s"}`]
-        .filter(Boolean).join(" and ");
-      throw conflict(`Your current workspace "${current.org_name}" has ${what}. Joining another workspace is only possible from an empty personal workspace; sign in with a different account or remove them first.`);
-    }
-
-    const previousOrg = current.org_id;
     await client.query("UPDATE users SET org_id = $2, role = $3 WHERE id = $1", [user.id, invite.org_id, invite.role]);
-    // Keep the user's own conversations and tool connections; everything else in the empty org goes with it.
-    await client.query("UPDATE chat_sessions SET org_id = $2 WHERE user_id = $1 AND org_id = $3", [user.id, invite.org_id, previousOrg]);
-    await client.query("UPDATE oauth_connections SET org_id = $2 WHERE user_id = $1 AND org_id = $3", [user.id, invite.org_id, previousOrg]);
-    await client.query("DELETE FROM orgs WHERE id = $1", [previousOrg]);
     await client.query("UPDATE org_invites SET accepted_at = now() WHERE id = $1", [invite.id]);
-    await audit(invite.org_id, current.email, "team.invite_accept", { invite_id: invite.id, role: invite.role, previous_org_id: previousOrg }, client);
+    await audit(invite.org_id, current.email, "team.invite_accept", { invite_id: invite.id, role: invite.role }, client);
     return { org_id: invite.org_id, org_name: invite.org_name, role: invite.role };
   });
 }

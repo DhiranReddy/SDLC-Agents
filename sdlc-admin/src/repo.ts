@@ -1,4 +1,5 @@
 import { execFile as execFileCallback } from "node:child_process";
+import { rm, writeFile } from "node:fs/promises";
 import { promisify } from "node:util";
 import { scanFiles } from "./secretscan.js";
 import { isSafeBranchName } from "./utils.js";
@@ -121,6 +122,34 @@ export async function diffStats(directory: string): Promise<DiffStats> {
 export async function diffText(directory: string, maxChars = 200_000): Promise<string> {
   await git(["add", "-A", "--intent-to-add"], directory);
   return (await git(["diff", "HEAD"], directory)).slice(0, maxChars);
+}
+
+/** All uncommitted changes (new, edited and deleted files, binary included) as a patch against HEAD. */
+export async function exportPatch(directory: string): Promise<string> {
+  await git(["add", "-A"], directory);
+  return git(["diff", "--cached", "--binary", "HEAD"], directory);
+}
+
+/** Applies a patch from exportPatch to the working tree; returns false (changing nothing) when it no longer applies. */
+export async function applyPatch(directory: string, patch: string, scratchFile: string): Promise<boolean> {
+  await writeFile(scratchFile, patch, "utf8");
+  try {
+    try {
+      await git(["apply", "--check", "--whitespace=nowarn", scratchFile], directory);
+    } catch {
+      return false;
+    }
+    await git(["apply", "--whitespace=nowarn", scratchFile], directory);
+    return true;
+  } finally {
+    await rm(scratchFile, { force: true });
+  }
+}
+
+/** Discards every uncommitted change, including new files. */
+export async function discardChanges(directory: string): Promise<void> {
+  await git(["reset", "-q", "--hard", "HEAD"], directory);
+  await git(["clean", "-fdq"], directory);
 }
 
 export async function stageAndCommit(

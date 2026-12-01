@@ -10,8 +10,12 @@ const calls = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/api", () => ({ api: calls }));
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn() }) }));
 vi.mock("../../components/workspace-shell", () => ({
-  useWorkspace: () => ({ user: { name: "Alex" }, projects: [], refresh: vi.fn() }),
+  useWorkspace: () => ({
+    user: { name: "Alex", role: "developer", permissions: { start_fix: true, push_branch: true, onboard_projects: false } },
+    projects: [], runs: [], workspaceReady: false, refresh: vi.fn(),
+  }),
 }));
 
 beforeEach(() => {

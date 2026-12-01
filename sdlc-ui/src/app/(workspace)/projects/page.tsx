@@ -13,7 +13,8 @@ import { EmptyBlock, IconTile, Page, PageHeader } from "../../components/ui";
 import { useWorkspace } from "../../components/workspace-shell";
 
 export default function ProjectsPage() {
-  const { projects, runs } = useWorkspace();
+  const { user, projects, runs } = useWorkspace();
+  const canOnboard = user.permissions.onboard_projects;
   const [query, setQuery] = useState("");
   const visible = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -26,7 +27,7 @@ export default function ProjectsPage() {
         eyebrow="Your codebases"
         title="Projects"
         description="Each project has its own base branch, detected toolchain and change limits. The agent works on a dedicated branch and never merges."
-        actions={<Button asChild><Link href="/onboarding"><FolderPlus data-icon="inline-start" /> Add project</Link></Button>}
+        actions={canOnboard && <Button asChild><Link href="/onboarding?step=1"><FolderPlus data-icon="inline-start" /> Onboard projects</Link></Button>}
       />
 
       {projects.length > 3 && (
@@ -37,9 +38,15 @@ export default function ProjectsPage() {
       )}
 
       {projects.length === 0 ? (
-        <EmptyBlock icon={FolderPlus} title="Your first project is one step away" className="py-16" action={<Button asChild><Link href="/onboarding">Connect a repository <ArrowUpRight data-icon="inline-end" /></Link></Button>}>
-          Pick any GitHub or Azure DevOps repository you can access — public or private.
-        </EmptyBlock>
+        canOnboard ? (
+          <EmptyBlock icon={FolderPlus} title="Your first project is one step away" className="py-16" action={<Button asChild><Link href="/onboarding?step=1">Onboard projects <ArrowUpRight data-icon="inline-end" /></Link></Button>}>
+            Pick any GitHub or Azure DevOps repositories you can access — public or private.
+          </EmptyBlock>
+        ) : (
+          <EmptyBlock icon={FolderPlus} title="No projects yet" className="py-16">
+            Ask a Super admin to onboard projects for this team.
+          </EmptyBlock>
+        )
       ) : visible.length === 0 ? (
         <EmptyBlock icon={SearchX} title="No matching projects">No projects match “{query}”.</EmptyBlock>
       ) : (
@@ -75,7 +82,7 @@ export default function ProjectsPage() {
                       ? <Badge variant="outline" className="border-success/20 bg-success-soft text-success"><Ticket /> {providerName[project.ticket_system.provider]} · {project.ticket_system.project_key}</Badge>
                       : <Badge variant="outline" className="border-warning/25 bg-warning-soft text-warning"><Ticket /> No ticket system</Badge>}
                   </div>
-                  {!project.ticket_system && (
+                  {!project.ticket_system && canOnboard && (
                     <Link href={`/onboarding?step=2&project_id=${project.id}`} className="mt-auto inline-flex w-fit items-center gap-1 text-sm font-medium underline-offset-4 hover:underline">
                       Link Jira or Azure Boards <ArrowUpRight className="size-3.5" aria-hidden="true" />
                     </Link>

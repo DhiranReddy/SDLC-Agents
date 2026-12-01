@@ -163,6 +163,19 @@ const settingsSchema = z.object({
   AZURE_OPENAI_API_VERSION: z.string().default("2024-10-21"),
   AZURE_OPENAI_DEPLOYMENTS: csv([]),
   AZURE_OPENAI_MAX_OUTPUT_TOKENS: z.coerce.number().int().positive().default(16_000),
+
+  // Any OpenAI-compatible Chat Completions API (NVIDIA build.nvidia.com, Groq, OpenRouter, Ollama, ...). Each model is offered
+  // in chat as `oc:<model>` once base_url, api_key and models are set; NAME labels them in the picker, e.g. "(NVIDIA)".
+  OPENAI_COMPATIBLE_NAME: z.string().default("OpenAI-compatible"),
+  OPENAI_COMPATIBLE_BASE_URL: z.string().url().optional(),
+  OPENAI_COMPATIBLE_API_KEY: z.string().optional(),
+  OPENAI_COMPATIBLE_MODELS: csv([]),
+  OPENAI_COMPATIBLE_TEMPERATURE: z.coerce.number().min(0).max(2).optional(),
+  OPENAI_COMPATIBLE_TOP_P: z.coerce.number().gt(0).max(1).optional(),
+  OPENAI_COMPATIBLE_MAX_OUTPUT_TOKENS: z.coerce.number().int().positive().default(16_384),
+
+  // Default model in the chat picker (any chat model id, e.g. `oc:<model>`); defaults to ANTHROPIC_MODEL.
+  AGENT_CHAT_MODEL: z.string().optional(),
   // Model for fix runs (any chat model id, e.g. `azure:gpt-4o`); defaults to ANTHROPIC_MODEL.
   AGENT_FIX_MODEL: z.string().optional(),
 
@@ -178,12 +191,18 @@ const settingsSchema = z.object({
   // Transactional email (verification, password reset): "outlook" | "gmail" | "log" (written to the API log).
   // Unset: the first fully configured of outlook/gmail, else "log".
   MAIL_PROVIDER: z.enum(["outlook", "gmail", "log"]).optional(),
+  // Email the user who started a fix run about every stage of it (started, needs input, pushed, failed, PR raised,
+  // merged, closed), from the app's mailbox (MAIL_PROVIDER / outlook / gmail), in addition to the configured channels.
+  NOTIFICATIONS_EMAIL_REQUESTER: z.preprocess((value) => value === undefined ? undefined : String(value) === "true", z.boolean()).default(true),
 
   // Shared secrets configured on repository webhooks (GitHub) and service hooks (Azure DevOps).
   WEBHOOKS_GITHUB_SECRET: z.string().optional(),
   WEBHOOKS_AZURE_DEVOPS_SECRET: z.string().optional(),
 
   SANDBOX_DRIVER: z.enum(["docker", "fly"]).default("docker"),
+  // When the sandbox (Docker) is unreachable: "edit_only" still fixes and pushes the branch, marked as not verified
+  // (no install/build/test runs); "fail" stops the run instead.
+  SANDBOX_FALLBACK: z.enum(["edit_only", "fail"]).default("edit_only"),
   SANDBOX_CPU_LIMIT: z.coerce.number().positive().default(2),
   SANDBOX_MEMORY_MB: z.coerce.number().int().positive().default(4096),
   SANDBOX_DISK_MB: z.coerce.number().int().positive().default(8192),
@@ -198,6 +217,9 @@ const settingsSchema = z.object({
   RUN_MAX_TOKENS: z.coerce.number().int().positive().default(2_000_000),
   RUN_MAX_WALL_SECONDS: z.coerce.number().int().positive().default(3600),
   RUN_MAX_AGENT_STEPS: z.coerce.number().int().positive().default(80),
+  // Fix branches are <prefix>/<ticket>: the bug prefix for Bug/Defect/Incident tickets, the feature prefix for the rest.
+  RUN_BRANCH_PREFIX_BUG: z.string().regex(/^[A-Za-z0-9._-]+$/).default("bugfix"),
+  RUN_BRANCH_PREFIX_FEATURE: z.string().regex(/^[A-Za-z0-9._-]+$/).default("feature"),
   // Tool calls allowed across all attempts of one fix run.
   RUN_MAX_TOOL_CALLS: z.coerce.number().int().positive().default(300),
   RUN_MAX_ATTEMPTS: z.coerce.number().int().positive().default(3),

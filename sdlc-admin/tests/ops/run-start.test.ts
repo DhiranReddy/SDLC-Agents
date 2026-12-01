@@ -6,7 +6,7 @@ import { platformServer } from "../../src/agent/servers/platform.js";
 import { McpToolbox } from "../../src/agent/toolbox.js";
 import { pool } from "../../src/db.js";
 import type { AuthenticatedUser } from "../../src/models.js";
-import { raisePullRequest, startFix } from "../../src/runs/service.js";
+import { cancelRun, pushPreparedRun, raisePullRequest, startFix } from "../../src/runs/service.js";
 import { encryptSecret } from "../../src/secrets.js";
 
 const tag = randomUUID().replaceAll("-", "");
@@ -19,7 +19,7 @@ const writes: string[] = [];
 
 before(async () => {
   fixture = await seedE2E({ E2E_EMAIL: `run-start-${tag}@example.test`, E2E_PROJECT: `Run start ${tag}`, E2E_BOARDS_URL: "https://boards.test" });
-  user = { id: fixture.user_id, org_id: fixture.org_id, email: fixture.email, name: null, role: "org_admin", session_id: randomUUID() };
+  user = { id: fixture.user_id, org_id: fixture.org_id, email: fixture.email, name: null, role: "super_admin", session_id: randomUUID() };
   await pool.query(
     "INSERT INTO notification_channels (org_id, kind, name, target_ciphertext, events) VALUES ($1, 'slack', 'test', $2, ARRAY['fix_started'])",
     [fixture.org_id, encryptSecret("https://example.test/hook")],
@@ -108,4 +108,36 @@ test("raising a pull request does not automatically write a ticket comment", asy
   const result = await raisePullRequest(user, runId);
   assert.equal(result.pr_number, 42);
   assert.deepEqual(writes, ["POST api.github.com/repos/e2e-org/e2e-repo/pulls"]);
+});
+
+test("contributors cannot cancel another user's run", async () => {
+  const { run_id: runId } = await startFix(user, { project_id: fixture.project_id, ticket_id: "42" });
+  const contributor: AuthenticatedUser = { ...user, id: randomUUID(), role: "contributor" };
+  await assert.rejects(cancelRun(contributor, runId), /only cancel their own/);
+  const result = await pool.query<{ status: string }>("SELECT status FROM agent_runs WHERE id = $1", [runId]);
+  assert.equal(result.rows[0].status, "queued");
+  await cancelRun(user, runId);
+});
+
+test("a prepared fix is queued atomically with its job", async () => {
+  const { run_id: runId } = await startFix(user, { project_id: fixture.project_id, ticket_id: "42" });
+  await pool.query("UPDATE agent_runs SET status = 'prepared', fix_patch = 'saved patch' WHERE id = $1", [runId]);
+  await pool.query(`CREATE OR REPLACE FUNCTION ${functionName}() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+      IF NEW.kind = 'fix_run' AND NEW.payload->>'run_id' = '${runId}' THEN RAISE EXCEPTION 'injected enqueue failure'; END IF;
+      RETURN NEW;
+    END $$`);
+  await pool.query(`CREATE TRIGGER ${triggerName} BEFORE INSERT ON jobs FOR EACH ROW EXECUTE FUNCTION ${functionName}()`);
+  await assert.rejects(pushPreparedRun(user, runId), /injected enqueue failure/);
+  const unchanged = await pool.query<{ status: string; push_requested_by_id: string | null }>(
+    "SELECT status, push_requested_by_id FROM agent_runs WHERE id = $1", [runId],
+  );
+  assert.deepEqual(unchanged.rows[0], { status: "prepared", push_requested_by_id: null });
+  await pool.query(`DROP TRIGGER ${triggerName} ON jobs`);
+  const pushed = await pushPreparedRun(user, runId);
+  assert.equal(pushed.status, "queued");
+  const jobs = await pool.query<{ count: string }>(
+    "SELECT count(*)::text AS count FROM jobs WHERE kind = 'fix_run' AND payload->>'run_id' = $1", [runId],
+  );
+  assert.equal(jobs.rows[0].count, "2");
 });

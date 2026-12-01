@@ -61,10 +61,23 @@ export function matchesAny(filePath: string, globs: string[]): string | null {
   return globs.find((glob) => globToRegExp(glob).test(filePath)) ?? null;
 }
 
-/** Feature branch for a fix: ai-fix/<ticket>-<summary>. */
-export function fixBranchName(ticketId: string, title: string, suffix?: number): string {
+/** Feature branch for a fix: <bug prefix>/<ticket> for bugs, <feature prefix>/<ticket> otherwise, e.g. bugfix/SCRUM-2. */
+export function fixBranchName(
+  ticketId: string,
+  ticketType: string | null,
+  suffix?: number,
+  prefixes: { bug: string; feature: string } = { bug: "bugfix", feature: "feature" },
+): string {
   const ticket = ticketId.replace(/[^A-Za-z0-9_-]/g, "") || "ticket";
-  return `ai-fix/${ticket}-${slugify(title, 40)}${suffix && suffix > 1 ? `-${suffix}` : ""}`;
+  const prefix = /bug|defect|incident|issue/i.test(ticketType ?? "") ? prefixes.bug : prefixes.feature;
+  return `${prefix}/${ticket}${suffix && suffix > 1 ? `-${suffix}` : ""}`;
+}
+
+/** Short commit subject: the agent's few-word title, else the first five words of the ticket title. */
+export function commitSubject(ticketId: string, shortTitle: string | undefined, ticketTitle: string): string {
+  const words = (shortTitle?.trim() || ticketTitle.replace(/["'`]/g, "").trim()).split(/\s+/).filter(Boolean);
+  const title = (shortTitle?.trim() ? words : words.slice(0, 5)).join(" ");
+  return `${ticketId}: ${title}`.slice(0, 72);
 }
 
 export function truncate(text: string, max: number): string {

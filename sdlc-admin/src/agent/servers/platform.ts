@@ -7,13 +7,13 @@ import { listAccessibleRepositories } from "../../connections/repositories.js";
 import { listConnections, startConnection } from "../../connections/service.js";
 import { pool } from "../../db.js";
 import { forbidden } from "../../errors.js";
-import { adminRoles, developerRoles, type AuthenticatedUser, type UserRole } from "../../models.js";
+import { adminRoles, memberRoles, pullRequestRoles, pushRoles, roleLabels, type AuthenticatedUser, type UserRole } from "../../models.js";
 import { notificationEvents } from "../../notifications/message.js";
 import { channelKinds } from "../../notifications/senders.js";
 import { createChannel, listChannels, testChannel } from "../../notifications/service.js";
 import { connectTicketSystem, findProjectByName, getProjectSummary, listProjects, onboardProject } from "../../projects.js";
 import { activeStatuses } from "../../runs/events.js";
-import { cancelRun, getRun, listRuns, startFix } from "../../runs/service.js";
+import { cancelRun, closePullRequest, getRun, listRuns, pushPreparedRun, startFix } from "../../runs/service.js";
 import { providers } from "../../scm/repository-url.js";
 import { ticketProviders } from "../../tickets/common.js";
 import { fetchTicket, getStoredTicket, ticketBrief } from "../../tickets/service.js";
@@ -29,7 +29,9 @@ export interface ChatContext {
 
 /** Same role rules as the REST API, enforced inside each tool. */
 function requireRole(user: AuthenticatedUser, roles: readonly UserRole[]): void {
-  if (!roles.includes(user.role)) throw forbidden(`This needs one of the roles: ${roles.join(", ")} (you are ${user.role})`);
+  if (!roles.includes(user.role)) {
+    throw forbidden(`Only ${roles.map((role) => roleLabels[role]).join(" or ")} can do this; you are ${roleLabels[user.role]} in this team`);
+  }
 }
 
 async function sessionState(sessionId: string | null) {
@@ -205,14 +207,14 @@ export function platformServer(context: ChatContext): McpServer {
   }));
 
   server.registerTool("start_fix", {
-    description: "Starts the automated fix for the current (or given) ticket on the named project: clone, fix, test in a sandbox, push an ai-fix/<ticket> branch. Only call after the user confirmed the project, and after they approved the plan if you proposed one.",
+    description: "Starts the automated fix for the current (or given) ticket on the named project: clone, fix, test in a sandbox, push a bugfix/<ticket> or feature/<ticket> branch. Contributors' fixes are prepared and saved but not pushed (status 'prepared'); share the run id with a Solution developer or Super admin. Only call after the user confirmed the project, and after they approved the plan if you proposed one.",
     inputSchema: {
       project_name: z.string().min(1).describe("Onboarded project name confirmed by the user"),
       ticket_id: z.string().optional().describe("Defaults to the ticket currently discussed in this chat"),
       instructions: z.string().optional().describe("Extra guidance from the user, e.g. answers to clarifying questions"),
     },
   }, guarded(async ({ project_name, ticket_id, instructions }: { project_name: string; ticket_id?: string; instructions?: string }) => {
-    requireRole(user, developerRoles);
+    requireRole(user, memberRoles);
     if (context.session_id) {
       const pending = await pool.query("SELECT 1 FROM chat_messages WHERE session_id = $1 AND kind = 'plan' AND data->>'status' = 'pending'", [context.session_id]);
       if (pending.rowCount) return fail("A proposed plan is waiting for the user's decision; ask them to approve it (or request changes) first");
@@ -250,15 +252,15 @@ export function platformServer(context: ChatContext): McpServer {
     inputSchema: { open_only: z.boolean().optional() },
   }, guarded(async ({ open_only }: { open_only?: boolean }) => {
     const runs = await listRuns(user.org_id, { requested_by_id: user.id, limit: 20 });
-    const filtered = open_only ? runs.filter((run) => [...activeStatuses, "ready_for_test", "needs_input"].includes(run.status)) : runs;
+    const filtered = open_only ? runs.filter((run) => [...activeStatuses, "prepared", "ready_for_test", "needs_input"].includes(run.status)) : runs;
     return okJson(filtered.map((run) => ({ id: run.id, ticket: run.ticket.id, title: run.ticket.title, project: run.project_name, status: run.status, branch: run.branch, pr_url: run.pr_url })));
   }));
 
   server.registerTool("raise_pull_request", {
-    description: "Returns a link to review and explicitly approve raising a pull request; this tool does not create one.",
+    description: "Returns a link to the run page where a Super admin reviews and explicitly approves raising the pull request; this tool does not create one. Super admin only.",
     inputSchema: { run_id: z.string().uuid().optional() },
   }, guarded(async ({ run_id }: { run_id?: string }) => {
-    requireRole(user, developerRoles);
+    requireRole(user, pullRequestRoles);
     const id = await latestRunId(context, run_id);
     if (!id) return fail("No fix has been started yet");
     const run = await getRun(user.org_id, id);
@@ -266,11 +268,34 @@ export function platformServer(context: ChatContext): McpServer {
     return ok(`Review the run and approve the pull request at ${new URL(`/runs/${run.id}`, settings.APP_FRONTEND_URL).toString()}. No pull request has been created.`);
   }));
 
+  server.registerTool("push_prepared_fix", {
+    description: "Pushes a fix a Contributor prepared (status 'prepared') to its feature branch, by run id, without running the AI again. Solution developer or Super admin only. Call when the user asks e.g. 'push run <id>'.",
+    inputSchema: { run_id: z.string().uuid().describe("Run id the contributor shared") },
+  }, guarded(async ({ run_id }: { run_id: string }) => {
+    requireRole(user, pushRoles);
+    const run = await pushPreparedRun(user, run_id);
+    if (context.session_id) {
+      await pool.query("UPDATE chat_sessions SET project_id = $2, updated_at = now() WHERE id = $1", [context.session_id, run.project_id]);
+    }
+    return okJson({ run_id: run.id, ticket: run.ticket.id, project: run.project_name, status: run.status, note: "Pushing in the background; use get_run_status to follow it." });
+  }));
+
+  server.registerTool("close_pull_request", {
+    description: "Closes (abandons) a pull request that SDLC Agent raised for this team, without merging; the branch is kept. Super admin only. Only call when the user explicitly asks to close or delete the PR.",
+    inputSchema: { run_id: z.string().uuid().optional() },
+  }, guarded(async ({ run_id }: { run_id?: string }) => {
+    requireRole(user, pullRequestRoles);
+    const id = await latestRunId(context, run_id);
+    if (!id) return fail("No fix has been started yet");
+    const run = await closePullRequest(user, id);
+    return ok(`Pull request ${run.pr_url} closed; run ${run.id} is now ${run.status}.`);
+  }));
+
   server.registerTool("cancel_fix", {
     description: "Cancels a fix run that is still in progress.",
     inputSchema: { run_id: z.string().uuid().optional() },
   }, guarded(async ({ run_id }: { run_id?: string }) => {
-    requireRole(user, developerRoles);
+    requireRole(user, memberRoles);
     const id = await latestRunId(context, run_id);
     if (!id) return fail("No fix has been started yet");
     const run = await cancelRun(user, id);

@@ -6,7 +6,7 @@ import { e2e } from "./env";
 // sign in -> skip onboarding -> chat with a streamed reply -> start a fix run from chat -> open the run.
 test.describe.configure({ mode: "serial" });
 
-const RUN_STATUS = /^(Queued|Cloning|Preparing|Fixing|Verifying|Pushing|Needs input|Ready to test|Failed|Cancelled|PR raised|Merged|Closed)$/;
+const RUN_STATUS = /^(Queued|Cloning|Preparing|Fixing|Verifying|Pushing|Needs input|Prepared \(waiting for push\)|Ready to test|Failed|Cancelled|PR raised|Merged|Closed)$/;
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 
 async function signIn(page: Page) {

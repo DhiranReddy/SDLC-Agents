@@ -23,6 +23,15 @@ export class DockerDriver implements SandboxDriver {
     this.docker = client ?? new Docker();
   }
 
+  async unavailableReason(): Promise<string | null> {
+    try {
+      await this.docker.ping();
+      return null;
+    } catch (error) {
+      return `Docker is not available: ${error instanceof Error ? error.message : String(error)}`;
+    }
+  }
+
   async create(spec: SandboxSpec): Promise<SandboxHandle> {
     const value = validateSpec(spec);
     await this.ensureImage(spec.image);

@@ -42,7 +42,7 @@ async function fixRun(user: AuthenticatedUser, status: string, input: number, ou
 before(async () => {
   const created = await pool.query<{ id: string }>("INSERT INTO orgs (name) VALUES ($1) RETURNING id", [`Usage test ${tag}`]);
   org = created.rows[0].id;
-  admin = await createUser("admin", "org_admin");
+  admin = await createUser("admin", "super_admin");
   dev = await createUser("dev", "developer");
   const p = await pool.query<{ id: string }>("INSERT INTO projects (org_id, name, default_branch, run_config) VALUES ($1, 'Payments', 'main', '{}') RETURNING id", [org]);
   project = p.rows[0].id;

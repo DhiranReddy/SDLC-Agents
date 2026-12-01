@@ -6,11 +6,16 @@ import {
   CircleDashed,
   CircleMinus,
   CircleX,
+  Code,
   GitPullRequest,
   LoaderCircle,
   MessageCircleQuestion,
+  PackageCheck,
+  ShieldCheck,
+  UserRound,
 } from "lucide-react";
-import type { RunStatus } from "@/lib/api";
+import type { Role, RunStatus } from "@/lib/api";
+import { roleLabel } from "@/lib/roles";
 import { cn } from "@/lib/utils";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 
@@ -101,14 +106,19 @@ export const isActiveRun = (status: RunStatus) => activeStatuses.includes(status
 
 export function runTone(status: RunStatus): Tone {
   if (isActiveRun(status)) return "info";
-  if (status === "needs_input") return "warning";
+  if (status === "needs_input" || status === "prepared") return "warning";
   if (status === "ready_for_test") return "success";
   if (status === "pr_raised" || status === "merged") return "brand";
   if (status === "failed") return "danger";
   return "neutral";
 }
 
-const runLabel: Partial<Record<RunStatus, string>> = { ready_for_test: "Ready to test", needs_input: "Needs input", pr_raised: "PR raised" };
+const runLabel: Partial<Record<RunStatus, string>> = {
+  ready_for_test: "Ready to test",
+  needs_input: "Needs input",
+  prepared: "Prepared (waiting for push)",
+  pr_raised: "PR raised",
+};
 
 export function runStatusLabel(status: RunStatus): string {
   return runLabel[status] ?? status.charAt(0).toUpperCase() + status.slice(1).replaceAll("_", " ");
@@ -118,11 +128,21 @@ export function RunBadge({ status, className }: { status: RunStatus; className?:
   const icon = isActiveRun(status) && status !== "queued" ? LoaderCircle
     : status === "queued" ? CircleDashed
     : status === "needs_input" ? MessageCircleQuestion
+    : status === "prepared" ? PackageCheck
     : status === "ready_for_test" ? CircleCheck
     : status === "pr_raised" || status === "merged" ? GitPullRequest
     : status === "failed" ? CircleX
     : CircleMinus;
-  return <StatusBadge tone={runTone(status)} icon={icon} spin={isActiveRun(status) && status !== "queued"} className={className}>{runStatusLabel(status)}</StatusBadge>;
+  return <StatusBadge tone={runTone(status)} icon={icon} spin={isActiveRun(status) && status !== "queued"} className={cn(status === "prepared" && "border-dashed", className)}>{runStatusLabel(status)}</StatusBadge>;
+}
+
+/* ---------- Roles ---------- */
+
+const roleTone: Record<Role, Tone> = { super_admin: "brand", developer: "info", contributor: "neutral" };
+const roleIcon: Record<Role, LucideIcon> = { super_admin: ShieldCheck, developer: Code, contributor: UserRound };
+
+export function RoleBadge({ role, className }: { role: Role; className?: string }) {
+  return <StatusBadge tone={roleTone[role] ?? "neutral"} icon={roleIcon[role]} className={className}>{roleLabel(role)}</StatusBadge>;
 }
 
 /* ---------- Content blocks ---------- */

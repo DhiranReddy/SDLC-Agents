@@ -21,12 +21,42 @@ export interface Connection {
 
 export type SignInMethod = "google" | "github" | "password";
 
+/** Team roles: level 1 Super admin, level 2 Solution developer, level 3 Contributor. */
+export type Role = "super_admin" | "developer" | "contributor";
+
+/** What the current user may do in their current team (from /auth/me). */
+export interface Permissions {
+  manage_team: boolean;
+  onboard_projects: boolean;
+  start_fix: boolean;
+  push_branch: boolean;
+  raise_pr: boolean;
+  close_pr: boolean;
+  view_activity: boolean;
+}
+
+export interface TeamSummary {
+  id: string;
+  name: string;
+  role: Role;
+  is_current: boolean;
+  member_count: number;
+  project_count: number;
+  created_at: string;
+}
+
 export interface CurrentUser {
   id: string;
   email: string;
   name: string | null;
   picture_url: string | null;
-  role: string;
+  /** Role in the current team. */
+  role: Role;
+  role_label: string;
+  permissions: Permissions;
+  /** Every team the user belongs to. */
+  teams: TeamSummary[];
+  /** The current team. */
   org: { id: string; name: string; domain: string | null };
   sign_in_methods: SignInMethod[];
   email_verified?: boolean;
@@ -187,7 +217,7 @@ export interface ChatModel {
   id: string;
   label: string;
   is_default: boolean;
-  provider?: "anthropic" | "azure_openai";
+  provider?: "anthropic" | "azure_openai" | "openai_compatible";
 }
 
 export interface ToolGroup {
@@ -229,6 +259,7 @@ export type RunStatus =
   | "verifying"
   | "pushing"
   | "needs_input"
+  | "prepared"
   | "ready_for_test"
   | "failed"
   | "cancelled"
@@ -270,6 +301,13 @@ export interface Run {
   error: string | null;
   usage: { input_tokens: number; output_tokens: number };
   chat_session_id: string | null;
+  requested_by_id: string | null;
+  requested_by: { email: string; name: string | null } | null;
+  pushed_by_email: string | null;
+  pr_raised_by_email: string | null;
+  pr_closed_by_email: string | null;
+  /** A contributor's prepared fix is stored and can be pushed later. */
+  has_saved_fix: boolean;
   created_at: string;
   started_at: string | null;
   finished_at: string | null;
@@ -280,7 +318,7 @@ interface SessionTokenResponse {
   token_type: "Bearer";
   expires_at: string;
   refresh_expires_at: string;
-  user: Omit<CurrentUser, "connections" | "session">;
+  user: Pick<CurrentUser, "id" | "email" | "name" | "picture_url" | "org" | "role">;
 }
 
 function accessToken(): string | null {
@@ -676,11 +714,17 @@ export const api = {
     ),
   cancelRun: (id: string) =>
     request<Run>(`/runs/${id}/cancel`, json({})),
+  /** Pushes a contributor's prepared fix to its feature branch (Solution developer / Super admin). */
+  pushRun: (id: string) =>
+    request<Run>(`/runs/${id}/push`, json({})),
   raisePullRequest: (id: string) =>
     request<{ pr_url: string; pr_number: number | null; already_raised: boolean }>(
       `/runs/${id}/pull-request`,
       json({}),
     ),
+  /** Closes (abandons) a pull request SDLC Agent raised, without merging (Super admin). */
+  closePullRequest: (id: string) =>
+    request<Run>(`/runs/${id}/close-pull-request`, json({})),
 };
 
 /** Fetch every page of the run timeline; the server returns at most 500 events per request. */

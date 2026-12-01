@@ -37,6 +37,7 @@ import {
 } from "@/lib/api";
 import { providerName, relativeTime } from "@/lib/format";
 import { MCP_SERVER_NAME, mcpServersApi, type McpServer } from "@/lib/mcp-servers-api";
+import { cn } from "@/lib/utils";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import {
   AlertDialog,
@@ -87,7 +88,8 @@ const channelTypes: Array<{ id: ChannelKind; name: string; icon: LucideIcon; tar
 const ALL_PROJECTS = "__all__";
 
 export default function IntegrationsPage() {
-  const { projects, refresh } = useWorkspace();
+  const { user, projects, refresh } = useWorkspace();
+  const isAdmin = user.permissions.manage_team;
   const [connections, setConnections] = useState<Connection[]>([]);
   const [channels, setChannels] = useState<NotificationChannel[]>([]);
   const [loaded, setLoaded] = useState(false);
@@ -151,7 +153,13 @@ export default function IntegrationsPage() {
 
   return (
     <Page>
-      <PageHeader eyebrow="Your toolchain" title="Integrations" description="Connect where your code and tickets live, and choose where the agent posts updates." />
+      <PageHeader
+        eyebrow="Your toolchain"
+        title="Integrations"
+        description={isAdmin
+          ? "Connect where your code and tickets live, and choose where the agent posts updates."
+          : "Connect your own accounts. Notification destinations and MCP servers are managed by your team's Super admins."}
+      />
       {error && (
         <Alert variant="destructive">
           <CircleAlert />
@@ -218,7 +226,7 @@ export default function IntegrationsPage() {
         </div>
       </section>
 
-      <div className="grid items-start gap-6 lg:grid-cols-2">
+      <div className={cn("grid items-start gap-6", isAdmin && "lg:grid-cols-2")}>
         <Card className="gap-0 pb-0">
           <CardHeader className="border-b">
             <CardTitle className="flex items-center gap-2"><Bell className="size-4 text-muted-foreground" aria-hidden="true" /> Notification destinations</CardTitle>
@@ -229,7 +237,7 @@ export default function IntegrationsPage() {
             {loaded && channels.length === 0 && (
               <div className="flex flex-col items-center gap-2 px-6 py-8 text-center">
                 <IconTile icon={BellOff} />
-                <p className="max-w-xs text-sm text-muted-foreground">No destinations yet. Add one to hear when a fix starts, needs your input, or is ready to test.</p>
+                <p className="max-w-xs text-sm text-muted-foreground">{isAdmin ? "No destinations yet. Add one to hear when a fix starts, needs your input, or is ready to test." : "No destinations yet. Ask a Super admin to add one."}</p>
               </div>
             )}
             {channels.map((channel) => {
@@ -245,27 +253,33 @@ export default function IntegrationsPage() {
                     </ItemDescription>
                   </ItemContent>
                   <ItemActions>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      disabled={Boolean(busy)}
-                      onClick={() => void run(`test-${channel.id}`, async () => { await api.testChannel(channel.id); toast.success(`Test message sent to ${channel.name}.`); })}
-                    >
-                      {busy === `test-${channel.id}` ? <Spinner data-icon="inline-start" /> : <Send data-icon="inline-start" />}
-                      {busy === `test-${channel.id}` ? "Sending…" : "Send test"}
-                    </Button>
-                    <DropdownMenu>
-                      <DropdownMenuTrigger asChild>
-                        <Button variant="ghost" size="icon-sm" disabled={Boolean(busy)} aria-label={`More actions for ${channel.name}`}>
-                          <MoreHorizontal />
+                    {isAdmin ? (
+                      <>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={Boolean(busy)}
+                          onClick={() => void run(`test-${channel.id}`, async () => { await api.testChannel(channel.id); toast.success(`Test message sent to ${channel.name}.`); })}
+                        >
+                          {busy === `test-${channel.id}` ? <Spinner data-icon="inline-start" /> : <Send data-icon="inline-start" />}
+                          {busy === `test-${channel.id}` ? "Sending…" : "Send test"}
                         </Button>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end">
-                        <DropdownMenuItem variant="destructive" onSelect={() => setRemoving(channel)}>
-                          <Trash2 /> Remove
-                        </DropdownMenuItem>
-                      </DropdownMenuContent>
-                    </DropdownMenu>
+                        <DropdownMenu>
+                          <DropdownMenuTrigger asChild>
+                            <Button variant="ghost" size="icon-sm" disabled={Boolean(busy)} aria-label={`More actions for ${channel.name}`}>
+                              <MoreHorizontal />
+                            </Button>
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent align="end">
+                            <DropdownMenuItem variant="destructive" onSelect={() => setRemoving(channel)}>
+                              <Trash2 /> Remove
+                            </DropdownMenuItem>
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+                      </>
+                    ) : (
+                      <StatusBadge tone={channel.is_enabled ? "success" : "neutral"}>{channel.is_enabled ? "On" : "Off"}</StatusBadge>
+                    )}
                   </ItemActions>
                 </Item>
               );
@@ -281,74 +295,76 @@ export default function IntegrationsPage() {
           </div>
         </Card>
 
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2"><Plus className="size-4 text-muted-foreground" aria-hidden="true" /> Add a destination</CardTitle>
-            <CardDescription>Send run updates to a chat channel or inbox.</CardDescription>
-          </CardHeader>
-          <CardContent>
-            <form
-              onSubmit={(event) => {
-                event.preventDefault();
-                void run("save", async () => {
-                  await api.createChannel({ kind, name: name.trim() || selected.name, target: target.trim(), project_id: projectId || null });
-                  setName("");
-                  setTarget("");
-                  toast.success("Destination saved. Send a test to make sure it works.");
-                  await load();
-                });
-              }}
-            >
-              <FieldGroup>
-                <Field>
-                  <FieldLabel id="channel-type-label">Type</FieldLabel>
-                  <ToggleGroup
-                    type="single"
-                    variant="outline"
-                    spacing={0}
-                    value={kind}
-                    onValueChange={(value) => { if (value) setKind(value as ChannelKind); }}
-                    aria-labelledby="channel-type-label"
-                    className="grid w-full grid-cols-2 sm:flex"
-                  >
-                    {channelTypes.map((item) => (
-                      <ToggleGroupItem key={item.id} value={item.id} className="flex-1 gap-1.5 px-2.5 text-xs data-[state=on]:bg-secondary data-[state=on]:text-foreground">
-                        <item.icon className="size-3.5" aria-hidden="true" /> {item.name}
-                      </ToggleGroupItem>
-                    ))}
-                  </ToggleGroup>
-                </Field>
-                <Field>
-                  <FieldLabel htmlFor="channel-name">Name</FieldLabel>
-                  <Input id="channel-name" value={name} onChange={(event) => setName(event.target.value)} placeholder={`${selected.name} — engineering`} />
-                </Field>
-                <Field>
-                  <FieldLabel htmlFor="channel-target">{selected.target}</FieldLabel>
-                  <Input id="channel-target" value={target} onChange={(event) => setTarget(event.target.value)} placeholder={selected.placeholder} required />
-                  <FieldDescription className="flex items-center gap-1.5"><Lock className="size-3" aria-hidden="true" /> Webhook URLs and email addresses are encrypted before they are stored.</FieldDescription>
-                </Field>
-                {projects.length > 0 && (
+        {isAdmin && (
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2"><Plus className="size-4 text-muted-foreground" aria-hidden="true" /> Add a destination</CardTitle>
+              <CardDescription>Send run updates to a chat channel or inbox.</CardDescription>
+            </CardHeader>
+            <CardContent>
+              <form
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void run("save", async () => {
+                    await api.createChannel({ kind, name: name.trim() || selected.name, target: target.trim(), project_id: projectId || null });
+                    setName("");
+                    setTarget("");
+                    toast.success("Destination saved. Send a test to make sure it works.");
+                    await load();
+                  });
+                }}
+              >
+                <FieldGroup>
                   <Field>
-                    <FieldLabel htmlFor="channel-project">Applies to</FieldLabel>
-                    <Select value={projectId || ALL_PROJECTS} onValueChange={(value) => setProjectId(value === ALL_PROJECTS ? "" : value)}>
-                      <SelectTrigger id="channel-project" className="w-full">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value={ALL_PROJECTS}>All projects</SelectItem>
-                        {projects.map((project) => <SelectItem value={project.id} key={project.id}>{project.name}</SelectItem>)}
-                      </SelectContent>
-                    </Select>
+                    <FieldLabel id="channel-type-label">Type</FieldLabel>
+                    <ToggleGroup
+                      type="single"
+                      variant="outline"
+                      spacing={0}
+                      value={kind}
+                      onValueChange={(value) => { if (value) setKind(value as ChannelKind); }}
+                      aria-labelledby="channel-type-label"
+                      className="grid w-full grid-cols-2 sm:flex"
+                    >
+                      {channelTypes.map((item) => (
+                        <ToggleGroupItem key={item.id} value={item.id} className="flex-1 gap-1.5 px-2.5 text-xs data-[state=on]:bg-secondary data-[state=on]:text-foreground">
+                          <item.icon className="size-3.5" aria-hidden="true" /> {item.name}
+                        </ToggleGroupItem>
+                      ))}
+                    </ToggleGroup>
                   </Field>
-                )}
-                <Button type="submit" className="w-full sm:w-fit" disabled={Boolean(busy) || !target.trim()}>
-                  {busy === "save" && <Spinner data-icon="inline-start" />}
-                  {busy === "save" ? "Saving…" : "Save destination"}
-                </Button>
-              </FieldGroup>
-            </form>
-          </CardContent>
-        </Card>
+                  <Field>
+                    <FieldLabel htmlFor="channel-name">Name</FieldLabel>
+                    <Input id="channel-name" value={name} onChange={(event) => setName(event.target.value)} placeholder={`${selected.name} — engineering`} />
+                  </Field>
+                  <Field>
+                    <FieldLabel htmlFor="channel-target">{selected.target}</FieldLabel>
+                    <Input id="channel-target" value={target} onChange={(event) => setTarget(event.target.value)} placeholder={selected.placeholder} required />
+                    <FieldDescription className="flex items-center gap-1.5"><Lock className="size-3" aria-hidden="true" /> Webhook URLs and email addresses are encrypted before they are stored.</FieldDescription>
+                  </Field>
+                  {projects.length > 0 && (
+                    <Field>
+                      <FieldLabel htmlFor="channel-project">Applies to</FieldLabel>
+                      <Select value={projectId || ALL_PROJECTS} onValueChange={(value) => setProjectId(value === ALL_PROJECTS ? "" : value)}>
+                        <SelectTrigger id="channel-project" className="w-full">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value={ALL_PROJECTS}>All projects</SelectItem>
+                          {projects.map((project) => <SelectItem value={project.id} key={project.id}>{project.name}</SelectItem>)}
+                        </SelectContent>
+                      </Select>
+                    </Field>
+                  )}
+                  <Button type="submit" className="w-full sm:w-fit" disabled={Boolean(busy) || !target.trim()}>
+                    {busy === "save" && <Spinner data-icon="inline-start" />}
+                    {busy === "save" ? "Saving…" : "Save destination"}
+                  </Button>
+                </FieldGroup>
+              </form>
+            </CardContent>
+          </Card>
+        )}
       </div>
 
       <McpServersSection />
@@ -381,7 +397,7 @@ const toolCount = (count: number) => `${count} tool${count === 1 ? "" : "s"}`;
 
 function McpServersSection() {
   const { user } = useWorkspace();
-  const isAdmin = user.role === "org_admin";
+  const isAdmin = user.permissions.manage_team;
   const [servers, setServers] = useState<McpServer[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState("");
@@ -458,7 +474,7 @@ function McpServersSection() {
             <div className="flex flex-col items-center gap-2 px-6 py-8 text-center">
               <IconTile icon={Plug} />
               <p className="max-w-sm text-sm text-muted-foreground">
-                {isAdmin ? "No external servers yet. Add a Streamable HTTP MCP endpoint to let the agent use its tools in chat." : "Your org admins haven't added any external MCP servers yet."}
+                {isAdmin ? "No external servers yet. Add a Streamable HTTP MCP endpoint to let the agent use its tools in chat." : "Your Super admins haven't added any external MCP servers yet."}
               </p>
             </div>
           )}

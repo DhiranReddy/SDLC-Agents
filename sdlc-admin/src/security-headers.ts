@@ -42,3 +42,13 @@ export function corsProblems(environment: Environment, configured: string | unde
   const insecure = origins.filter((origin) => !origin.startsWith("https://"));
   return insecure.length ? [`cors.origins must use https in production: ${insecure.join(", ")}`] : [];
 }
+
+/** Local UI ports accepted in development on top of cors.origins, so the UI can run on any of 3000-3009. */
+export const DEV_UI_PORTS = Array.from({ length: 10 }, (_, index) => 3000 + index);
+
+/** Origins the browser may call the API from: cors.origins, plus localhost:3000-3009 outside production. */
+export function allowedOrigins(environment: Environment, origins: string[]): string[] {
+  if (environment === "production") return origins;
+  const local = DEV_UI_PORTS.flatMap((port) => [`http://localhost:${port}`, `http://127.0.0.1:${port}`]);
+  return [...new Set([...origins, ...local])];
+}

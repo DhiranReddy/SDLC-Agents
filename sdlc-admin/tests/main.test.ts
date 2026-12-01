@@ -5,6 +5,12 @@ import { buildApp } from "../src/main.js";
 test("API documents the full flow and rejects unauthenticated or invalid requests before doing any work", async () => {
   const app = buildApp();
   try {
+    const docsPage = await app.inject({ method: "GET", url: "/docs/" });
+    assert.equal(docsPage.statusCode, 200);
+    assert.match(docsPage.headers["content-type"] ?? "", /text\/html/);
+    const docsAsset = await app.inject({ method: "GET", url: "/docs/static/swagger-ui.css" });
+    assert.equal(docsAsset.statusCode, 200);
+    assert.match(docsAsset.headers["content-type"] ?? "", /text\/css/);
     const docs = await app.inject({ method: "GET", url: "/docs/json" });
     assert.equal(docs.statusCode, 200);
     const paths = Object.keys((docs.json() as { paths: Record<string, unknown> }).paths);
