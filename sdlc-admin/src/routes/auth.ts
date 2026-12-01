@@ -15,6 +15,8 @@ import { isProviderConfigured } from "../connections/providers.js";
 import { listConnections, saveConnection } from "../connections/service.js";
 import { pool } from "../db.js";
 import { AppError, notFound } from "../errors.js";
+import { adminRoles, hasRole, memberRoles, pullRequestRoles, pushRoles, roleLabels, userRoles } from "../models.js";
+import { listMyTeams } from "../team/teams.js";
 
 export const REFRESH_COOKIE = "sdlc_refresh";
 const TAG = "Authentication";
@@ -395,14 +397,36 @@ export async function authRoutes(fastify: FastifyInstance): Promise<void> {
         200: userOut.extend({
           connections: z.array(z.object({ provider: z.string(), account_name: z.string().nullable(), connected_at: z.string() })),
           session: z.object({ id: z.string().uuid(), access_ttl_minutes: z.number(), refresh_idle_days: z.number(), refresh_max_days: z.number() }),
+          role_label: z.string(),
+          permissions: z.object({
+            manage_team: z.boolean(), onboard_projects: z.boolean(), start_fix: z.boolean(), push_branch: z.boolean(),
+            raise_pr: z.boolean(), close_pr: z.boolean(), view_activity: z.boolean(),
+          }),
+          teams: z.array(z.object({
+            id: z.string().uuid(), name: z.string(), role: z.enum(userRoles), is_current: z.boolean(),
+            member_count: z.number(), project_count: z.number(), created_at: z.string(),
+          })),
         }),
       },
     },
   }, async (request) => {
     const user = currentUser(request);
-    const connections = await listConnections(user.id);
+    const [connections, teams] = await Promise.all([listConnections(user.id), listMyTeams(user)]);
+    const admin = hasRole(user.role, adminRoles);
     return {
       ...(await loadUser(user.id)),
+      role: user.role,
+      role_label: roleLabels[user.role],
+      permissions: {
+        manage_team: admin,
+        onboard_projects: admin,
+        start_fix: hasRole(user.role, memberRoles),
+        push_branch: hasRole(user.role, pushRoles),
+        raise_pr: hasRole(user.role, pullRequestRoles),
+        close_pr: hasRole(user.role, pullRequestRoles),
+        view_activity: admin,
+      },
+      teams,
       connections: connections.map(({ provider, account_name, connected_at }) => ({ provider, account_name, connected_at })),
       session: {
         id: user.session_id,
@@ -430,7 +454,7 @@ export async function authRoutes(fastify: FastifyInstance): Promise<void> {
           "INSERT INTO orgs (name, domain) VALUES ('Development', 'dev.local') ON CONFLICT (domain) DO UPDATE SET name = EXCLUDED.name RETURNING id",
         );
         user = await pool.query<{ id: string }>(
-          "INSERT INTO users (org_id, google_sub, email, name, role) VALUES ($1, $2, $3, $4, 'org_admin') RETURNING id",
+          "INSERT INTO users (org_id, google_sub, email, name, role) VALUES ($1, $2, $3, $4, 'super_admin') RETURNING id",
           [org.rows[0].id, `dev:${email}`, email, request.body.name ?? email.split("@")[0]],
         );
       }

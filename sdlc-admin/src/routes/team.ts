@@ -2,14 +2,27 @@ import type { FastifyInstance } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
 import { authenticate, currentUser, requireRole } from "../auth/middleware.js";
-import { userRoles, type UserRole } from "../models.js";
+import { mailProvider, sendMail } from "../mail/mailer.js";
+import { adminRoles, roleLabels, userRoles } from "../models.js";
+import { listPrompts, listSessions, memberActivity, teamHealth } from "../team/activity.js";
 import { isAuditCursor, listAudit } from "../team/audit-log.js";
 import { acceptInvite, createInvite, listInvites, lookupInvite, revokeInvite } from "../team/invites.js";
 import { listMembers, updateMember } from "../team/members.js";
+import { createTeam, deleteTeam, listMyTeams, removeMember, renameTeam, switchTeam } from "../team/teams.js";
+import { pool } from "../db.js";
 import { bearer, errorResponse } from "./auth.js";
 
 const TAG = "Team";
-const orgAdmin: readonly UserRole[] = ["org_admin"];
+const orgAdmin = adminRoles;
+const teamOut = z.object({
+  id: z.string().uuid(),
+  name: z.string(),
+  role: z.enum(userRoles),
+  is_current: z.boolean(),
+  member_count: z.number(),
+  project_count: z.number(),
+  created_at: z.string(),
+});
 
 const person = z.object({ name: z.string().nullable(), email: z.string() });
 const memberOut = z.object({
@@ -60,13 +73,34 @@ export async function teamRoutes(fastify: FastifyInstance): Promise<void> {
     preHandler: requireRole(orgAdmin),
     schema: {
       tags: [TAG],
-      summary: "Invite someone by email",
-      description: "Returns a 7-day invite_url to share. Inviting the same address again replaces its previous link.",
+      summary: "Invite someone to the current team by email",
+      description: "Super admin only. Emails a 7-day link (when a mail sender is configured) and returns invite_url to share as well. Inviting the same address again replaces its previous link.",
       security: bearer,
       body: z.object({ email: z.string().trim().email().max(320), role: z.enum(userRoles) }),
-      response: { 201: inviteOut.extend({ invite_url: z.string() }), 409: errorResponse },
+      response: { 201: inviteOut.extend({ invite_url: z.string(), emailed: z.boolean() }), 409: errorResponse },
     },
-  }, async (request, reply) => reply.code(201).send(await createInvite(currentUser(request), request.body)));
+  }, async (request, reply) => {
+    const user = currentUser(request);
+    const invite = await createInvite(user, request.body);
+    const team = await pool.query<{ name: string }>("SELECT name FROM orgs WHERE id = $1", [user.org_id]);
+    let emailed = false;
+    try {
+      await sendMail({
+        to: invite.email,
+        subject: `${user.name ?? user.email} invited you to the "${team.rows[0]?.name ?? "SDLC Agent"}" team on SDLC Agent`,
+        lines: [
+          `${user.name ?? user.email} added you to the team "${team.rows[0]?.name ?? ""}" as ${roleLabels[invite.role]}.`,
+          "Sign in with this email address to accept the invitation.",
+        ],
+        action: { label: "Accept invitation", url: invite.invite_url },
+        note: "This link expires in 7 days.",
+      }, request.log);
+      emailed = mailProvider() !== "log";
+    } catch (error) {
+      request.log.warn({ err: error, invite_id: invite.id }, "Invitation email could not be sent; share invite_url instead");
+    }
+    return reply.code(201).send({ ...invite, emailed });
+  });
 
   app.get("/team/invites", {
     preHandler: requireRole(orgAdmin),
@@ -97,8 +131,8 @@ export async function teamRoutes(fastify: FastifyInstance): Promise<void> {
     preHandler: authenticate,
     schema: {
       tags: [TAG],
-      summary: "Accept an invitation and join its workspace",
-      description: "The signed-in (verified) email must match the invitation. Only possible from a personal workspace with no other members and no projects; that workspace is removed.",
+      summary: "Accept an invitation and join its team",
+      description: "The signed-in (verified) email must match the invitation. The team is added to your teams and becomes your current team; your other teams are kept.",
       security: bearer,
       body: z.object({ token }),
       response: {
@@ -127,6 +161,7 @@ export async function teamRoutes(fastify: FastifyInstance): Promise<void> {
         limit: z.coerce.number().int().min(1).max(200).default(50),
         before: z.string().max(100).refine(isAuditCursor, "Invalid cursor").optional(),
         action: z.string().trim().min(1).max(100).optional(),
+        actor: z.string().trim().email().max(320).optional(),
       }),
       response: {
         200: z.object({
@@ -145,4 +180,162 @@ export async function teamRoutes(fastify: FastifyInstance): Promise<void> {
       },
     },
   }, async (request) => listAudit(currentUser(request).org_id, request.query));
+
+  // ---------------------------------------------------------------- teams (a user can belong to several)
+  app.get("/teams", {
+    preHandler: authenticate,
+    schema: { tags: [TAG], summary: "Teams you belong to, with your role in each", security: bearer, response: { 200: z.object({ items: z.array(teamOut) }) } },
+  }, async (request) => ({ items: await listMyTeams(currentUser(request)) }));
+
+  app.post("/teams", {
+    preHandler: requireRole(orgAdmin),
+    schema: {
+      tags: [TAG],
+      summary: "Create a team",
+      description: "Super admin only (in your current team). You become the new team's Super admin and it becomes your current team.",
+      security: bearer,
+      body: z.object({ name: z.string().trim().min(2).max(100) }),
+      response: { 201: teamOut, 400: errorResponse, 403: errorResponse },
+    },
+  }, async (request, reply) => reply.code(201).send(await createTeam(currentUser(request), request.body.name)));
+
+  app.delete("/team", {
+    preHandler: requireRole(orgAdmin),
+    schema: {
+      tags: [TAG],
+      summary: "Delete the current team",
+      description: "Super admin only. Deletes the team's projects, chats, runs and channels. Members keep their accounts and connections and move to another of their teams. Send the team name to confirm.",
+      security: bearer,
+      body: z.object({ confirm_name: z.string().trim().min(1).max(100) }),
+      response: { 200: z.object({ deleted_team_id: z.string().uuid(), current_team_id: z.string().uuid() }), 400: errorResponse, 403: errorResponse },
+    },
+  }, async (request) => deleteTeam(currentUser(request), request.body.confirm_name));
+
+  app.post("/teams/switch", {
+    preHandler: authenticate,
+    schema: {
+      tags: [TAG],
+      summary: "Switch your current team",
+      description: "Projects, chats, runs and your role all follow the current team.",
+      security: bearer,
+      body: z.object({ team_id: z.string().uuid() }),
+      response: { 200: z.object({ team_id: z.string().uuid(), role: z.enum(userRoles) }), 403: errorResponse },
+    },
+  }, async (request) => {
+    const result = await switchTeam(currentUser(request), request.body.team_id);
+    return { team_id: result.org_id, role: result.role };
+  });
+
+  app.patch("/team", {
+    preHandler: requireRole(orgAdmin),
+    schema: {
+      tags: [TAG],
+      summary: "Rename the current team",
+      security: bearer,
+      body: z.object({ name: z.string().trim().min(2).max(100) }),
+      response: { 200: z.object({ id: z.string().uuid(), name: z.string() }), 400: errorResponse },
+    },
+  }, async (request) => renameTeam(currentUser(request), request.body.name));
+
+  app.delete("/team/members/:user_id", {
+    preHandler: requireRole(orgAdmin),
+    schema: {
+      tags: [TAG],
+      summary: "Remove a member from the current team",
+      description: "Super admin only. Their other teams are not affected. The team keeps at least one active Super admin.",
+      security: bearer,
+      params: z.object({ user_id: z.string().uuid() }),
+      response: { 204: z.null(), 404: errorResponse, 409: errorResponse },
+    },
+  }, async (request, reply) => {
+    await removeMember(currentUser(request), request.params.user_id);
+    return reply.code(204).send(null);
+  });
+
+  // ---------------------------------------------------------------- activity & monitoring (super admin)
+  const days = z.coerce.number().int().min(1).max(365).default(30);
+  app.get("/team/activity", {
+    preHandler: requireRole(orgAdmin),
+    schema: {
+      tags: [TAG],
+      summary: "Team health and per-member activity",
+      description: "Super admin only. Runs, success rate, run time, tokens and recent failures, plus per member: sessions, active time, prompts, runs started / pushed / failed, PRs raised / closed, tokens.",
+      security: bearer,
+      querystring: z.object({ days }),
+      response: {
+        200: z.object({
+          health: z.object({
+            period_days: z.number(),
+            runs: z.object({ total: z.number(), active: z.number(), prepared: z.number(), pushed: z.number(), failed: z.number(), cancelled: z.number(), needs_input: z.number() }),
+            success_rate: z.number().nullable(),
+            avg_run_minutes: z.number().nullable(),
+            prompts: z.number(),
+            active_users: z.number(),
+            tokens: z.number(),
+            failures: z.array(z.object({ run_id: z.string(), ticket_id: z.string(), project: z.string(), error: z.string().nullable(), finished_at: z.string().nullable() })),
+          }),
+          members: z.array(z.object({
+            user_id: z.string().uuid(), name: z.string().nullable(), email: z.string(), role: z.enum(userRoles), is_active: z.boolean(),
+            last_sign_in_at: z.string().nullable(), last_active_at: z.string().nullable(), sessions: z.number(), active_minutes: z.number(),
+            prompts: z.number(), runs_started: z.number(), runs_pushed: z.number(), runs_failed: z.number(), prs_raised: z.number(),
+            prs_closed: z.number(), tokens: z.number(),
+          })),
+        }),
+      },
+    },
+  }, async (request) => {
+    const orgId = currentUser(request).org_id;
+    const [health, members] = await Promise.all([teamHealth(orgId, request.query.days), memberActivity(orgId, request.query.days)]);
+    return { health, members };
+  });
+
+  app.get("/team/activity/sessions", {
+    preHandler: requireRole(orgAdmin),
+    schema: {
+      tags: [TAG],
+      summary: "Sign-in sessions of team members, newest first",
+      description: "Super admin only. Signed in at, last active, duration, how it ended, IP and browser. Pass next_before as `before` to page.",
+      security: bearer,
+      querystring: z.object({
+        user_id: z.string().uuid().optional(),
+        before: z.string().datetime({ offset: true }).optional(),
+        limit: z.coerce.number().int().min(1).max(200).default(50),
+      }),
+      response: {
+        200: z.object({
+          items: z.array(z.object({
+            id: z.string().uuid(), user_id: z.string().uuid(), name: z.string().nullable(), email: z.string(), signed_in_at: z.string(),
+            last_active_at: z.string(), ended_at: z.string().nullable(), status: z.enum(["active", "signed_out", "expired"]),
+            ended_reason: z.string().nullable(), duration_minutes: z.number(), ip: z.string().nullable(), user_agent: z.string().nullable(),
+          })),
+          next_before: z.string().nullable(),
+        }),
+      },
+    },
+  }, async (request) => listSessions(currentUser(request).org_id, request.query));
+
+  app.get("/team/activity/prompts", {
+    preHandler: requireRole(orgAdmin),
+    schema: {
+      tags: [TAG],
+      summary: "Prompts team members sent to the agent, newest first",
+      description: "Super admin only. Filter by member or text. Pass next_before as `before` to page.",
+      security: bearer,
+      querystring: z.object({
+        user_id: z.string().uuid().optional(),
+        search: z.string().trim().min(1).max(200).optional(),
+        before: z.coerce.number().int().positive().optional(),
+        limit: z.coerce.number().int().min(1).max(200).default(50),
+      }),
+      response: {
+        200: z.object({
+          items: z.array(z.object({
+            id: z.number(), user_id: z.string().uuid(), name: z.string().nullable(), email: z.string(), chat_id: z.string().uuid(),
+            chat_title: z.string(), project: z.string().nullable(), content: z.string(), created_at: z.string(),
+          })),
+          next_before: z.number().nullable(),
+        }),
+      },
+    },
+  }, async (request) => listPrompts(currentUser(request).org_id, request.query));
 }

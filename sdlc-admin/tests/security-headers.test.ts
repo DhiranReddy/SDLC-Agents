@@ -3,7 +3,7 @@ import test from "node:test";
 import Fastify from "fastify";
 import { settings } from "../src/config.js";
 import { buildApp } from "../src/main.js";
-import { corsProblems, registerSecurityHeaders, securityHeaders } from "../src/security-headers.js";
+import { allowedOrigins, corsProblems, registerSecurityHeaders, securityHeaders } from "../src/security-headers.js";
 
 test("API responses carry security headers, including errors and docs, and bodies over the default limit are refused", async () => {
   const app = buildApp();
@@ -59,4 +59,10 @@ test("hijacked streaming replies (SSE) still forward the security headers", asyn
   } finally {
     await app.close();
   }
+});
+test("development accepts the configured origins plus localhost:3000-3009; production only the configured ones", () => {
+  const dev = allowedOrigins("development", ["http://localhost:3000"]);
+  assert.ok(dev.includes("http://localhost:3005") && dev.includes("http://localhost:3009") && dev.includes("http://127.0.0.1:3001"));
+  assert.ok(!dev.includes("http://localhost:3010"));
+  assert.deepEqual(allowedOrigins("production", ["https://app.example.com"]), ["https://app.example.com"]);
 });

@@ -1,4 +1,4 @@
-export const notificationEvents = ["fix_started", "input_needed", "fix_ready", "fix_failed", "pr_raised", "pr_merged", "pr_closed"] as const;
+export const notificationEvents = ["fix_started", "input_needed", "fix_prepared", "fix_ready", "fix_failed", "pr_raised", "pr_merged", "pr_closed"] as const;
 export type NotificationEvent = (typeof notificationEvents)[number];
 
 export interface RunNotificationData {
@@ -31,6 +31,7 @@ export interface NotificationMessage {
 const headline: Record<NotificationEvent, string> = {
   fix_started: "Fix started",
   input_needed: "Input needed",
+  fix_prepared: "Fix prepared (waiting for push)",
   fix_ready: "Fix ready for review",
   fix_failed: "Fix failed",
   pr_raised: "Pull request raised",
@@ -39,7 +40,11 @@ const headline: Record<NotificationEvent, string> = {
 };
 
 export function buildMessage(data: RunNotificationData): NotificationMessage {
+  const unverified = data.event === "fix_ready" && data.checks.some((check) => check.name === "build_and_tests" && check.status === "skipped");
   const lines: string[] = [`Project: ${data.project}`];
+  if (unverified) {
+    lines.unshift("⚠ Not verified: the build and tests could not be run for this fix. Check out the branch, build and test it before merging.", "");
+  }
   if (data.branch) lines.push(`Branch: ${data.branch} (from ${data.base_branch})`);
   if (data.changes) lines.push(`Changes: ${data.changes.files} files (+${data.changes.added} / -${data.changes.removed})`);
   if (data.checks.length) lines.push(`Checks: ${data.checks.map((check) => `${check.name} ${check.status}`).join(" | ")}`);
@@ -57,7 +62,7 @@ export function buildMessage(data: RunNotificationData): NotificationMessage {
     ...(data.ticket_url ? [{ title: "Open ticket", url: data.ticket_url }] : []),
     ...(data.pr_url ? [{ title: "Open pull request", url: data.pr_url }] : []),
   ];
-  return { subject: `${headline[data.event]}: ${data.ticket_id}, ${data.ticket_title}`.slice(0, 250), lines, sections, links };
+  return { subject: `${unverified ? "Fix ready (not verified)" : headline[data.event]}: ${data.ticket_id}, ${data.ticket_title}`.slice(0, 250), lines, sections, links };
 }
 
 export function toText(message: NotificationMessage): string {

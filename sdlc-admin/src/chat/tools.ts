@@ -13,6 +13,8 @@ export const TOOL_LABELS: Record<string, string> = {
   get_run_status: "Checked run status",
   list_my_runs: "Listed fix runs",
   raise_pull_request: "Raised pull request",
+  push_prepared_fix: "Pushed prepared fix",
+  close_pull_request: "Closed pull request",
   cancel_fix: "Cancelled fix run",
   list_notification_channels: "Listed notification channels",
   add_notification_channel: "Added notification channel",

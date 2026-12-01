@@ -18,7 +18,7 @@ import { startWorker } from "./jobs/queue.js";
 import { runMigrations } from "./migrate.js";
 import { observability, requestIdOptions } from "./observability/http.js";
 import { keyRing } from "./secrets.js";
-import { corsProblems, registerSecurityHeaders } from "./security-headers.js";
+import { allowedOrigins, corsProblems, registerSecurityHeaders } from "./security-headers.js";
 import { authRoutes } from "./routes/auth.js";
 import { chatRoutes } from "./routes/chat.js";
 import { connectionRoutes } from "./routes/connections.js";
@@ -64,7 +64,7 @@ export function buildApp() {
   });
   app.register(cookie);
   app.register(cors, {
-    origin: settings.CORS_ORIGINS,
+    origin: allowedOrigins(settings.ENVIRONMENT, settings.CORS_ORIGINS),
     credentials: true,
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allowedHeaders: ["Content-Type", "Authorization", "Last-Event-ID", "Mcp-Protocol-Version", "Mcp-Session-Id"],

@@ -128,7 +128,7 @@ test("the agent streams text deltas and reports tool calls as they start and fin
     let streamed = "";
     const steps: string[] = [];
     const result = await runAgent({
-      system: "s", messages: [{ role: "user", content: "7" }], toolbox, maxSteps: 4, client,
+      system: "s", model: "claude-test", messages: [{ role: "user", content: "7" }], toolbox, maxSteps: 4, client,
       onTextDelta: (text) => { streamed += text; },
       onToolStart: (id, name) => { steps.push(`start ${id} ${name}`); },
       onToolCall: (name, _input, outcome, id) => { steps.push(`done ${id} ${name} ${outcome.text}`); },
@@ -142,7 +142,7 @@ test("the agent streams text deltas and reports tool calls as they start and fin
     const aborted = new AbortController();
     aborted.abort();
     await assert.rejects(
-      runAgent({ system: "s", messages: [{ role: "user", content: "7" }], toolbox, maxSteps: 4, client: fakeClient([], calls), onTextDelta: () => undefined, signal: aborted.signal }),
+      runAgent({ system: "s", model: "claude-test", messages: [{ role: "user", content: "7" }], toolbox, maxSteps: 4, client: fakeClient([], calls), onTextDelta: () => undefined, signal: aborted.signal }),
       AgentStopped,
     );
   } finally {

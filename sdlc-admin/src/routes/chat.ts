@@ -13,7 +13,7 @@ import { settings } from "../config.js";
 import { AppError } from "../errors.js";
 import { listMcpServers } from "../mcp-servers/service.js";
 import { assertWithinBudget } from "../usage/service.js";
-import { developerRoles } from "../models.js";
+import { memberRoles } from "../models.js";
 import { bearer, errorResponse } from "./auth.js";
 
 const TAG = "Chat";
@@ -65,7 +65,7 @@ export async function chatRoutes(fastify: FastifyInstance): Promise<void> {
   const app = fastify.withTypeProvider<ZodTypeProvider>();
 
   app.post("/chat/sessions", {
-    preHandler: requireRole(developerRoles),
+    preHandler: requireRole(memberRoles),
     schema: {
       tags: [TAG],
       summary: "Open a chat with the agent (returns its greeting)",
@@ -98,7 +98,7 @@ export async function chatRoutes(fastify: FastifyInstance): Promise<void> {
   }, async (request) => ({ items: await listMessages(currentUser(request), request.params.session_id, request.query.after_id) }));
 
   app.post("/chat/sessions/:session_id/messages", {
-    preHandler: requireRole(developerRoles),
+    preHandler: requireRole(memberRoles),
     schema: {
       tags: [TAG],
       summary: "Send a message, e.g. \"7325\", \"fix it\", \"Payments Service\", \"raise PR\"",
@@ -115,7 +115,7 @@ export async function chatRoutes(fastify: FastifyInstance): Promise<void> {
   });
 
   app.post("/chat/sessions/:session_id/messages/stream", {
-    preHandler: requireRole(developerRoles),
+    preHandler: requireRole(memberRoles),
     schema: {
       tags: [TAG],
       summary: "Send a message and stream the reply (Server-Sent Events)",
@@ -165,7 +165,7 @@ export async function chatRoutes(fastify: FastifyInstance): Promise<void> {
   });
 
   app.post("/chat/sessions/:session_id/attachments", {
-    preHandler: requireRole(developerRoles),
+    preHandler: requireRole(memberRoles),
     bodyLimit: Math.ceil(MAX_ATTACHMENT_BYTES * 1.4) + 64 * 1024,
     schema: {
       tags: [TAG],
@@ -202,7 +202,7 @@ export async function chatRoutes(fastify: FastifyInstance): Promise<void> {
   });
 
   app.delete("/chat/attachments/:attachment_id", {
-    preHandler: requireRole(developerRoles),
+    preHandler: requireRole(memberRoles),
     schema: {
       tags: [TAG],
       summary: "Remove an uploaded file that has not been sent",
@@ -216,7 +216,7 @@ export async function chatRoutes(fastify: FastifyInstance): Promise<void> {
   });
 
   app.post("/chat/sessions/:session_id/plans/:message_id/decision", {
-    preHandler: requireRole(developerRoles),
+    preHandler: requireRole(memberRoles),
     schema: {
       tags: [TAG],
       summary: "Approve or reject a fix plan the agent proposed",
@@ -236,7 +236,7 @@ export async function chatRoutes(fastify: FastifyInstance): Promise<void> {
       security: bearer,
       response: {
         200: z.object({
-          models: z.array(z.object({ id: z.string(), label: z.string(), is_default: z.boolean(), provider: z.enum(["anthropic", "azure_openai"]) })),
+          models: z.array(z.object({ id: z.string(), label: z.string(), is_default: z.boolean(), provider: z.enum(["anthropic", "azure_openai", "openai_compatible"]) })),
           mcp_servers: z.array(z.object({
             id: z.string(),
             label: z.string(),

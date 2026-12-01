@@ -186,7 +186,7 @@ export async function usageRows(orgId: string, since: Date, userId: string | nul
 
 export async function usageSummary(user: AuthenticatedUser, days: number, db: Queryable = pool, now = new Date()): Promise<UsageSummary> {
   const since = windowStart(days, now);
-  const scopedUser = user.role === "org_admin" ? null : user.id;
+  const scopedUser = user.role === "super_admin" ? null : user.id;
   const rows = await usageRows(user.org_id, since, scopedUser, db);
   const projectIds = [...new Set(rows.map((row) => row.project_id).filter((id): id is string => Boolean(id)))];
   const userIds = [...new Set(rows.map((row) => row.user_id).filter((id): id is string => Boolean(id)))];

@@ -66,7 +66,7 @@ export async function usageRoutes(fastify: FastifyInstance): Promise<void> {
   }, async (request) => usageSummary(currentUser(request), request.query.days));
 
   app.put("/usage/budget", {
-    preHandler: requireRole(["org_admin"]),
+    preHandler: requireRole(["super_admin"]),
     schema: {
       tags: [TAG],
       summary: "Set the workspace's monthly token budget",

@@ -4,11 +4,11 @@ import { z } from "zod";
 import { authenticate, currentUser, requireRole } from "../auth/middleware.js";
 import { createMcpServer, deleteMcpServer, listMcpServers, testMcpServer, updateMcpServer } from "../mcp-servers/service.js";
 import { SERVER_NAME_PATTERN } from "../mcp-servers/validation.js";
-import type { UserRole } from "../models.js";
+import { adminRoles, type UserRole } from "../models.js";
 import { bearer, errorResponse } from "./auth.js";
 
 const TAG = "MCP servers";
-const orgAdmin: readonly UserRole[] = ["org_admin"];
+const orgAdmin: readonly UserRole[] = adminRoles;
 
 const serverOut = z.object({
   id: z.string().uuid(),
@@ -43,7 +43,7 @@ export async function mcpServerRoutes(fastify: FastifyInstance): Promise<void> {
     schema: {
       tags: [TAG],
       summary: "Add an external MCP server",
-      description: "org_admin only. The URL must use https and may not point at private or internal addresses (outside development).",
+      description: "Super admin only. The URL must use https and may not point at private or internal addresses (outside development).",
       security: bearer,
       body: z.object({ name, url, headers: headers.optional(), is_enabled: z.boolean().optional() }),
       response: { 201: serverOut, 400: errorResponse, 409: errorResponse },

@@ -15,25 +15,25 @@ test("model labels are readable", () => {
 });
 
 test("chat offers the default model first and ignores duplicates", () => {
-  assert.deepEqual(chatModels("claude-opus-5", ["claude-sonnet-5", "claude-opus-5", " "], []).map(({ id, is_default, provider }) => [id, is_default, provider]), [
+  assert.deepEqual(chatModels("claude-opus-5", ["claude-sonnet-5", "claude-opus-5", " "], [], []).map(({ id, is_default, provider }) => [id, is_default, provider]), [
     ["claude-opus-5", true, "anthropic"],
     ["claude-sonnet-5", false, "anthropic"],
   ]);
 });
 
 test("Azure OpenAI deployments are listed after the Anthropic models with namespaced ids", () => {
-  assert.deepEqual(chatModels("claude-opus-5", ["azure:sneaky"], ["gpt-4o", " ", "gpt-4o"]), [
+  assert.deepEqual(chatModels("claude-opus-5", ["azure:sneaky"], ["gpt-4o", " ", "gpt-4o"], []), [
     { id: "claude-opus-5", label: "Claude Opus 5", is_default: true, provider: "anthropic" },
     { id: "azure:gpt-4o", label: "GPT-4o (Azure)", is_default: false, provider: "azure_openai" },
   ]);
-  const models = chatModels("claude-opus-5", [], ["gpt-4o"]);
+  const models = chatModels("claude-opus-5", [], ["gpt-4o"], []);
   assert.equal(resolveChatOptions({ model: "azure:gpt-4o" }, models).model, "azure:gpt-4o");
   assert.throws(() => resolveChatOptions({ model: "azure:gpt-5" }, models), /not available/);
-  assert.equal(chatModels("azure:gpt-4o", [], ["gpt-4o"]).filter((model) => model.is_default).length, 1);
+  assert.equal(chatModels("azure:gpt-4o", [], ["gpt-4o"], []).filter((model) => model.is_default).length, 1);
 });
 
 test("chat options accept only offered models and known tool groups", () => {
-  const models = chatModels("claude-opus-5", ["claude-sonnet-5"], []);
+  const models = chatModels("claude-opus-5", ["claude-sonnet-5"], [], []);
   assert.equal(resolveChatOptions({}, models).model, "claude-opus-5");
   assert.equal(resolveChatOptions({}, models).allowed_tools, null);
   assert.equal(resolveChatOptions({ model: "claude-sonnet-5" }, models).model, "claude-sonnet-5");

@@ -22,16 +22,22 @@ export interface CheckResult {
 
 export class WorkspaceError extends Error {}
 
+export const EDIT_ONLY_OUTPUT =
+  "Not run: no sandbox is available for this run (Docker is not running), so commands cannot be executed. " +
+  "Verify the change by reading the code carefully instead.";
+
 /**
  * A run's working copy: the repository cloned on the host (where the agent reads and edits files)
  * plus one sandbox container (where untrusted build and test commands run). Edits are synced into
- * the container incrementally before each command.
+ * the container incrementally before each command. In edit-only mode (no sandbox available) commands
+ * are never run: repository code is never executed on the host.
  */
 export class RunWorkspace {
   private handle: SandboxHandle | null = null;
   private readonly dirty = new Set<string>();
   private readonly deleted = new Set<string>();
   private synced = false;
+  editOnly = false;
 
   constructor(
     readonly root: string,
@@ -158,9 +164,15 @@ export class RunWorkspace {
     this.deleted.clear();
   }
 
+  /** Null when the sandbox driver can run commands, otherwise why it cannot. */
+  async sandboxUnavailableReason(): Promise<string | null> {
+    return (await this.driver.unavailableReason?.()) ?? null;
+  }
+
   /** Runs a shell command in the sandbox with the project's toolchain environment. */
   async run(name: string, command: string | null, timeoutSeconds = settings.SANDBOX_COMMAND_TIMEOUT_SECONDS): Promise<CheckResult> {
     if (!command) return { name, status: "skipped", command: null, exit_code: null, duration_seconds: 0, output: "No command configured." };
+    if (this.editOnly) return { name, status: "skipped", command, exit_code: null, duration_seconds: 0, output: EDIT_ONLY_OUTPUT };
     const handle = await this.ensureSandbox();
     await this.sync(handle);
     const script = sandboxScript(this.runConfig, command, REMOTE_ROOT);
