@@ -2,8 +2,8 @@ import type { FastifyInstance } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
 import { authenticate, currentUser, requireRole } from "../auth/middleware.js";
-import { adminRoles } from "../models.js";
-import { connectTicketSystem, listProjects, onboardProject } from "../projects.js";
+import { adminRoles, userRoles } from "../models.js";
+import { connectTicketSystem, listProjects, onboardProject, updateProjectSettings } from "../projects.js";
 import { providers } from "../scm/repository-url.js";
 import { ticketProviders } from "../tickets/common.js";
 import { fetchTicket } from "../tickets/service.js";
@@ -12,6 +12,15 @@ import { bearer, errorResponse } from "./auth.js";
 
 const branchName = z.string().trim().min(1).max(255).refine(isSafeBranchName, { message: "invalid git branch name" });
 const command = z.string().trim().max(2000).nullable().optional();
+const policyBody = z.object({
+  max_files_changed: z.number().int().min(1).max(500).optional(),
+  max_lines_changed: z.number().int().min(1).max(50_000).optional(),
+  protected_paths: z.array(z.string().trim().min(1).max(300)).max(100).optional(),
+  max_attempts: z.number().int().min(1).max(5).optional(),
+  start_roles: z.array(z.enum(userRoles)).min(1).optional(),
+  push_roles: z.array(z.enum(userRoles)).optional(),
+  pull_request_roles: z.array(z.enum(userRoles)).optional(),
+});
 
 const onboardBody = z.object({
   project_name: z.string().trim().min(1).max(200),
@@ -28,12 +37,7 @@ const onboardBody = z.object({
     lint: command,
     test: command,
   }).optional().describe("Overrides for the auto-detected toolchain (any language)"),
-  policy: z.object({
-    max_files_changed: z.number().int().min(1).max(500).optional(),
-    max_lines_changed: z.number().int().min(1).max(50_000).optional(),
-    protected_paths: z.array(z.string().max(300)).max(100).optional().describe("Globs the agent must not modify, e.g. db/migrations/**"),
-    max_attempts: z.number().int().min(1).max(5).optional(),
-  }).optional(),
+  policy: policyBody.optional().describe("Change-size limits, protected paths, and role permissions"),
 }).refine((body) => !body.default_branch || body.branches.includes(body.default_branch), {
   message: "default_branch must be one of branches",
   path: ["default_branch"],
@@ -55,7 +59,12 @@ const projectOut = z.object({
   }),
   ticket_system: z.object({ provider: z.enum(ticketProviders), site_url: z.string(), project_key: z.string() }).nullable(),
   run_config: z.unknown().describe("Detected toolchain: stack, languages, sandbox image, install/build/lint/test commands"),
-  policy: z.unknown().describe("Agent limits: max files/lines changed, protected paths, max attempts"),
+  policy: policyBody.extend({
+    start_roles: z.array(z.enum(userRoles)),
+    push_roles: z.array(z.enum(userRoles)),
+    pull_request_roles: z.array(z.enum(userRoles)),
+  }).describe("Agent limits and project-level role policy"),
+  repo_memory: z.string(),
 });
 
 const ticketIntegrationBody = z.object({
@@ -115,6 +124,22 @@ export async function projectRoutes(fastify: FastifyInstance): Promise<void> {
     preHandler: authenticate,
     schema: { tags: ["Projects"], summary: "List onboarded projects", security: bearer, response: { 200: z.object({ items: z.array(projectOut) }) } },
   }, async (request) => ({ items: await listProjects(currentUser(request).org_id) }));
+
+  app.patch("/projects/:project_id/settings", {
+    preHandler: requireRole(adminRoles),
+    schema: {
+      tags: ["Projects"],
+      summary: "Update project policy, base branch and repository memory",
+      security: bearer,
+      params: z.object({ project_id: z.string().uuid() }),
+      body: z.object({
+        default_branch: branchName,
+        policy: policyBody,
+        repo_memory: z.string().max(8000),
+      }),
+      response: { 200: projectOut, 400: errorResponse, 403: errorResponse, 404: errorResponse },
+    },
+  }, async (request) => updateProjectSettings(currentUser(request), request.params.project_id, request.body));
 
   app.post("/project-ticket-integration", {
     preHandler: requireRole(adminRoles),

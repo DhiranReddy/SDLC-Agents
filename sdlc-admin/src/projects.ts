@@ -2,9 +2,9 @@ import { audit } from "./audit.js";
 import { settings } from "./config.js";
 import { getAccessToken, getUserConnection } from "./connections/service.js";
 import { pool, type Queryable } from "./db.js";
-import { AppError, badRequest, conflict, notFound } from "./errors.js";
+import { AppError, badRequest, conflict, forbidden, notFound } from "./errors.js";
 import type { FetchLike } from "./http.js";
-import type { AuthenticatedUser } from "./models.js";
+import { adminRoles, hasRole, type AuthenticatedUser, type UserRole } from "./models.js";
 import { createScmClient, type ScmClient } from "./scm/client.js";
 import { parseRepositoryUrl, type Provider, type RepositoryRef } from "./scm/repository-url.js";
 import { AzureBoardsClient } from "./tickets/azure-boards.js";
@@ -18,14 +18,22 @@ export interface AgentPolicy {
   /** Glob patterns (e.g. "migrations/**", "**\/*.lock") the agent must not modify. */
   protected_paths: string[];
   max_attempts: number;
+  start_roles: UserRole[];
+  push_roles: UserRole[];
+  pull_request_roles: UserRole[];
 }
 
 export function defaultPolicy(overrides: Partial<AgentPolicy> = {}): AgentPolicy {
+  const allowedPushRoles: UserRole[] = ["super_admin", "developer"];
+  const allowedPullRequestRoles: UserRole[] = ["super_admin"];
   return {
     max_files_changed: overrides.max_files_changed ?? 20,
     max_lines_changed: overrides.max_lines_changed ?? 1000,
     protected_paths: overrides.protected_paths ?? [".github/workflows/**", "azure-pipelines*.yml", "**/.env", "**/.env.*"],
     max_attempts: overrides.max_attempts ?? settings.RUN_MAX_ATTEMPTS,
+    start_roles: overrides.start_roles ?? ["super_admin", "developer", "contributor"],
+    push_roles: overrides.push_roles?.filter((role) => allowedPushRoles.includes(role)) ?? allowedPushRoles,
+    pull_request_roles: overrides.pull_request_roles?.filter((role) => allowedPullRequestRoles.includes(role)) ?? allowedPullRequestRoles,
   };
 }
 
@@ -48,6 +56,7 @@ export interface ProjectRow {
   default_branch: string;
   run_config: RunConfig;
   policy: AgentPolicy;
+  repo_memory: string;
   created_at: Date;
 }
 
@@ -121,7 +130,7 @@ export async function onboardProject(user: AuthenticatedUser, input: OnboardInpu
 }
 
 const projectSummarySql = `
-  SELECT p.id, p.name, p.description, p.default_branch, p.run_config, p.policy, p.created_at,
+  SELECT p.id, p.name, p.description, p.default_branch, p.run_config, p.policy, p.repo_memory, p.created_at,
          r.provider, r.url, r.owner, r.azure_project, r.name AS repository_name, r.branches,
          t.provider AS ticket_provider, t.site_url AS ticket_site_url, t.project_key AS ticket_project_key
   FROM projects p
@@ -136,6 +145,7 @@ interface SummaryRow {
   default_branch: string;
   run_config: RunConfig;
   policy: AgentPolicy;
+  repo_memory: string;
   created_at: Date;
   provider: Provider;
   url: string;
@@ -167,7 +177,8 @@ function summary(row: SummaryRow) {
       ? { provider: row.ticket_provider, site_url: row.ticket_site_url ?? "", project_key: row.ticket_project_key ?? "" }
       : null,
     run_config: row.run_config,
-    policy: row.policy,
+    policy: defaultPolicy(row.policy),
+    repo_memory: row.repo_memory ?? "",
   };
 }
 
@@ -182,6 +193,45 @@ export async function getProjectSummary(orgId: string, projectId: string): Promi
   const result = await pool.query<SummaryRow>(`${projectSummarySql} AND p.id = $2`, [orgId, projectId]);
   if (!result.rows[0]) throw notFound("Project not found");
   return summary(result.rows[0]);
+}
+
+export async function assertProjectRole(user: AuthenticatedUser, projectId: string, action: "start" | "push" | "pull_request"): Promise<void> {
+  const result = await pool.query<{ policy: Partial<AgentPolicy> }>(
+    "SELECT policy FROM projects WHERE id = $1 AND org_id = $2",
+    [projectId, user.org_id],
+  );
+  if (!result.rows[0]) throw notFound("Project not found");
+  const policy = defaultPolicy(result.rows[0].policy);
+  const roles = action === "start" ? policy.start_roles : action === "push" ? policy.push_roles : policy.pull_request_roles;
+  if (!hasRole(user.role, roles)) throw forbidden(`Your ${user.role} role is not allowed to ${action.replace("_", " ")} runs for this project`);
+}
+
+export async function updateProjectSettings(
+  user: AuthenticatedUser,
+  projectId: string,
+  input: { default_branch: string; policy: Partial<AgentPolicy>; repo_memory: string },
+): Promise<ProjectSummary> {
+  if (!hasRole(user.role, adminRoles)) throw forbidden("Only a Super admin can change project settings");
+  const policy = defaultPolicy(input.policy);
+  const result = await pool.query(
+    `UPDATE projects p
+     SET default_branch = $3, policy = $4, repo_memory = $5
+     FROM repositories r
+     WHERE p.id = $1 AND p.org_id = $2 AND r.project_id = p.id AND $3 = ANY(r.branches)`,
+    [projectId, user.org_id, input.default_branch, JSON.stringify(policy), input.repo_memory.trim()],
+  );
+  if (!result.rowCount) {
+    const exists = await pool.query("SELECT 1 FROM projects WHERE id = $1 AND org_id = $2", [projectId, user.org_id]);
+    if (!exists.rowCount) throw notFound("Project not found");
+    throw badRequest("Choose a base branch from the repository's available branches");
+  }
+  await audit(user.org_id, user.email, "project.settings.update", {
+    project_id: projectId,
+    default_branch: input.default_branch,
+    policy,
+    repo_memory_length: input.repo_memory.trim().length,
+  });
+  return getProjectSummary(user.org_id, projectId);
 }
 
 /** Resolves a project by exact (case-insensitive) name, falling back to a unique partial match. */
@@ -295,7 +345,7 @@ export async function loadProject(projectId: string, db: Queryable = pool): Prom
   integration: IntegrationRow | null;
 }> {
   const project = await db.query<ProjectRow>(
-    "SELECT id, org_id, name, description, default_branch, run_config, policy, created_at FROM projects WHERE id = $1",
+    "SELECT id, org_id, name, description, default_branch, run_config, policy, repo_memory, created_at FROM projects WHERE id = $1",
     [projectId],
   );
   if (!project.rows[0]) throw notFound("Project not found");
@@ -308,5 +358,9 @@ export async function loadProject(projectId: string, db: Queryable = pool): Prom
     "SELECT id, provider, connection_id, site_url, cloud_id, project_key, acceptance_criteria_field FROM ticket_integrations WHERE project_id = $1",
     [projectId],
   );
-  return { project: project.rows[0], repository: repository.rows[0], integration: integration.rows[0] ?? null };
+  return {
+    project: { ...project.rows[0], policy: defaultPolicy(project.rows[0].policy) },
+    repository: repository.rows[0],
+    integration: integration.rows[0] ?? null,
+  };
 }

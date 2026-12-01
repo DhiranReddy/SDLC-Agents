@@ -6,7 +6,7 @@ import { enqueueJob } from "../jobs/queue.js";
 import { hasRole, pullRequestRoles, pushRoles, type AuthenticatedUser } from "../models.js";
 import { notifyRun } from "../notifications/service.js";
 import { observeRunStarted } from "../observability/runs.js";
-import { loadProject, scmClientFor } from "../projects.js";
+import { assertProjectRole, loadProject, scmClientFor } from "../projects.js";
 import type { TicketDetails } from "../tickets/common.js";
 import { fetchTicket } from "../tickets/service.js";
 import { assertWithinBudget } from "../usage/service.js";
@@ -36,6 +36,7 @@ export async function assertNoActiveRun(projectId: string, db: Queryable = pool)
 
 export async function startFix(user: AuthenticatedUser, input: StartFixInput) {
   await assertWithinBudget(user.org_id);
+  await assertProjectRole(user, input.project_id, "start");
   const today = await pool.query<{ count: string }>(
     "SELECT count(*)::text AS count FROM agent_runs WHERE requested_by_id = $1 AND created_at > now() - interval '1 day'",
     [user.id],
@@ -178,6 +179,7 @@ export async function cancelRun(user: AuthenticatedUser, runId: string) {
 export async function pushPreparedRun(user: AuthenticatedUser, runId: string) {
   if (!hasRole(user.role, pushRoles)) throw forbidden("Only a Solution developer or Super admin can push a prepared fix");
   const run = await getRun(user.org_id, runId);
+  await assertProjectRole(user, run.project_id, "push");
   if (run.status !== "prepared") throw conflict(`Only a prepared fix can be pushed (this run is ${run.status})`);
   if (!run.has_saved_fix) throw conflict("The prepared fix was not saved; start the fix again");
   await inTransaction(async (client) => {
@@ -226,6 +228,7 @@ function pullRequestBody(run: RunView, ticket: TicketDetails): string {
 export async function raisePullRequest(user: AuthenticatedUser, runId: string) {
   if (!hasRole(user.role, pullRequestRoles)) throw forbidden("Only a Super admin can raise pull requests");
   const run = await getRun(user.org_id, runId);
+  await assertProjectRole(user, run.project_id, "pull_request");
   if (run.status === "pr_raised" && run.pr_url) return { pr_url: run.pr_url, pr_number: run.pr_number, already_raised: true };
   if (run.status !== "ready_for_test" || !run.branch) throw conflict(`A pull request can only be raised for a fix that is ready for test (this run is ${run.status})`);
   const { repository } = await loadProject(run.project_id);

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useMemo, useState } from "react";
-import { ArrowUpRight, Cloud, FolderPlus, GitBranch, Search, SearchX, ShieldCheck, Terminal, Ticket } from "lucide-react";
+import { ArrowUpRight, Cloud, FolderPlus, GitBranch, Search, SearchX, Settings2, ShieldCheck, Terminal, Ticket } from "lucide-react";
 import { providerName } from "@/lib/format";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -90,7 +90,14 @@ export default function ProjectsPage() {
                 </CardContent>
                 <CardFooter className="justify-between gap-3 text-xs text-muted-foreground">
                   <span className="flex min-w-0 items-center gap-1.5"><ShieldCheck className="size-3.5 shrink-0" aria-hidden="true" /> <span className="truncate">{commands.length ? `Checks: ${commands.join(", ")}` : "No checks detected"}</span></span>
-                  <span className="shrink-0 tabular-nums">{projectRuns.length} {projectRuns.length === 1 ? "run" : "runs"}</span>
+                  <span className="flex items-center gap-3">
+                    <span className="shrink-0 tabular-nums">{projectRuns.length} {projectRuns.length === 1 ? "run" : "runs"}</span>
+                    {user.permissions.manage_team && (
+                      <Link href={`/projects/${project.id}`} className="inline-flex items-center gap-1 font-medium text-foreground hover:underline">
+                        <Settings2 className="size-3.5" aria-hidden="true" /> Settings
+                      </Link>
+                    )}
+                  </span>
                 </CardFooter>
               </Card>
             );

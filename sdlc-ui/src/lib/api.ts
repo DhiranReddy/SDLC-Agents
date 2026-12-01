@@ -102,7 +102,11 @@ export interface Project {
     max_lines_changed?: number;
     protected_paths?: string[];
     max_attempts?: number;
+    start_roles?: Role[];
+    push_roles?: Role[];
+    pull_request_roles?: Role[];
   };
+  repo_memory: string;
 }
 
 export interface AccessibleRepository {
@@ -568,6 +572,11 @@ export const api = {
       `/connections/${provider}/branches?repository_url=${encodeURIComponent(repositoryUrl)}`,
     ),
   projects: () => request<{ items: Project[] }>("/list-onboarded-projects"),
+  updateProjectSettings: (id: string, body: {
+    default_branch: string;
+    policy: NonNullable<Project["policy"]>;
+    repo_memory: string;
+  }) => request<Project>(`/projects/${id}/settings`, { ...json(body), method: "PATCH" }),
   onboardProject: (body: {
     project_name: string;
     description?: string;
