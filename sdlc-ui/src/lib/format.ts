@@ -32,3 +32,16 @@ export function shortAge(value: string | null, now = Date.now()): string {
   if (minutes < 10_080) return `${Math.floor(minutes / 1440)}d ago`;
   return `${Math.floor(minutes / 10_080)}w ago`;
 }
+
+/** Minutes as "45m", "2h 5m", "3h" or "2d 4h"; null/negative/NaN become "—". */
+export function formatMinutes(minutes: number | null | undefined): string {
+  if (minutes === null || minutes === undefined || !Number.isFinite(minutes) || minutes < 0) return "—";
+  const total = Math.round(minutes);
+  if (total < 60) return `${total}m`;
+  if (total < 1440) {
+    const rest = total % 60;
+    return rest ? `${Math.floor(total / 60)}h ${rest}m` : `${total / 60}h`;
+  }
+  const hours = Math.floor((total % 1440) / 60);
+  return hours ? `${Math.floor(total / 1440)}d ${hours}h` : `${Math.floor(total / 1440)}d`;
+}

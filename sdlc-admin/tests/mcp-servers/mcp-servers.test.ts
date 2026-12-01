@@ -156,9 +156,9 @@ test("workspace MCP servers: headers stay encrypted and are never returned; test
   const orgId = org.rows[0].id;
   const email = `admin-${randomUUID()}@mcp-test.example`;
   const userRow = await pool.query<{ id: string }>(
-    "INSERT INTO users (org_id, email, role, password_hash) VALUES ($1, $2, 'org_admin', 'test') RETURNING id", [orgId, email],
+    "INSERT INTO users (org_id, email, role, password_hash) VALUES ($1, $2, 'super_admin', 'test') RETURNING id", [orgId, email],
   );
-  const user: AuthenticatedUser = { id: userRow.rows[0].id, org_id: orgId, email, name: null, role: "org_admin", session_id: randomUUID() };
+  const user: AuthenticatedUser = { id: userRow.rows[0].id, org_id: orgId, email, name: null, role: "super_admin", session_id: randomUUID() };
   try {
     const created = await createMcpServer(user, { name: "issues", url: live.url, headers: { Authorization: `Bearer ${SECRET}` } });
     assert.deepEqual(created.header_names, ["Authorization"]);

@@ -6,7 +6,7 @@ export type ToolDefinition = Anthropic.Messages.Tool;
 
 export class AgentStopped extends Error {}
 
-export type ProviderId = "anthropic" | "azure_openai";
+export type ProviderId = "anthropic" | "azure_openai" | "openai_compatible";
 
 export interface ModelTurn {
   /** Provider-specific model id (Anthropic model id or Azure deployment name). */

@@ -93,6 +93,11 @@ export function workspaceServer(workspace: RunWorkspace): McpServer {
     },
   }, guarded(async ({ path, old_text, new_text, replace_all }: { path: string; old_text: string; new_text: string; replace_all?: boolean }) => {
     const current = await workspace.readText(path);
+    // Windows checkouts (core.autocrlf) use CRLF while models write LF: match and write in the file's own line ending.
+    if (current.includes("\r\n") && !old_text.includes("\r\n")) {
+      old_text = old_text.replace(/\n/g, "\r\n");
+      new_text = new_text.replace(/\r?\n/g, "\r\n");
+    }
     const count = current.split(old_text).length - 1;
     if (!count) return fail(`old_text was not found in ${path}; read the file again and copy the exact text`);
     if (count > 1 && !replace_all) return fail(`old_text appears ${count} times in ${path}; include more context or set replace_all`);
@@ -153,6 +158,7 @@ export function sandboxServer(workspace: RunWorkspace): McpServer {
 }
 
 export const submitFixSchema = {
+  commit_title: z.string().max(60).optional().describe("4-5 word summary of the fix for the commit message, e.g. 'Add Google SSO login button'"),
   root_cause: z.string().min(1).describe("What caused the defect, with file/function references"),
   summary: z.string().min(1).describe("What was changed and why, in a few sentences"),
   acceptance_criteria: z.array(z.object({
@@ -164,6 +170,7 @@ export const submitFixSchema = {
 };
 
 export type SubmittedFix = {
+  commit_title?: string;
   root_cause: string;
   summary: string;
   acceptance_criteria: Array<{ criterion: string; how_met: string }>;

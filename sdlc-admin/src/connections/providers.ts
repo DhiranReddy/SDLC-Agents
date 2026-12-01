@@ -101,7 +101,8 @@ const definitions: Record<ConnectionProvider, ProviderDefinition> = {
     label: "Atlassian",
     authorizeUrl: () => "https://auth.atlassian.com/authorize",
     tokenUrl: () => "https://auth.atlassian.com/oauth/token",
-    scope: "read:jira-work write:jira-work read:jira-user offline_access",
+    // read:me is the User identity API scope that https://api.atlassian.com/me requires.
+    scope: "read:jira-work write:jira-work read:jira-user read:me offline_access",
     extraAuthorizeParams: { audience: "api.atlassian.com", prompt: "consent" },
     pkce: false,
     jsonTokenRequest: true,

@@ -2,13 +2,16 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { useTheme } from "next-themes";
 import {
+  Activity,
   ArrowUpRight,
   Cable,
   ChartColumn,
+  Check,
   ChevronsUpDown,
+  CircleAlert,
   CircleHelp,
   FolderKanban,
   FolderPlus,
@@ -16,6 +19,7 @@ import {
   LogOut,
   MessageSquareText,
   Moon,
+  Plus,
   Search,
   Settings,
   ShieldCheck,
@@ -23,10 +27,14 @@ import {
   Users,
   Workflow,
 } from "lucide-react";
+import { toast } from "sonner";
 import { api, type CurrentUser, type Project, type Run } from "@/lib/api";
+import { roleLabel, teamApi } from "@/lib/team-api";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Breadcrumb, BreadcrumbItem, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -37,6 +45,8 @@ import {
   DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
 import { Kbd } from "@/components/ui/kbd";
 import { Separator } from "@/components/ui/separator";
 import {
@@ -56,6 +66,7 @@ import {
   SidebarRail,
   SidebarTrigger,
 } from "@/components/ui/sidebar";
+import { Spinner } from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { CommandPalette } from "./command-palette";
 import { isActiveRun, Logo, LogoMark } from "./ui";
@@ -66,6 +77,8 @@ interface WorkspaceData {
   runs: Run[];
   workspaceReady: boolean;
   refresh: () => Promise<void>;
+  /** Re-reads /auth/me (team name, role, permissions, teams). */
+  reloadUser: () => Promise<void>;
 }
 
 const WorkspaceContext = createContext<WorkspaceData | null>(null);
@@ -74,6 +87,11 @@ export function useWorkspace(): WorkspaceData {
   const value = useContext(WorkspaceContext);
   if (!value) throw new Error("useWorkspace must be used inside WorkspaceShell");
   return value;
+}
+
+/** Opens chat in the newly current team; a full load resets every page's team-scoped data. */
+export function openCurrentTeam(path = "/chat"): void {
+  window.location.assign(path);
 }
 
 const navigation = [
@@ -86,6 +104,7 @@ const navigation = [
 
 const organisation = [
   { href: "/team", label: "Team", icon: Users },
+  { href: "/activity", label: "Activity", icon: Activity, adminOnly: true },
   { href: "/usage", label: "Usage", icon: ChartColumn },
 ];
 
@@ -111,12 +130,18 @@ export function WorkspaceShell({ children, defaultOpen = true }: { children: Rea
   const [runs, setRuns] = useState<Run[]>([]);
   const [workspaceReady, setWorkspaceReady] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [createTeamOpen, setCreateTeamOpen] = useState(false);
+  const [switching, setSwitching] = useState("");
 
   const refresh = useCallback(async () => {
     const [projectResult, runResult] = await Promise.all([api.projects(), api.runs()]);
     setProjects(projectResult.items);
     setRuns(runResult.items);
     setWorkspaceReady(true);
+  }, []);
+
+  const reloadUser = useCallback(async () => {
+    setUser(await api.me());
   }, []);
 
   useEffect(() => {
@@ -158,7 +183,19 @@ export function WorkspaceShell({ children, defaultOpen = true }: { children: Rea
     router.replace("/login");
   }, [router]);
 
-  const context = useMemo(() => (user ? { user, projects, runs, workspaceReady, refresh } : null), [user, projects, runs, workspaceReady, refresh]);
+  const switchTeam = useCallback(async (teamId: string, name: string) => {
+    setSwitching(teamId);
+    try {
+      await teamApi.switchTeam(teamId);
+      toast.success(`Switched to ${name}.`);
+      openCurrentTeam();
+    } catch (reason) {
+      toast.error(reason instanceof Error ? reason.message : String(reason));
+      setSwitching("");
+    }
+  }, []);
+
+  const context = useMemo(() => (user ? { user, projects, runs, workspaceReady, refresh, reloadUser } : null), [user, projects, runs, workspaceReady, refresh, reloadUser]);
 
   if (!context || !user) {
     return (
@@ -171,6 +208,9 @@ export function WorkspaceShell({ children, defaultOpen = true }: { children: Rea
 
   const activeCount = runs.filter((run) => isActiveRun(run.status)).length;
   const isDark = resolvedTheme === "dark";
+  const permissions = user.permissions;
+  const organisationItems = organisation.filter((item) => !item.adminOnly || permissions.view_activity);
+  const teams = user.teams.length ? user.teams : [{ id: user.org.id, name: user.org.name, role: user.role, is_current: true, member_count: 0, project_count: 0, created_at: "" }];
   const currentLabel = pathname.startsWith("/settings")
     ? "Settings"
     : [...navigation, ...organisation].find((item) => pathname === item.href || pathname.startsWith(`${item.href}/`))?.label ?? "Overview";
@@ -189,21 +229,48 @@ export function WorkspaceShell({ children, defaultOpen = true }: { children: Rea
               <SidebarMenuItem>
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
-                    <SidebarMenuButton size="lg" className="border bg-background shadow-xs data-[state=open]:bg-sidebar-accent group-data-[collapsible=icon]:border-0 group-data-[collapsible=icon]:bg-transparent group-data-[collapsible=icon]:shadow-none" tooltip={user.org.name}>
+                    <SidebarMenuButton size="lg" className="border bg-background shadow-xs data-[state=open]:bg-sidebar-accent group-data-[collapsible=icon]:border-0 group-data-[collapsible=icon]:bg-transparent group-data-[collapsible=icon]:shadow-none" tooltip={`${user.org.name} · ${user.role_label}`} aria-label={`Current team: ${user.org.name}. Switch team`}>
                       <span className="grid size-8 shrink-0 place-items-center rounded-md bg-secondary text-sm font-bold text-foreground">{(user.org.name[0] ?? "W").toUpperCase()}</span>
                       <span className="grid flex-1 text-left leading-tight">
                         <span className="truncate text-sm font-semibold text-foreground">{user.org.name}</span>
-                        <span className="truncate text-xs text-muted-foreground">{user.org.domain ?? "Workspace"}</span>
+                        <span className="truncate text-xs text-muted-foreground">{user.role_label}</span>
                       </span>
                       <ChevronsUpDown className="ml-auto size-4 text-muted-foreground" />
                     </SidebarMenuButton>
                   </DropdownMenuTrigger>
-                  <DropdownMenuContent className="w-(--radix-dropdown-menu-trigger-width) min-w-60" align="start" sideOffset={6}>
-                    <DropdownMenuLabel className="text-xs text-muted-foreground">Workspace</DropdownMenuLabel>
-                    <DropdownMenuItem asChild><Link href="/projects"><FolderKanban /> Projects<DropdownMenuShortcut>{projects.length}</DropdownMenuShortcut></Link></DropdownMenuItem>
-                    <DropdownMenuItem asChild><Link href="/integrations"><Cable /> Integrations</Link></DropdownMenuItem>
+                  <DropdownMenuContent className="w-(--radix-dropdown-menu-trigger-width) min-w-64" align="start" sideOffset={6}>
+                    <DropdownMenuLabel className="text-xs text-muted-foreground">Teams</DropdownMenuLabel>
+                    <DropdownMenuGroup>
+                      {teams.map((team) => (
+                        <DropdownMenuItem
+                          key={team.id}
+                          disabled={Boolean(switching)}
+                          onSelect={(event) => {
+                            if (team.is_current) return;
+                            event.preventDefault();
+                            void switchTeam(team.id, team.name);
+                          }}
+                          className="gap-2.5"
+                        >
+                          <span className="grid size-6 shrink-0 place-items-center rounded-sm border bg-background text-xs font-semibold">{(team.name[0] ?? "T").toUpperCase()}</span>
+                          <span className="grid min-w-0 flex-1 leading-tight">
+                            <span className="truncate">{team.name}</span>
+                            <span className="truncate text-xs text-muted-foreground">{roleLabel(team.role)}</span>
+                          </span>
+                          {switching === team.id ? <Spinner className="ml-auto" /> : team.is_current ? <Check className="ml-auto" aria-label="Current team" /> : null}
+                        </DropdownMenuItem>
+                      ))}
+                    </DropdownMenuGroup>
                     <DropdownMenuSeparator />
-                    <DropdownMenuItem asChild><Link href="/onboarding"><FolderPlus /> Connect a repository</Link></DropdownMenuItem>
+                    <DropdownMenuItem asChild><Link href="/projects"><FolderKanban /> Projects<DropdownMenuShortcut>{projects.length}</DropdownMenuShortcut></Link></DropdownMenuItem>
+                    <DropdownMenuItem asChild><Link href="/team"><Users /> Team settings</Link></DropdownMenuItem>
+                    {permissions.onboard_projects && <DropdownMenuItem asChild><Link href="/onboarding?step=1"><FolderPlus /> Onboard projects</Link></DropdownMenuItem>}
+                    {permissions.manage_team && (
+                      <>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuItem onSelect={() => setCreateTeamOpen(true)}><Plus /> Create team</DropdownMenuItem>
+                      </>
+                    )}
                   </DropdownMenuContent>
                 </DropdownMenu>
               </SidebarMenuItem>
@@ -240,7 +307,7 @@ export function WorkspaceShell({ children, defaultOpen = true }: { children: Rea
               <SidebarGroupLabel className="tracking-[0.12em] uppercase">Organisation</SidebarGroupLabel>
               <SidebarGroupContent>
                 <SidebarMenu>
-                  {organisation.map((item) => (
+                  {organisationItems.map((item) => (
                     <SidebarMenuItem key={item.href}>
                       <SidebarMenuButton asChild isActive={pathname.startsWith(item.href)} tooltip={item.label}>
                         <Link href={item.href}><item.icon /><span>{item.label}</span></Link>
@@ -269,7 +336,7 @@ export function WorkspaceShell({ children, defaultOpen = true }: { children: Rea
                       <UserAvatar user={user} className="size-8" />
                       <span className="grid flex-1 text-left leading-tight">
                         <span className="truncate text-sm font-medium text-foreground">{user.name ?? user.email}</span>
-                        <span className="truncate text-xs text-muted-foreground capitalize">{user.role.replaceAll("_", " ")}</span>
+                        <span className="truncate text-xs text-muted-foreground">{user.role_label}</span>
                       </span>
                       <ChevronsUpDown className="ml-auto size-4 text-muted-foreground" />
                     </SidebarMenuButton>
@@ -339,8 +406,74 @@ export function WorkspaceShell({ children, defaultOpen = true }: { children: Rea
           </header>
           <main id="main-content" tabIndex={-1} className="flex min-w-0 flex-1 flex-col outline-none">{children}</main>
         </SidebarInset>
-        <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} projects={projects} runs={runs} onSignOut={signOut} />
+        <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} projects={projects} runs={runs} onSignOut={signOut} canOnboard={permissions.onboard_projects} canViewActivity={permissions.view_activity} />
+        {permissions.manage_team && <CreateTeamDialog open={createTeamOpen} onOpenChange={setCreateTeamOpen} />}
       </SidebarProvider>
     </WorkspaceContext.Provider>
+  );
+}
+
+function CreateTeamDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (open) {
+      setName("");
+      setError("");
+    }
+  }, [open]);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const clean = name.trim();
+    if (clean.length < 2) {
+      setError("Use at least 2 characters.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      const team = await teamApi.createTeam(clean);
+      toast.success(`${team.name} created. You're its Super admin.`);
+      openCurrentTeam("/onboarding?step=1");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>Create a team</DialogTitle>
+          <DialogDescription>Teams have their own members, projects, chats and fix runs. You&apos;ll be the new team&apos;s Super admin and switch to it straight away.</DialogDescription>
+        </DialogHeader>
+        <form onSubmit={(event) => void submit(event)}>
+          <FieldGroup>
+            {error && (
+              <Alert variant="destructive">
+                <CircleAlert />
+                <AlertDescription>{error}</AlertDescription>
+              </Alert>
+            )}
+            <Field>
+              <FieldLabel htmlFor="team-name">Team name</FieldLabel>
+              <Input id="team-name" value={name} onChange={(event) => setName(event.target.value)} placeholder="Payments squad" minLength={2} maxLength={100} required autoFocus autoComplete="off" />
+              <FieldDescription>2–100 characters. You can rename it later.</FieldDescription>
+            </Field>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
+              <Button type="submit" disabled={busy || name.trim().length < 2}>
+                {busy && <Spinner data-icon="inline-start" />}
+                {busy ? "Creating…" : "Create team"}
+              </Button>
+            </DialogFooter>
+          </FieldGroup>
+        </form>
+      </DialogContent>
+    </Dialog>
   );
 }

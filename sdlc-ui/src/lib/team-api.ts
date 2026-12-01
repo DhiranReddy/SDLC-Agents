@@ -1,15 +1,7 @@
-import { json, request } from "./api";
+import { json, request, type Role, type TeamSummary } from "./api";
 
-export type Role = "org_admin" | "project_admin" | "developer" | "viewer";
-
-export const roles: Array<{ id: Role; label: string; description: string }> = [
-  { id: "org_admin", label: "Org admin", description: "Manages members, budgets and every project." },
-  { id: "project_admin", label: "Project admin", description: "Onboards projects and configures integrations." },
-  { id: "developer", label: "Developer", description: "Chats with the agent and requests fixes." },
-  { id: "viewer", label: "Viewer", description: "Read-only access." },
-];
-
-export const roleLabel = (role: string) => roles.find((item) => item.id === role)?.label ?? role.replaceAll("_", " ");
+export type { Role, TeamSummary } from "./api";
+export { roleLabel, roles } from "./roles";
 
 export interface Member {
   id: string;
@@ -59,24 +51,37 @@ export interface AuditPage {
   actions: string[];
 }
 
+export type CreatedInvite = Invite & { invite_url: string; emailed: boolean };
+
 export const teamApi = {
   members: () => request<{ items: Member[] }>("/team/members"),
   updateMember: (id: string, body: { role?: Role; is_active?: boolean }) =>
     request<Member>(`/team/members/${id}`, { ...json(body), method: "PATCH" }),
+  /** Removes the member from the current team only; their other teams are unaffected. */
+  removeMember: (id: string) => request<void>(`/team/members/${id}`, { method: "DELETE" }),
   invites: () => request<{ items: Invite[] }>("/team/invites"),
-  invite: (body: { email: string; role: Role }) => request<Invite & { invite_url: string }>("/team/invites", json(body)),
+  invite: (body: { email: string; role: Role }) => request<CreatedInvite>("/team/invites", json(body)),
   revokeInvite: (id: string) => request<void>(`/team/invites/${id}`, { method: "DELETE" }),
   lookupInvite: (token: string) =>
     request<InviteLookup>(`/team/invites/lookup?token=${encodeURIComponent(token)}`, {}, false),
   acceptInvite: (token: string) =>
     request<{ org_id: string; org_name: string; role: Role }>("/team/invites/accept", json({ token })),
-  audit: (params: { limit?: number; before?: string | null; action?: string | null }) => {
+  audit: (params: { limit?: number; before?: string | null; action?: string | null; actor?: string | null }) => {
     const query = new URLSearchParams();
     if (params.limit) query.set("limit", String(params.limit));
     if (params.before) query.set("before", params.before);
     if (params.action) query.set("action", params.action);
+    if (params.actor) query.set("actor", params.actor);
     return request<AuditPage>(`/team/audit?${query}`);
   },
+  teams: () => request<{ items: TeamSummary[] }>("/teams"),
+  /** Super admin only; the new team becomes the current one. */
+  createTeam: (name: string) => request<TeamSummary>("/teams", json({ name })),
+  switchTeam: (teamId: string) => request<{ team_id: string; role: Role }>("/teams/switch", json({ team_id: teamId })),
+  renameTeam: (name: string) => request<{ id: string; name: string }>("/team", { ...json({ name }), method: "PATCH" }),
+  /** Deletes the current team; the caller is moved to another of their teams. */
+  deleteTeam: (confirmName: string) =>
+    request<{ deleted_team_id: string; current_team_id: string }>("/team", { ...json({ confirm_name: confirmName }), method: "DELETE" }),
 };
 
 const actionLabels: Record<string, string> = {
@@ -94,9 +99,14 @@ const actionLabels: Record<string, string> = {
   "team.member_role_change": "Changed a member's role",
   "team.member_deactivate": "Deactivated a member",
   "team.member_reactivate": "Reactivated a member",
+  "team.member_remove": "Removed a member from the team",
   "team.invite_create": "Invited a member",
   "team.invite_revoke": "Revoked an invitation",
-  "team.invite_accept": "Joined the workspace",
+  "team.invite_accept": "Joined the team",
+  "team.create": "Created a team",
+  "team.rename": "Renamed the team",
+  "team.delete": "Deleted a team",
+  "team.switch": "Switched team",
   "usage.budget_update": "Changed the monthly token budget",
   "project.onboard": "Onboarded a project",
   "ticket.connect": "Connected a ticket system",
@@ -109,7 +119,9 @@ const actionLabels: Record<string, string> = {
   "notification_channel.delete": "Removed a notification channel",
   "run.start": "Started a fix run",
   "run.cancel": "Cancelled a fix run",
+  "run.push_prepared": "Pushed a prepared fix",
   "run.pull_request": "Raised a pull request",
+  "run.pull_request_close": "Closed a pull request",
 };
 
 /** "team.invite_create" -> "Invited a member"; unknown actions become "Team · invite create". */

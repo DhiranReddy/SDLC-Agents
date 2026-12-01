@@ -18,8 +18,12 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: calls.push }),
 }));
 vi.mock("@/lib/api", () => ({ api: { run: calls.run, startRun: calls.startRun, raisePullRequest: calls.raisePullRequest }, allRunEvents: calls.events }));
+const permissionsFor = (role: string) => ({
+  manage_team: role === "super_admin", onboard_projects: role === "super_admin", start_fix: true,
+  push_branch: role !== "contributor", raise_pr: role === "super_admin", close_pr: role === "super_admin", view_activity: role === "super_admin",
+});
 vi.mock("../../../components/workspace-shell", () => ({
-  useWorkspace: () => ({ user: { role: calls.role }, refresh: calls.refresh }),
+  useWorkspace: () => ({ user: { role: calls.role, permissions: permissionsFor(calls.role) }, refresh: calls.refresh }),
 }));
 
 beforeEach(() => {
@@ -48,14 +52,21 @@ it("starts the confirmed retry for the same project and ticket and navigates to 
   expect(calls.push).toHaveBeenCalledWith("/runs/new-run");
 });
 
-it("does not offer retry to a viewer", async () => {
-  calls.role = "viewer";
+it("offers retry to a Contributor too, since every role can start fixes", async () => {
+  calls.role = "contributor";
   render(<TooltipProvider><RunDetailPage /></TooltipProvider>);
-  await screen.findByRole("heading", { name: "Test ticket" });
-  expect(screen.queryByRole("button", { name: "Retry with guidance" })).not.toBeInTheDocument();
+  expect(await screen.findByRole("button", { name: "Retry with guidance" })).toBeInTheDocument();
 });
 
-it("asks for confirmation before creating a pull request", async () => {
+it("only lets a Super admin raise a pull request", async () => {
+  const run = await calls.run();
+  calls.run.mockResolvedValue({ ...run, status: "ready_for_test", branch: "feature/42" });
+  render(<TooltipProvider><RunDetailPage /></TooltipProvider>);
+  expect(await screen.findByRole("button", { name: "Raise pull request" })).toBeDisabled();
+});
+
+it("asks a Super admin for confirmation before creating a pull request", async () => {
+  calls.role = "super_admin";
   const run = await calls.run();
   calls.run.mockResolvedValue({ ...run, status: "ready_for_test", branch: "ai-fix/42" });
   render(<TooltipProvider><RunDetailPage /></TooltipProvider>);

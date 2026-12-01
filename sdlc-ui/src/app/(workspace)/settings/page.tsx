@@ -30,7 +30,7 @@ import { Separator } from "@/components/ui/separator";
 import { Spinner } from "@/components/ui/spinner";
 import { GitHubMark, GoogleMark } from "../../components/brand-marks";
 import { PasswordInput, PasswordStrength } from "../../components/password-input";
-import { IconTile, Page, PageHeader, StatusBadge } from "../../components/ui";
+import { IconTile, Page, PageHeader, RoleBadge, StatusBadge } from "../../components/ui";
 import { UserAvatar, useWorkspace } from "../../components/workspace-shell";
 
 const methods: Array<{ id: SignInMethod; label: string; icon: ReactNode }> = [
@@ -109,12 +109,12 @@ export default function SettingsPage() {
           <Separator />
           <dl className="grid gap-4 text-sm sm:grid-cols-2">
             <div className="space-y-1">
-              <dt className="flex items-center gap-1.5 text-muted-foreground"><Building2 className="size-3.5" aria-hidden="true" /> Workspace</dt>
-              <dd className="truncate font-medium">{user.org.name}</dd>
+              <dt className="flex items-center gap-1.5 text-muted-foreground"><Building2 className="size-3.5" aria-hidden="true" /> Current team</dt>
+              <dd className="truncate font-medium">{user.org.name}{user.teams.length > 1 && <span className="font-normal text-muted-foreground"> · {user.teams.length} teams</span>}</dd>
             </div>
             <div className="space-y-1">
               <dt className="flex items-center gap-1.5 text-muted-foreground"><ShieldCheck className="size-3.5" aria-hidden="true" /> Role</dt>
-              <dd><StatusBadge tone="brand" className="capitalize">{user.role.replaceAll("_", " ")}</StatusBadge></dd>
+              <dd><RoleBadge role={user.role} /></dd>
             </div>
           </dl>
         </CardContent>

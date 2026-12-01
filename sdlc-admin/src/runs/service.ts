@@ -1,9 +1,9 @@
 import { audit } from "../audit.js";
 import { settings } from "../config.js";
 import { inTransaction, pool, type Queryable } from "../db.js";
-import { AppError, conflict, notFound } from "../errors.js";
+import { AppError, conflict, forbidden, notFound } from "../errors.js";
 import { enqueueJob } from "../jobs/queue.js";
-import type { AuthenticatedUser } from "../models.js";
+import { hasRole, pullRequestRoles, pushRoles, type AuthenticatedUser } from "../models.js";
 import { notifyRun } from "../notifications/service.js";
 import { observeRunStarted } from "../observability/runs.js";
 import { loadProject, scmClientFor } from "../projects.js";
@@ -71,7 +71,12 @@ export async function startFix(user: AuthenticatedUser, input: StartFixInput) {
 
 const runColumns = `r.id, r.project_id, p.name AS project_name, r.status, r.ticket_snapshot, r.instructions, r.base_branch, r.branch,
   r.commit_sha, r.attempts, r.summary, r.root_cause, r.test_instructions, r.changed_files, r.check_results, r.pr_url, r.pr_number,
-  r.error, r.input_tokens, r.output_tokens, r.chat_session_id, r.created_at, r.started_at, r.finished_at`;
+  r.error, r.input_tokens, r.output_tokens, r.chat_session_id, r.created_at, r.started_at, r.finished_at,
+  r.requested_by_id, ru.email AS requested_by_email, ru.name AS requested_by_name, pu.email AS pushed_by_email,
+  prr.email AS pr_raised_by_email, prc.email AS pr_closed_by_email, (r.fix_patch IS NOT NULL) AS has_saved_fix`;
+const runFrom = `agent_runs r JOIN projects p ON p.id = r.project_id
+  LEFT JOIN users ru ON ru.id = r.requested_by_id LEFT JOIN users pu ON pu.id = r.push_requested_by_id
+  LEFT JOIN users prr ON prr.id = r.pr_raised_by_id LEFT JOIN users prc ON prc.id = r.pr_closed_by_id`;
 
 interface RunDbRow {
   id: string;
@@ -98,13 +103,21 @@ interface RunDbRow {
   created_at: Date;
   started_at: Date | null;
   finished_at: Date | null;
+  requested_by_id: string | null;
+  requested_by_email: string | null;
+  requested_by_name: string | null;
+  pushed_by_email: string | null;
+  pr_raised_by_email: string | null;
+  pr_closed_by_email: string | null;
+  has_saved_fix: boolean;
 }
 
 function runOut(row: RunDbRow) {
-  const { ticket_snapshot: ticket, input_tokens, output_tokens, ...rest } = row;
+  const { ticket_snapshot: ticket, input_tokens, output_tokens, requested_by_email, requested_by_name, ...rest } = row;
   return {
     ...rest,
     ticket: { id: ticket.ticket_id, title: ticket.title, url: ticket.url, status: ticket.status, acceptance_criteria: ticket.acceptance_criteria },
+    requested_by: requested_by_email ? { email: requested_by_email, name: requested_by_name } : null,
     usage: { input_tokens: Number(input_tokens), output_tokens: Number(output_tokens) },
     created_at: row.created_at.toISOString(),
     started_at: row.started_at?.toISOString() ?? null,
@@ -115,7 +128,7 @@ function runOut(row: RunDbRow) {
 export type RunView = ReturnType<typeof runOut>;
 
 export async function getRun(orgId: string, runId: string): Promise<RunView> {
-  const result = await pool.query<RunDbRow>(`SELECT ${runColumns} FROM agent_runs r JOIN projects p ON p.id = r.project_id WHERE r.id = $1 AND r.org_id = $2`, [runId, orgId]);
+  const result = await pool.query<RunDbRow>(`SELECT ${runColumns} FROM ${runFrom} WHERE r.id = $1 AND r.org_id = $2`, [runId, orgId]);
   if (!result.rows[0]) throw notFound("Run not found");
   return runOut(result.rows[0]);
 }
@@ -131,7 +144,7 @@ export async function listRuns(orgId: string, filters: { project_id?: string; st
   }
   values.push(Math.min(filters.limit ?? 50, 200), filters.offset ?? 0);
   const result = await pool.query<RunDbRow>(
-    `SELECT ${runColumns} FROM agent_runs r JOIN projects p ON p.id = r.project_id WHERE ${conditions.join(" AND ")}
+    `SELECT ${runColumns} FROM ${runFrom} WHERE ${conditions.join(" AND ")}
      ORDER BY r.created_at DESC LIMIT $${values.length - 1} OFFSET $${values.length}`,
     values,
   );
@@ -150,9 +163,33 @@ export async function listRunEvents(orgId: string, runId: string, afterId = 0) {
 export async function cancelRun(user: AuthenticatedUser, runId: string) {
   const run = await getRun(user.org_id, runId);
   if (!activeStatuses.includes(run.status)) throw conflict(`Run is already ${run.status}`);
+  if (!hasRole(user.role, pushRoles) && run.requested_by_id !== user.id) throw forbidden("Contributors can only cancel their own fix runs");
   await setRunStatus(runId, "cancelled", { error: `Cancelled by ${user.email}` });
   await emitRunEvent(runId, "cancelled", `Cancelled by ${user.email}.`, { level: "warning" });
   await audit(user.org_id, user.email, "run.cancel", { run_id: runId });
+  return getRun(user.org_id, runId);
+}
+
+/**
+ * Pushes a fix a contributor prepared: the saved, checked change is re-applied to a fresh clone and pushed to a
+ * feature branch without running the AI again. Solution developers and super admins only.
+ */
+export async function pushPreparedRun(user: AuthenticatedUser, runId: string) {
+  if (!hasRole(user.role, pushRoles)) throw forbidden("Only a Solution developer or Super admin can push a prepared fix");
+  const run = await getRun(user.org_id, runId);
+  if (run.status !== "prepared") throw conflict(`Only a prepared fix can be pushed (this run is ${run.status})`);
+  if (!run.has_saved_fix) throw conflict("The prepared fix was not saved; start the fix again");
+  await inTransaction(async (client) => {
+    await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`run-start:${run.project_id}`]);
+    await assertNoActiveRun(run.project_id, client);
+    await client.query(
+      "UPDATE agent_runs SET status = 'queued', push_requested_by_id = $2, finished_at = NULL, error = NULL WHERE id = $1",
+      [runId, user.id],
+    );
+  });
+  await enqueueJob("fix_run", { run_id: runId });
+  await emitRunEvent(runId, "queued", `${user.email} asked to push the prepared fix; re-applying it to a fresh clone.`);
+  await audit(user.org_id, user.email, "run.push_prepared", { run_id: runId, ticket: run.ticket.id, prepared_by: run.requested_by?.email ?? null });
   return getRun(user.org_id, runId);
 }
 
@@ -183,8 +220,9 @@ function pullRequestBody(run: RunView, ticket: TicketDetails): string {
   ].join("\n");
 }
 
-/** Raises the pull request from the fix branch to the base branch once the developer has tested it. */
+/** Raises the pull request from the fix branch to the base branch once the developer has tested it. Super admins only. */
 export async function raisePullRequest(user: AuthenticatedUser, runId: string) {
+  if (!hasRole(user.role, pullRequestRoles)) throw forbidden("Only a Super admin can raise pull requests");
   const run = await getRun(user.org_id, runId);
   if (run.status === "pr_raised" && run.pr_url) return { pr_url: run.pr_url, pr_number: run.pr_number, already_raised: true };
   if (run.status !== "ready_for_test" || !run.branch) throw conflict(`A pull request can only be raised for a fix that is ready for test (this run is ${run.status})`);
@@ -198,10 +236,31 @@ export async function raisePullRequest(user: AuthenticatedUser, runId: string) {
     base: run.base_branch,
     body: pullRequestBody(run, ticket),
   });
-  await setRunStatus(runId, "pr_raised", { pr_url: pull.url, pr_number: pull.number });
+  await setRunStatus(runId, "pr_raised", { pr_url: pull.url, pr_number: pull.number, pr_raised_by_id: user.id });
   await emitRunEvent(runId, "pull_request", `Pull request raised: ${pull.url}`);
   await audit(user.org_id, user.email, "run.pull_request", { run_id: runId, pr_url: pull.url });
   await notifyRun(runId, "pr_raised");
   await postAssistantMessage(run.chat_session_id, `Pull request raised for ${ticket.ticket_id}: ${pull.url}\nIt merges \`${run.branch}\` into \`${run.base_branch}\`; your team's review and CI apply as usual.`, runId);
   return { pr_url: pull.url, pr_number: pull.number, already_raised: false };
+}
+
+/**
+ * Closes (GitHub) / abandons (Azure DevOps) a pull request SDLC Agent raised for this team, without merging.
+ * Only pull requests recorded on a run can be closed here, never ones raised manually. Super admins only.
+ */
+export async function closePullRequest(user: AuthenticatedUser, runId: string) {
+  if (!hasRole(user.role, pullRequestRoles)) throw forbidden("Only a Super admin can close pull requests");
+  const run = await getRun(user.org_id, runId);
+  if (run.status !== "pr_raised" || !run.pr_number) {
+    throw conflict(`Only an open pull request raised by SDLC Agent can be closed (this run is ${run.status})`);
+  }
+  const { repository } = await loadProject(run.project_id);
+  const { client } = await scmClientFor(repository);
+  await client.closePullRequest(run.pr_number);
+  await setRunStatus(runId, "closed", { pr_closed_by_id: user.id });
+  await emitRunEvent(runId, "pull_request", `Pull request closed without merging by ${user.email}: ${run.pr_url}`, { level: "warning" });
+  await audit(user.org_id, user.email, "run.pull_request_close", { run_id: runId, pr_url: run.pr_url });
+  await notifyRun(runId, "pr_closed");
+  await postAssistantMessage(run.chat_session_id, `Pull request for ${run.ticket.id} was closed without merging by ${user.email}: ${run.pr_url}\nThe branch \`${run.branch}\` is kept.`, runId);
+  return getRun(user.org_id, runId);
 }

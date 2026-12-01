@@ -44,6 +44,17 @@ test("fix-ready notifications carry branch, checks, test steps and acceptance cr
   assert.ok(toHtml(message).includes("Login &lt;button&gt; disabled"));
 });
 
+test("fix-ready notifications for edit-only runs say the fix is not verified", () => {
+  const message = buildMessage({
+    event: "fix_ready", project: "Payments", ticket_id: "BUG-1", ticket_title: "Typo", ticket_url: null, branch: "ai-fix/BUG-1",
+    base_branch: "dev", summary: null, error: null, question: null, changes: null,
+    checks: [{ name: "secret_scan", status: "passed" }, { name: "build_and_tests", status: "skipped" }],
+    test_steps: [], acceptance_criteria: [], pr_url: null, run_url: "http://localhost:3000/runs/1",
+  });
+  assert.equal(message.subject, "Fix ready (not verified): BUG-1, Typo");
+  assert.match(message.lines[0], /Not verified/);
+});
+
 test("webhook signatures and service-hook credentials are verified in constant time", () => {
   const body = Buffer.from('{"action":"closed"}');
   const signature = `sha256=${createHmac("sha256", "s3cret").update(body).digest("hex")}`;

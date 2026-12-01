@@ -21,7 +21,11 @@ import {
   FolderKanban,
   GitBranch,
   GitPullRequest,
+  GitPullRequestClosed,
   Hash,
+  PackageCheck,
+  Upload,
+  UserRound,
   ListChecks,
   MessageSquareText,
   Sparkles,
@@ -91,12 +95,14 @@ export default function RunDetailPage() {
 function RunDetail({ id }: { id: string }) {
   const router = useRouter();
   const { refresh, user } = useWorkspace();
+  const permissions = user.permissions;
   const [run, setRun] = useState<Run | null>(null);
   const [events, setEvents] = useState<ChatProgress[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [copied, setCopied] = useState(false);
+  const [copiedId, setCopiedId] = useState(false);
   const [announcement, setAnnouncement] = useState("");
   const announcedStatus = useRef<string | null>(null);
   const loadingRef = useRef(false);
@@ -137,14 +143,16 @@ function RunDetail({ id }: { id: string }) {
     return () => window.clearInterval(timer);
   }, [status, load]);
 
-  async function act(action: "cancel" | "pr") {
+  async function act(action: "cancel" | "pr" | "push" | "close") {
     setBusy(true);
     setError("");
     try {
       if (action === "cancel") await api.cancelRun(id);
+      else if (action === "push") await api.pushRun(id);
+      else if (action === "close") await api.closePullRequest(id);
       else await api.raisePullRequest(id);
       await Promise.all([load(), refresh()]);
-      toast.success(action === "cancel" ? "Run cancelled." : "Pull request raised.");
+      toast.success({ cancel: "Run cancelled.", pr: "Pull request raised.", push: "Pushing the prepared fix to its feature branch.", close: "Pull request closed without merging." }[action]);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
@@ -158,6 +166,17 @@ function RunDetail({ id }: { id: string }) {
       setCopied(true);
       toast.success("Test instructions copied.");
       window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      toast.error("Couldn't copy to the clipboard.");
+    }
+  }
+
+  async function copyRunId() {
+    try {
+      await navigator.clipboard.writeText(id);
+      setCopiedId(true);
+      toast.success("Run ID copied.");
+      window.setTimeout(() => setCopiedId(false), 2000);
     } catch {
       toast.error("Couldn't copy to the clipboard.");
     }
@@ -179,7 +198,11 @@ function RunDetail({ id }: { id: string }) {
     );
   }
 
-  const canCancel = isActiveRun(run.status);
+  const inProgress = isActiveRun(run.status);
+  const isMine = run.requested_by_id === user.id;
+  const canCancel = inProgress && (permissions.push_branch || isMine);
+  const person = (email: string | null) => (email ? (email === user.email ? `${email} (you)` : email) : null);
+  const requester = run.requested_by ? `${run.requested_by.name ?? run.requested_by.email}${isMine ? " (you)" : ""}` : null;
   const added = run.changed_files.reduce((sum, file) => sum + file.added, 0);
   const removed = run.changed_files.reduce((sum, file) => sum + file.removed, 0);
 
@@ -207,7 +230,7 @@ function RunDetail({ id }: { id: string }) {
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {run.status === "failed" && ["org_admin", "project_admin", "developer"].includes(user.role) && (
+          {run.status === "failed" && permissions.start_fix && (
             <RetryRunDialog
               key={run.id}
               ticketId={run.ticket.id}
@@ -239,23 +262,68 @@ function RunDetail({ id }: { id: string }) {
           {run.chat_session_id && (
             <Button asChild variant="outline"><Link href={`/chat?c=${run.chat_session_id}`}><MessageSquareText data-icon="inline-start" /> Open conversation</Link></Button>
           )}
-          {run.status === "ready_for_test" && ["org_admin", "project_admin", "developer"].includes(user.role) && (
+          {run.status === "prepared" && permissions.push_branch && (
+            run.has_saved_fix ? (
+              <Button disabled={busy} onClick={() => void act("push")}>
+                {busy ? <Spinner data-icon="inline-start" /> : <Upload data-icon="inline-start" />} Push feature branch
+              </Button>
+            ) : (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span tabIndex={0}><Button disabled><Upload data-icon="inline-start" /> Push feature branch</Button></span>
+                </TooltipTrigger>
+                <TooltipContent>The prepared fix was not saved — start the fix again.</TooltipContent>
+              </Tooltip>
+            )
+          )}
+          {run.status === "ready_for_test" && (
+            permissions.raise_pr ? (
+              <AlertDialog>
+                <AlertDialogTrigger asChild>
+                  <Button disabled={busy}>
+                    {busy ? <Spinner data-icon="inline-start" /> : <GitPullRequest data-icon="inline-start" />} Raise pull request
+                  </Button>
+                </AlertDialogTrigger>
+                <AlertDialogContent>
+                  <AlertDialogHeader>
+                    <AlertDialogTitle>Raise this pull request?</AlertDialogTitle>
+                    <AlertDialogDescription>
+                      This will create a pull request from {run.branch} into {run.base_branch}. Confirm after testing the branch.
+                    </AlertDialogDescription>
+                  </AlertDialogHeader>
+                  <AlertDialogFooter>
+                    <AlertDialogCancel>Go back</AlertDialogCancel>
+                    <AlertDialogAction onClick={() => void act("pr")}>Confirm and raise PR</AlertDialogAction>
+                  </AlertDialogFooter>
+                </AlertDialogContent>
+              </AlertDialog>
+            ) : (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span tabIndex={0}><Button disabled><GitPullRequest data-icon="inline-start" /> Raise pull request</Button></span>
+                </TooltipTrigger>
+                <TooltipContent>Only a Super admin can raise pull requests</TooltipContent>
+              </Tooltip>
+            )
+          )}
+          {run.status === "pr_raised" && permissions.close_pr && (
             <AlertDialog>
               <AlertDialogTrigger asChild>
-                <Button disabled={busy}>
-                  {busy ? <Spinner data-icon="inline-start" /> : <GitPullRequest data-icon="inline-start" />} Raise pull request
-                </Button>
+                <Button variant="outline" disabled={busy}><GitPullRequestClosed data-icon="inline-start" /> Close pull request</Button>
               </AlertDialogTrigger>
               <AlertDialogContent>
                 <AlertDialogHeader>
-                  <AlertDialogTitle>Raise this pull request?</AlertDialogTitle>
-                  <AlertDialogDescription>
-                    This will create a pull request from {run.branch} into {run.base_branch}. Confirm after testing the branch.
+                  <AlertDialogTitle>Close pull request{run.pr_number ? ` #${run.pr_number}` : ""} without merging?</AlertDialogTitle>
+                  <AlertDialogDescription asChild>
+                    <div className="space-y-2">
+                      <p>This closes (abandons) the pull request for {run.ticket.id}. Nothing is merged.</p>
+                      <p>Only pull requests raised by SDLC Agent can be closed here. The feature branch <code className="font-mono text-xs">{run.branch ?? "for this run"}</code> is kept — GitHub and Azure DevOps don&apos;t allow deleting pull requests.</p>
+                    </div>
                   </AlertDialogDescription>
                 </AlertDialogHeader>
                 <AlertDialogFooter>
-                  <AlertDialogCancel>Go back</AlertDialogCancel>
-                  <AlertDialogAction onClick={() => void act("pr")}>Confirm and raise PR</AlertDialogAction>
+                  <AlertDialogCancel>Keep it open</AlertDialogCancel>
+                  <AlertDialogAction variant="destructive" onClick={() => void act("close")}>Close pull request</AlertDialogAction>
                 </AlertDialogFooter>
               </AlertDialogContent>
             </AlertDialog>
@@ -273,6 +341,31 @@ function RunDetail({ id }: { id: string }) {
           <Button variant="outline" size="sm" className="mt-2 w-fit" onClick={() => void load()}>Refresh run</Button>
         </Alert>
       )}
+      {run.status === "prepared" && (
+        <div className="flex flex-col gap-4 rounded-xl border border-dashed border-warning/40 bg-warning-soft/40 p-4 sm:flex-row sm:items-center">
+          <IconTile icon={PackageCheck} tone="warning" className="size-10" />
+          <div className="min-w-0 flex-1 space-y-1">
+            <p className="text-sm font-medium">
+              {permissions.push_branch
+                ? `Fix prepared${requester ? ` by ${requester}` : ""} and saved — not pushed yet.`
+                : "Your fix is prepared and saved — it hasn't been pushed."}
+            </p>
+            <p className="text-sm text-muted-foreground">
+              {permissions.push_branch
+                ? "Review the summary, checks and changed files, then push the feature branch. The branch is created from the base branch and verified again."
+                : "Share this run ID with a Solution developer or Super admin to push it."}
+            </p>
+          </div>
+          {!permissions.push_branch && (
+            <div className="flex min-w-0 items-center gap-1 rounded-lg border bg-card py-1 pr-1 pl-3 sm:max-w-sm">
+              <code className="min-w-0 truncate font-mono text-sm font-semibold" title={run.id}>{run.id}</code>
+              <Button variant="ghost" size="sm" className="shrink-0" onClick={() => void copyRunId()} aria-label="Copy run ID">
+                {copiedId ? <Check data-icon="inline-start" /> : <Copy data-icon="inline-start" />} {copiedId ? "Copied" : "Copy"}
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
       {run.status === "failed" && run.error && (
         <Alert variant="destructive">
           <CircleX />
@@ -286,7 +379,7 @@ function RunDetail({ id }: { id: string }) {
           <SectionCard title="What the agent found" icon={Sparkles}>
             <div className="flex flex-col gap-4">
               <p className="text-[15px] leading-relaxed whitespace-pre-wrap text-pretty">
-                {run.summary ?? (canCancel ? "The agent is still investigating. This page updates automatically." : "No summary was recorded.")}
+                {run.summary ?? (inProgress ? "The agent is still investigating. This page updates automatically." : "No summary was recorded.")}
               </p>
               {run.root_cause && <Callout label="Root cause">{run.root_cause}</Callout>}
               {run.ticket.acceptance_criteria && <Callout label="Acceptance criteria">{run.ticket.acceptance_criteria}</Callout>}
@@ -373,7 +466,17 @@ function RunDetail({ id }: { id: string }) {
         <div className="flex min-w-0 flex-col gap-6">
           <SectionCard title="Run details" icon={Ticket}>
             <dl className="divide-y text-sm">
+              <DetailRow icon={Hash} label="Run ID">
+                <button type="button" onClick={() => void copyRunId()} className="inline-flex max-w-full items-center gap-1.5 font-mono text-xs transition-colors hover:text-muted-foreground" title="Copy run ID">
+                  <span className="truncate">{run.id.slice(0, 8)}…</span>{copiedId ? <Check className="size-3.5 shrink-0" aria-hidden="true" /> : <Copy className="size-3.5 shrink-0" aria-hidden="true" />}
+                  <span className="sr-only">Copy run ID</span>
+                </button>
+              </DetailRow>
               <DetailRow icon={FolderKanban} label="Project">{run.project_name}</DetailRow>
+              <DetailRow icon={UserRound} label="Requested by"><span title={run.requested_by?.email}>{requester ?? "Unknown"}</span></DetailRow>
+              {run.pushed_by_email && <DetailRow icon={Upload} label="Pushed by">{person(run.pushed_by_email)}</DetailRow>}
+              {run.pr_raised_by_email && <DetailRow icon={GitPullRequest} label="PR raised by">{person(run.pr_raised_by_email)}</DetailRow>}
+              {run.pr_closed_by_email && <DetailRow icon={GitPullRequestClosed} label="PR closed by">{person(run.pr_closed_by_email)}</DetailRow>}
               <DetailRow icon={GitBranch} label="Base branch"><code className="font-mono text-xs">{run.base_branch}</code></DetailRow>
               <DetailRow icon={GitBranch} label="Fix branch"><code className="font-mono text-xs">{run.branch ?? "Not created yet"}</code></DetailRow>
               <DetailRow icon={Clock} label="Started">{run.started_at ? new Date(run.started_at).toLocaleString() : "Queued"}</DetailRow>

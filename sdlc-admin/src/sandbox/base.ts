@@ -47,6 +47,8 @@ export interface SandboxDriver {
   putDirectory(handle: SandboxHandle, localPath: string, remotePath: string, options?: CopyOptions): Promise<void>;
   getDirectory(handle: SandboxHandle, remotePath: string, localPath: string): Promise<void>;
   destroy(handle: SandboxHandle): Promise<void>;
+  /** Resolves to null when the driver can run sandboxes, or the reason it cannot (e.g. Docker is not running). */
+  unavailableReason?(): Promise<string | null>;
   close?(): Promise<void>;
 }
 

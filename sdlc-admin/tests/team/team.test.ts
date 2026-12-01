@@ -6,6 +6,7 @@ import type { AuthenticatedUser, UserRole } from "../../src/models.js";
 import { listAudit, parseAuditCursor } from "../../src/team/audit-log.js";
 import { acceptInvite, createInvite, listInvites, lookupInvite, revokeInvite } from "../../src/team/invites.js";
 import { memberChangeProblem, updateMember } from "../../src/team/members.js";
+import { createTeam, deleteTeam, listMyTeams, removeMember, resolveActiveTeam, switchTeam } from "../../src/team/teams.js";
 
 const tag = randomUUID().slice(0, 8);
 const email = (name: string) => `${name}-${tag}@team-test.example`;
@@ -34,7 +35,7 @@ let admin: AuthenticatedUser;
 
 before(async () => {
   org = await createOrg("Team test");
-  admin = await createUser(org, "admin", "org_admin");
+  admin = await createUser(org, "admin", "super_admin");
 });
 
 after(async () => {
@@ -43,20 +44,20 @@ after(async () => {
   await pool.end();
 });
 
-test("role rules: no self-demotion or self-deactivation, and one active org admin always remains", () => {
-  const self = { id: "a", role: "org_admin" as const, is_active: true };
+test("role rules: no self-demotion or self-deactivation, and one active super admin always remains", () => {
+  const self = { id: "a", role: "super_admin" as const, is_active: true };
   assert.match(memberChangeProblem("a", self, { role: "developer" }, 2)!, /own role/);
-  assert.match(memberChangeProblem("a", self, { is_active: false }, 2)!, /deactivate your own/);
-  assert.equal(memberChangeProblem("a", self, { role: "org_admin", is_active: true }, 1), null);
+  assert.match(memberChangeProblem("a", self, { is_active: false }, 2)!, /deactivate yourself/);
+  assert.equal(memberChangeProblem("a", self, { role: "super_admin", is_active: true }, 1), null);
 
-  const other = { id: "b", role: "org_admin" as const, is_active: true };
-  assert.match(memberChangeProblem("a", other, { role: "viewer" }, 1)!, /at least one active org admin/);
-  assert.match(memberChangeProblem("a", other, { is_active: false }, 1)!, /at least one active org admin/);
-  assert.equal(memberChangeProblem("a", other, { role: "viewer" }, 2), null);
-  assert.equal(memberChangeProblem("a", { id: "b", role: "developer", is_active: false }, { is_active: true, role: "org_admin" }, 1), null);
+  const other = { id: "b", role: "super_admin" as const, is_active: true };
+  assert.match(memberChangeProblem("a", other, { role: "contributor" }, 1)!, /at least one active super admin/);
+  assert.match(memberChangeProblem("a", other, { is_active: false }, 1)!, /at least one active super admin/);
+  assert.equal(memberChangeProblem("a", other, { role: "contributor" }, 2), null);
+  assert.equal(memberChangeProblem("a", { id: "b", role: "developer", is_active: false }, { is_active: true, role: "super_admin" }, 1), null);
 });
 
-test("member updates are org-scoped, enforce the rules, revoke sessions on deactivation and are audited", async () => {
+test("member updates are team-scoped, enforce the rules and are audited; deactivation applies to this team only", async () => {
   const dev = await createUser(org, "dev", "developer");
   await pool.query(
     "INSERT INTO auth_sessions (user_id, refresh_token_hash, expires_at, absolute_expires_at) VALUES ($1, $2, now() + interval '1 day', now() + interval '1 day')",
@@ -66,17 +67,19 @@ test("member updates are org-scoped, enforce the rules, revoke sessions on deact
 
   const deactivated = await updateMember(admin, dev.id, { is_active: false });
   assert.equal(deactivated.is_active, false);
+  const membership = await pool.query<{ is_active: boolean }>("SELECT is_active FROM team_memberships WHERE org_id = $1 AND user_id = $2", [org, dev.id]);
+  assert.equal(membership.rows[0].is_active, false);
   const open = await pool.query("SELECT 1 FROM auth_sessions WHERE user_id = $1 AND revoked_at IS NULL", [dev.id]);
-  assert.equal(open.rowCount, 0);
+  assert.equal(open.rowCount, 1, "the account stays signed in; only this team's access is paused");
 
-  const promoted = await updateMember(admin, dev.id, { is_active: true, role: "org_admin" });
-  assert.deepEqual([promoted.role, promoted.is_active], ["org_admin", true]);
+  const promoted = await updateMember(admin, dev.id, { is_active: true, role: "super_admin" });
+  assert.deepEqual([promoted.role, promoted.is_active], ["super_admin", true]);
   // With two admins, the second can be demoted again, but then the first is the last one.
-  await updateMember(admin, dev.id, { role: "viewer" });
-  await assert.rejects(updateMember({ ...dev, role: "org_admin" }, admin.id, { role: "viewer" }), status(409));
+  await updateMember(admin, dev.id, { role: "contributor" });
+  await assert.rejects(updateMember({ ...dev, role: "super_admin" }, admin.id, { role: "contributor" }), status(409));
 
   const outsider = await createUser(await createOrg("Elsewhere"), "outsider", "developer");
-  await assert.rejects(updateMember(admin, outsider.id, { role: "viewer" }), status(404));
+  await assert.rejects(updateMember(admin, outsider.id, { role: "contributor" }), status(404));
 
   const log = await listAudit(org, { limit: 10, action: "team" });
   assert.deepEqual(
@@ -97,8 +100,8 @@ test("audit log pages newest first without skipping entries written in the same 
   assert.equal(pageTwo.next_before, null);
 });
 
-test("invite lifecycle: lookup, email match, expiry, revoke, non-empty org rejection and acceptance", async () => {
-  const invitee = await createUser(await createOrg("Personal"), "invitee", "org_admin");
+test("invite lifecycle: lookup, email match, expiry, revoke and acceptance into an additional team", async () => {
+  const invitee = await createUser(await createOrg("Personal"), "invitee", "super_admin");
   const session = await pool.query<{ id: string }>("INSERT INTO chat_sessions (org_id, user_id) VALUES ($1, $2) RETURNING id", [invitee.org_id, invitee.id]);
 
   const invite = await createInvite(admin, { email: invitee.email.toUpperCase(), role: "developer" });
@@ -113,13 +116,13 @@ test("invite lifecycle: lookup, email match, expiry, revoke, non-empty org rejec
   await assert.rejects(lookupInvite("not-a-real-token-at-all"), status(404));
 
   // Re-inviting replaces the old link.
-  const again = await createInvite(admin, { email: invitee.email, role: "viewer" });
+  const again = await createInvite(admin, { email: invitee.email, role: "contributor" });
   assert.equal((await lookupInvite(token)).status, "revoked");
   await assert.rejects(acceptInvite(invitee, token), status(410));
   assert.deepEqual((await listInvites(org)).map((item) => item.id), [again.id]);
   const againToken = tokenOf(again.invite_url);
 
-  const stranger = await createUser(await createOrg("Stranger"), "stranger", "org_admin");
+  const stranger = await createUser(await createOrg("Stranger"), "stranger", "super_admin");
   await assert.rejects(acceptInvite(stranger, againToken), status(403));
 
   await pool.query("UPDATE org_invites SET expires_at = now() - interval '1 minute' WHERE id = $1", [again.id]);
@@ -133,12 +136,6 @@ test("invite lifecycle: lookup, email match, expiry, revoke, non-empty org rejec
 
   const final = await createInvite(admin, { email: invitee.email, role: "developer" });
   const finalToken = tokenOf(final.invite_url);
-  const teammate = await createUser(invitee.org_id, "teammate", "developer");
-  await assert.rejects(acceptInvite(invitee, finalToken), (error: unknown) => status(409)(error) && /1 other member/.test(String(error)));
-  await pool.query("DELETE FROM users WHERE id = $1", [teammate.id]);
-  await pool.query("INSERT INTO projects (org_id, name, default_branch, run_config) VALUES ($1, 'Busy', 'main', '{}')", [invitee.org_id]);
-  await assert.rejects(acceptInvite(invitee, finalToken), (error: unknown) => status(409)(error) && /1 project/.test(String(error)));
-  await pool.query("DELETE FROM projects WHERE org_id = $1", [invitee.org_id]);
 
   await pool.query("UPDATE users SET email_verified = false WHERE id = $1", [invitee.id]);
   await assert.rejects(acceptInvite(invitee, finalToken), status(403));
@@ -148,12 +145,56 @@ test("invite lifecycle: lookup, email match, expiry, revoke, non-empty org rejec
   assert.deepEqual([joined.org_id, joined.role], [org, "developer"]);
   const moved = await pool.query<{ org_id: string; role: string }>("SELECT org_id, role FROM users WHERE id = $1", [invitee.id]);
   assert.deepEqual(moved.rows[0], { org_id: org, role: "developer" });
-  const oldOrg = await pool.query("SELECT 1 FROM orgs WHERE id = $1", [invitee.org_id]);
-  assert.equal(oldOrg.rowCount, 0);
+  // Users can belong to several teams: the previous team, its role and its chats are kept.
+  const teams = await listMyTeams({ ...invitee, org_id: org, role: "developer" });
+  assert.deepEqual(teams.map((team) => [team.id, team.role, team.is_current]).sort(), [[invitee.org_id, "super_admin", false], [org, "developer", true]].sort());
   const chat = await pool.query<{ org_id: string }>("SELECT org_id FROM chat_sessions WHERE id = $1", [session.rows[0].id]);
-  assert.equal(chat.rows[0].org_id, org);
+  assert.equal(chat.rows[0].org_id, invitee.org_id);
   assert.equal((await lookupInvite(finalToken)).status, "accepted");
   await assert.rejects(acceptInvite({ ...invitee, org_id: org }, finalToken), status(410));
-  await assert.rejects(createInvite(admin, { email: invitee.email, role: "viewer" }), status(409));
+  await assert.rejects(createInvite(admin, { email: invitee.email, role: "contributor" }), status(409));
   assert.deepEqual(await listInvites(org), []);
+});
+
+test("teams: create, switch, list, and removal moves the user to another team", async () => {
+  const owner = await createUser(await createOrg("Owner home"), "owner", "super_admin");
+  const created = await createTeam(owner, "  Payments squad ");
+  orgIds.push(created.id);
+  assert.deepEqual([created.name, created.role, created.is_current, created.member_count], ["Payments squad", "super_admin", true, 1]);
+  await assert.rejects(createTeam(owner, "x"), status(400));
+  await assert.rejects(createTeam({ ...owner, role: "developer" }, "Not allowed"), status(403));
+
+  const back = await switchTeam({ ...owner, org_id: created.id }, owner.org_id);
+  assert.deepEqual(back, { org_id: owner.org_id, role: "super_admin" });
+  await assert.rejects(switchTeam(owner, org), status(403));
+
+  // The owner is the team's only super admin, so they cannot be removed.
+  const member = await createUser(org, "member", "contributor");
+  await assert.rejects(removeMember(admin, admin.id), status(409));
+  await removeMember(admin, member.id);
+  const fallback = await resolveActiveTeam(member.id);
+  assert.notEqual(fallback.org_id, org);
+  assert.equal(fallback.role, "super_admin");
+  orgIds.push(fallback.org_id);
+});
+test("deleting a team needs a super admin and the team name, and keeps members' accounts and connections", async () => {
+  const boss = await createUser(await createOrg("Boss home"), "boss", "super_admin");
+  const doomed = await createTeam(boss, "Doomed team");
+  const helper = await createUser(doomed.id, "helper", "developer");
+  await pool.query(
+    "INSERT INTO oauth_connections (org_id, user_id, provider, account_id, access_token_ciphertext) VALUES ($1, $2, 'github', 'gh-1', 'x')",
+    [doomed.id, helper.id],
+  );
+  const bossInDoomed = { ...boss, org_id: doomed.id, role: "super_admin" as const };
+  await assert.rejects(deleteTeam({ ...helper, role: "developer" }, "Doomed team"), status(403));
+  await assert.rejects(deleteTeam(bossInDoomed, "wrong name"), status(400));
+
+  const result = await deleteTeam(bossInDoomed, " doomed TEAM ");
+  assert.equal(result.current_team_id, boss.org_id);
+  assert.equal((await pool.query("SELECT 1 FROM orgs WHERE id = $1", [doomed.id])).rowCount, 0);
+  const helperNow = await pool.query<{ org_id: string; role: string }>("SELECT org_id, role FROM users WHERE id = $1", [helper.id]);
+  assert.notEqual(helperNow.rows[0].org_id, doomed.id);
+  orgIds.push(helperNow.rows[0].org_id);
+  const connection = await pool.query<{ org_id: string }>("SELECT org_id FROM oauth_connections WHERE user_id = $1", [helper.id]);
+  assert.equal(connection.rows[0].org_id, helperNow.rows[0].org_id);
 });

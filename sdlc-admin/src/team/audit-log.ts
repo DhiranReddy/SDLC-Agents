@@ -33,7 +33,7 @@ export const isAuditCursor = (value: string) => cursorPattern.test(value);
  */
 export async function listAudit(
   orgId: string,
-  options: { limit: number; before?: string; action?: string },
+  options: { limit: number; before?: string; action?: string; actor?: string },
   db: Queryable = pool,
 ): Promise<AuditPage> {
   const cursor = parseAuditCursor(options.before);
@@ -47,9 +47,10 @@ export async function listAudit(
      WHERE a.org_id = $1
        AND ($2::timestamptz IS NULL OR (a.created_at, a.id) < ($2::timestamptz, $5::uuid))
        AND ($3::text IS NULL OR a.action = $3 OR a.action LIKE $3 || '.%')
+       AND ($6::text IS NULL OR lower(a.actor) = lower($6))
      ORDER BY a.created_at DESC, a.id DESC
      LIMIT $4`,
-    [orgId, cursor?.at ?? null, options.action ?? null, options.limit + 1, cursor?.id ?? null],
+    [orgId, cursor?.at ?? null, options.action ?? null, options.limit + 1, cursor?.id ?? null, options.actor ?? null],
   );
   const rows = result.rows.slice(0, options.limit);
   const actions = await db.query<{ action: string }>(

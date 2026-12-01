@@ -19,7 +19,7 @@ const writes: string[] = [];
 
 before(async () => {
   fixture = await seedE2E({ E2E_EMAIL: `run-start-${tag}@example.test`, E2E_PROJECT: `Run start ${tag}`, E2E_BOARDS_URL: "https://boards.test" });
-  user = { id: fixture.user_id, org_id: fixture.org_id, email: fixture.email, name: null, role: "org_admin", session_id: randomUUID() };
+  user = { id: fixture.user_id, org_id: fixture.org_id, email: fixture.email, name: null, role: "super_admin", session_id: randomUUID() };
   await pool.query(
     "INSERT INTO notification_channels (org_id, kind, name, target_ciphertext, events) VALUES ($1, 'slack', 'test', $2, ARRAY['fix_started'])",
     [fixture.org_id, encryptSecret("https://example.test/hook")],

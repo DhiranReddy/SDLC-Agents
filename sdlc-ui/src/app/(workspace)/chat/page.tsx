@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUpRight,
@@ -79,6 +80,7 @@ function upsertStep(steps: ToolStep[], event: ChatToolEvent): ToolStep[] {
 
 export default function ChatPage() {
   const { user, projects, runs, workspaceReady, refresh } = useWorkspace();
+  const router = useRouter();
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [sessionsLoading, setSessionsLoading] = useState(true);
   const [sessionsError, setSessionsError] = useState("");
@@ -474,6 +476,7 @@ export default function ChatPage() {
       projects={projects}
       projectId={projectId}
       onProjectChange={(id) => { setProjectId(id); projectDirty.current = true; }}
+      onOnboardProjects={user.permissions.onboard_projects ? () => router.push("/onboarding?step=1") : undefined}
       openMenu={openMenu}
       onOpenMenuChange={setOpenMenu}
       lastUserMessage={lastUserMessage}
@@ -614,7 +617,9 @@ export default function ChatPage() {
               <p className="mt-2 max-w-md text-[15px] text-pretty text-muted-foreground animate-fade-up">
                 {projects.length
                   ? <>Share a ticket and the agent will investigate across your <span className="font-medium text-foreground">{projects.length} {projects.length === 1 ? "project" : "projects"}</span>, fix it on a new branch and run your checks.</>
-                  : <>Connect a repository to get started — type <span className="font-mono text-foreground">/onboard</span> or <Link href="/onboarding" className="font-medium text-foreground underline underline-offset-4">set one up</Link>.</>}
+                  : user.permissions.onboard_projects
+                    ? <>Connect a repository to get started — type <span className="font-mono text-foreground">/onboard</span> or <Link href="/onboarding?step=1" className="font-medium text-foreground underline underline-offset-4">set one up</Link>.</>
+                    : <>This team has no projects yet. Ask a Super admin to onboard one — you can still ask the agent questions meanwhile.</>}
               </p>
               <div className="relative z-20 mt-8 w-full text-left animate-fade-up">
                 {composer("hero")}

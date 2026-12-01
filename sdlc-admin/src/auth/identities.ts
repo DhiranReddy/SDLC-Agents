@@ -27,10 +27,10 @@ async function createOrg(client: pg.PoolClient, hostedDomain: string | null, fal
     const org = await client.query<{ id: string }>("SELECT id FROM orgs WHERE domain = $1", [hostedDomain]);
     if (org.rows[0]) return { orgId: org.rows[0].id, role: "developer" };
     const created = await client.query<{ id: string }>("INSERT INTO orgs (name, domain) VALUES ($1, $1) RETURNING id", [hostedDomain]);
-    return { orgId: created.rows[0].id, role: "org_admin" };
+    return { orgId: created.rows[0].id, role: "super_admin" };
   }
   const created = await client.query<{ id: string }>("INSERT INTO orgs (name) VALUES ($1) RETURNING id", [fallbackName.slice(0, 200)]);
-  return { orgId: created.rows[0].id, role: "org_admin" };
+  return { orgId: created.rows[0].id, role: "super_admin" };
 }
 
 /**
