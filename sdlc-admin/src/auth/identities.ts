@@ -60,7 +60,9 @@ export async function upsertOAuthUser(identity: OAuthIdentity): Promise<{ id: st
     const match = sameEmail.rows[0];
     if (match && match.email_verified) {
       if (!match.is_active) throw new AppError(403, "Your account has been deactivated");
-      if (match.linked) throw conflict(`This email is already linked to a different ${label[identity.kind]} account`);
+      // /auth/dev-login stores a "dev:<email>" placeholder; a real Google sign-in for that email replaces it.
+      const devPlaceholder = identity.kind === "google" && match.linked?.startsWith("dev:");
+      if (match.linked && !devPlaceholder) throw conflict(`This email is already linked to a different ${label[identity.kind]} account`);
       await client.query(
         `UPDATE users SET ${idColumn} = $2, name = COALESCE(name, $3), picture_url = COALESCE(picture_url, $4) WHERE id = $1`,
         [match.id, identity.subject, identity.name, identity.picture],

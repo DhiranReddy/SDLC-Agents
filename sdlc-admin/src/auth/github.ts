@@ -9,8 +9,7 @@ import { safeRedirectPath } from "./google.js";
 
 const LOGIN_PURPOSE = "login:github";
 
-// GitHub accepts any redirect_uri under the OAuth app's callback URL, so registering the API's base URL
-// (e.g. http://localhost:8000) covers both this sign-in callback and /connections/github/callback.
+// Register this and /connections/github/callback as redirect URIs on the GitHub OAuth app.
 export const githubLoginRedirectUri = () => `${settings.APP_PUBLIC_URL}/auth/github/callback`;
 
 export async function githubAuthorizeUrl(redirectTo?: string): Promise<string> {

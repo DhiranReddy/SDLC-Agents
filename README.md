@@ -91,10 +91,9 @@ Azure OpenAI models appear in the picker (labelled e.g. "GPT-4o (Azure)") only w
 `api-key` header and streamed responses; the conversation and tool calls are translated from the Anthropic format,
 so chat history and fix runs work the same with either provider.
 
-**GitHub OAuth app.** Create one under *GitHub → Settings → Developer settings → OAuth Apps* and set the
-*Authorization callback URL* to the API's base URL (for example `http://localhost:8000`). GitHub accepts any
-callback below it, which covers both `/auth/github/callback` (sign-in) and `/connections/github/callback`
-(connecting an account). Organization repositories appear once the organization approves the app; the onboarding
+**GitHub OAuth app.** Create one under *GitHub → Settings → Developer settings → OAuth Apps* and register both
+callbacks as exact redirect URIs (leave wildcard matching off): `http://localhost:8000/auth/github/callback`
+(sign-in) and `http://localhost:8000/connections/github/callback` (connecting an account). Organization repositories appear once the organization approves the app; the onboarding
 page links to the GitHub page where users request that access.
 
 **Google OAuth client.** Add `http://localhost:8000/auth/google/callback` as an authorized redirect URI.
