@@ -35,7 +35,7 @@ function budgetTone(percent: number | null): Tone {
 
 export default function UsagePage() {
   const { user } = useWorkspace();
-  const isAdmin = user.role === "org_admin";
+  const isAdmin = user.permissions.manage_team;
   const [days, setDays] = useState<number>(30);
   const [summary, setSummary] = useState<UsageSummary | null>(null);
   const [loading, setLoading] = useState(true);
@@ -68,7 +68,7 @@ export default function UsagePage() {
         eyebrow={summary?.scope === "self" ? "Your activity" : "Workspace"}
         title="Usage"
         description={summary?.scope === "self"
-          ? "Tokens used by your chats and fix runs. Org admins can see the whole workspace."
+          ? "Tokens used by your chats and fix runs. Super admins can see the whole team."
           : "AI tokens used across chats and fix runs, and how the month is tracking against your budget."}
         actions={(
           <ToggleGroup

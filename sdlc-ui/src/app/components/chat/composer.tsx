@@ -1,7 +1,7 @@
 "use client";
 
 import { forwardRef, useEffect, useId, useMemo, useRef, useState } from "react";
-import { ArrowUp, Check, ChevronDown, Copy, Cpu, FolderKanban, Globe, Paperclip, Plug, Server, Slash, Square } from "lucide-react";
+import { ArrowUp, Check, ChevronDown, Copy, Cpu, FolderKanban, FolderPlus, Globe, Paperclip, Plug, Server, Slash, Square } from "lucide-react";
 import { toast } from "sonner";
 import type { ChatOptions, Project } from "@/lib/api";
 import { cn } from "@/lib/utils";
@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
@@ -46,6 +47,8 @@ interface ComposerProps {
   projects: Project[];
   projectId: string | null;
   onProjectChange: (id: string | null) => void;
+  /** Shown as "Onboard projects…" at the bottom of the project menu when the user may onboard projects. */
+  onOnboardProjects?: () => void;
   openMenu: ComposerMenu;
   onOpenMenuChange: (menu: ComposerMenu) => void;
   lastUserMessage?: string;
@@ -263,13 +266,14 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
             <DropdownMenuContent align="start" className="w-72">
               <DropdownMenuLabel className="text-xs text-muted-foreground">Model</DropdownMenuLabel>
               <DropdownMenuRadioGroup value={model} onValueChange={props.onModelChange}>
-                {(["anthropic", "azure_openai"] as const).map((provider) => {
-                  const group = options?.models.filter((item) => (item.provider ?? (item.id.startsWith("azure:") ? "azure_openai" : "anthropic")) === provider) ?? [];
+                {(["anthropic", "azure_openai", "openai_compatible"] as const).map((provider) => {
+                  const group = options?.models.filter((item) => (item.provider ?? (item.id.startsWith("azure:") ? "azure_openai" : item.id.startsWith("oc:") ? "openai_compatible" : "anthropic")) === provider) ?? [];
                   if (!group.length) return null;
+                  const groupLabel = provider === "anthropic" ? "Anthropic" : provider === "azure_openai" ? "Azure OpenAI" : "Other providers";
                   return (
-                    <div key={provider} role="group" aria-label={provider === "anthropic" ? "Anthropic" : "Azure OpenAI"}>
+                    <div key={provider} role="group" aria-label={groupLabel}>
                       {options!.models.length > group.length && (
-                        <p className="px-2 pt-2 pb-1 text-[10px] font-medium tracking-wide text-muted-foreground uppercase">{provider === "anthropic" ? "Anthropic" : "Azure OpenAI"}</p>
+                        <p className="px-2 pt-2 pb-1 text-[10px] font-medium tracking-wide text-muted-foreground uppercase">{groupLabel}</p>
                       )}
                       {group.map((item) => (
                         <DropdownMenuRadioItem key={item.id} value={item.id} className="py-2">
@@ -286,7 +290,7 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
               {options && options.models.length < 2 && (
                 <>
                   <DropdownMenuSeparator />
-                  <p className="px-2 py-1.5 text-xs text-muted-foreground">Admins can offer more models with <code className="font-mono">anthropic.chat_models</code> or <code className="font-mono">azure_openai.deployments</code> in config.</p>
+                  <p className="px-2 py-1.5 text-xs text-muted-foreground">Admins can offer more models with <code className="font-mono">anthropic.chat_models</code>, <code className="font-mono">azure_openai.deployments</code> or <code className="font-mono">openai_compatible.models</code> in config.</p>
                 </>
               )}
             </DropdownMenuContent>
@@ -397,7 +401,13 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
                   </DropdownMenuRadioItem>
                 ))}
               </DropdownMenuRadioGroup>
-              {!projects.length && <p className="px-2 py-1.5 text-xs text-muted-foreground">No projects yet — try <span className="font-mono">/onboard</span>.</p>}
+              {!projects.length && <p className="px-2 py-1.5 text-xs text-muted-foreground">{props.onOnboardProjects ? <>No projects yet — try <span className="font-mono">/onboard</span>.</> : "No projects yet — ask a Super admin to onboard one."}</p>}
+              {props.onOnboardProjects && (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onSelect={props.onOnboardProjects}><FolderPlus /> Onboard projects…</DropdownMenuItem>
+                </>
+              )}
             </DropdownMenuContent>
           </DropdownMenu>
 

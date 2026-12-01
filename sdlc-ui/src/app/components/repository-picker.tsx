@@ -18,24 +18,28 @@ type Visibility = "all" | "public" | "private";
 
 const ALL_OWNERS = "__all__";
 
+/** Searchable, filterable multi-select list of the repositories a connected account can access. */
 export function RepositoryPicker({
   repositories,
   loading,
   error,
-  selectedUrl,
+  selectedUrls,
+  unavailable = {},
   manageAccessUrl,
   truncated,
-  onSelect,
+  onToggle,
   onRefresh,
   onReconnect,
 }: {
   repositories: AccessibleRepository[];
   loading: boolean;
   error: string;
-  selectedUrl: string;
+  selectedUrls: string[];
+  /** Repositories that can't be picked, keyed by URL, with the reason shown as a badge (e.g. already onboarded). */
+  unavailable?: Record<string, string>;
   manageAccessUrl: string | null;
   truncated: boolean;
-  onSelect: (repository: AccessibleRepository) => void;
+  onToggle: (repository: AccessibleRepository) => void;
   onRefresh: () => void;
   onReconnect?: () => void;
 }) {
@@ -148,7 +152,7 @@ export function RepositoryPicker({
       </div>
 
       <ScrollArea className="h-[320px]">
-        <div className="flex flex-col p-1.5" role="listbox" aria-label="Repositories">
+        <div className="flex flex-col p-1.5" role="listbox" aria-label="Repositories" aria-multiselectable="true">
           {visible.length === 0 ? (
             <div className="flex h-[300px] flex-col items-center justify-center gap-2 px-6 text-center">
               <Search className="size-5 text-muted-foreground" aria-hidden="true" />
@@ -157,23 +161,34 @@ export function RepositoryPicker({
               </p>
             </div>
           ) : visible.map((repo) => {
-            const selected = repo.url === selectedUrl;
+            const selected = selectedUrls.includes(repo.url);
+            const blocked = unavailable[repo.url];
             return (
               <button
                 type="button"
                 role="option"
                 aria-selected={selected}
-                disabled={repo.archived}
+                disabled={repo.archived || Boolean(blocked)}
                 className={cn(
                   "group flex w-full items-start gap-3 rounded-lg border border-transparent px-2.5 py-2.5 text-left transition-colors outline-none",
                   "hover:bg-muted/70 focus-visible:ring-3 focus-visible:ring-ring/50",
                   "disabled:cursor-not-allowed disabled:opacity-55 disabled:hover:bg-transparent",
                   selected && "border-border bg-muted hover:bg-muted",
                 )}
-                onClick={() => onSelect(repo)}
+                onClick={() => onToggle(repo)}
                 key={repo.url}
-                title={repo.archived ? "Archived repositories are read-only" : repo.full_name}
+                title={repo.archived ? "Archived repositories are read-only" : blocked ? `${repo.full_name} · ${blocked}` : repo.full_name}
               >
+                <span
+                  className={cn(
+                    "mt-2 grid size-4 shrink-0 place-items-center rounded-[4px] border transition-colors",
+                    selected ? "border-primary bg-primary text-primary-foreground" : "border-input bg-card group-hover:border-foreground/40",
+                    blocked && "border-success/40 bg-success-soft text-success",
+                  )}
+                  aria-hidden="true"
+                >
+                  {(selected || blocked) && <Check className="size-3" />}
+                </span>
                 <span
                   className={cn(
                     "mt-0.5 grid size-8 shrink-0 place-items-center rounded-lg border",
@@ -191,6 +206,7 @@ export function RepositoryPicker({
                   <span className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground">
                     <Badge variant="outline" className="h-4.5 px-1.5 text-[10px]">{repo.private ? "Private" : "Public"}</Badge>
                     {repo.archived && <Badge variant="secondary" className="h-4.5 px-1.5 text-[10px]"><Archive /> Archived</Badge>}
+                    {blocked && <Badge className="h-4.5 bg-success-soft px-1.5 text-[10px] text-success">{blocked}</Badge>}
                     {repo.can_push === false && !repo.archived && <Badge className="h-4.5 bg-warning-soft px-1.5 text-[10px] text-warning">Read-only access</Badge>}
                     {repo.language && <span>{repo.language}</span>}
                     {repo.default_branch && (
@@ -198,15 +214,6 @@ export function RepositoryPicker({
                     )}
                     {repo.updated_at && <span>Updated {relativeTime(repo.updated_at)}</span>}
                   </span>
-                </span>
-                <span
-                  className={cn(
-                    "mt-1.5 grid size-5 shrink-0 place-items-center rounded-full border transition-colors",
-                    selected ? "border-primary bg-primary text-primary-foreground" : "border-border bg-card opacity-0 group-hover:opacity-100 group-disabled:opacity-0",
-                  )}
-                  aria-hidden="true"
-                >
-                  {selected && <Check className="size-3" />}
                 </span>
               </button>
             );
@@ -216,6 +223,7 @@ export function RepositoryPicker({
 
       <div className="flex flex-col gap-1.5 border-t bg-muted/40 px-3.5 py-2.5 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between">
         <span className="tabular-nums">
+          {selectedUrls.length > 0 && <span className="font-medium text-foreground">{selectedUrls.length} selected · </span>}
           {truncated ? "Showing your 1,000 most recently updated repositories. Use search or a URL for older ones." : `${visible.length} of ${repositories.length} shown`}
         </span>
         {manageAccessUrl && (

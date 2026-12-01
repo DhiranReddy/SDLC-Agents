@@ -55,7 +55,7 @@ export default function InvitePage() {
     setError("");
     try {
       const joined = await teamApi.acceptInvite(token);
-      toast.success(`Welcome to ${joined.org_name}! You joined as ${roleLabel(joined.role).toLowerCase()}.`);
+      toast.success(`Welcome to ${joined.org_name}! You joined as ${roleLabel(joined.role)}.`);
       router.replace("/chat");
     } catch (reason) {
       setError(errorText(reason));
@@ -118,8 +118,8 @@ function InviteDetails({ invite, user, busy, error, loginHref, onAccept, onSwitc
   onSwitchAccount: () => void;
 }) {
   const unusable = invite.status === "accepted" ? "This invitation has already been used."
-    : invite.status === "revoked" ? "This invitation was revoked. Ask an admin for a new one."
-    : invite.expired ? "This invitation has expired. Ask an admin for a new one."
+    : invite.status === "revoked" ? "This invitation was revoked. Ask a Super admin for a new one."
+    : invite.expired ? "This invitation has expired. Ask a Super admin for a new one."
     : null;
   const wrongAccount = Boolean(user && user.email.toLowerCase() !== invite.email.toLowerCase());
   const inviter = invite.inviter?.name ?? invite.inviter?.email;
@@ -130,13 +130,13 @@ function InviteDetails({ invite, user, busy, error, loginHref, onAccept, onSwitc
         <span className="grid size-12 place-items-center rounded-full bg-secondary text-foreground"><MailCheck className="size-6" aria-hidden="true" /></span>
         <h1 className="mt-5 text-lg font-semibold tracking-[-0.02em] text-balance">Join {invite.org_name}</h1>
         <p className="mt-2 text-sm text-pretty text-muted-foreground">
-          {inviter ? `${inviter} invited you` : "You've been invited"} to collaborate in the {invite.org_name} workspace on SDLC Agent.
+          {inviter ? `${inviter} invited you` : "You've been invited"} to join the {invite.org_name} team on SDLC Agent.
         </p>
       </div>
 
       <dl className="mt-6 grid gap-3 rounded-lg border bg-muted/40 p-4 text-sm">
         <div className="flex items-center justify-between gap-3">
-          <dt className="flex items-center gap-1.5 text-muted-foreground"><Building2 className="size-3.5" aria-hidden="true" /> Workspace</dt>
+          <dt className="flex items-center gap-1.5 text-muted-foreground"><Building2 className="size-3.5" aria-hidden="true" /> Team</dt>
           <dd className="truncate font-medium">{invite.org_name}</dd>
         </div>
         <div className="flex items-center justify-between gap-3">
@@ -158,7 +158,7 @@ function InviteDetails({ invite, user, busy, error, loginHref, onAccept, onSwitc
 
       {unusable ? (
         <Button asChild variant="outline" className="mt-6 w-full">
-          <Link href={user ? "/chat" : "/login"}>{user ? "Back to your workspace" : "Go to sign in"}</Link>
+          <Link href={user ? "/chat" : "/login"}>{user ? "Back to your team" : "Go to sign in"}</Link>
         </Button>
       ) : !user ? (
         <div className="mt-6 flex flex-col gap-2">
@@ -181,7 +181,7 @@ function InviteDetails({ invite, user, busy, error, loginHref, onAccept, onSwitc
         <div className="mt-6 flex flex-col gap-3">
           <Separator />
           <p className="text-center text-xs text-pretty text-muted-foreground">
-            Signed in as <span className="font-medium text-foreground">{user.email}</span>. You&apos;ll move from your current workspace, {user.org.name}, to {invite.org_name}.
+            Signed in as <span className="font-medium text-foreground">{user.email}</span>. {invite.org_name} is added to your teams and becomes your current team — you keep access to {user.org.name}{user.teams.length > 1 ? " and your other teams" : ""}.
           </p>
           <Button className="w-full" disabled={busy} onClick={onAccept}>
             {busy && <Spinner data-icon="inline-start" />}

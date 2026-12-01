@@ -25,12 +25,14 @@ import { EmptyBlock, Eyebrow, IconTile, isActiveRun, Page, RunBadge, StatCard, r
 import { useWorkspace } from "../../components/workspace-shell";
 
 export default function OverviewPage() {
-  const { projects, runs } = useWorkspace();
+  const { user, projects, runs } = useWorkspace();
+  const canOnboard = user.permissions.onboard_projects;
   const active = runs.filter((run) => isActiveRun(run.status)).length;
   const ready = runs.filter((run) => run.status === "ready_for_test").length;
   const needsInput = runs.filter((run) => run.status === "needs_input").length;
+  const prepared = runs.filter((run) => run.status === "prepared").length;
   const hasProjects = projects.length > 0;
-  const waiting = ready + needsInput;
+  const waiting = ready + needsInput + (user.permissions.push_branch ? prepared : 0);
 
   return (
     <Page>
@@ -39,18 +41,20 @@ export default function OverviewPage() {
           <Eyebrow className="text-white/60">Your engineering workspace</Eyebrow>
           {hasProjects
             ? <h1 className="text-3xl leading-[1.1] font-semibold tracking-tight text-balance md:text-4xl">Good work starts<br />with a <span className="text-highlight">clear next step.</span></h1>
-            : <h1 className="text-3xl leading-[1.1] font-semibold tracking-tight text-balance md:text-4xl">Connect a repository<br />to <span className="text-highlight">get started.</span></h1>}
+            : canOnboard
+              ? <h1 className="text-3xl leading-[1.1] font-semibold tracking-tight text-balance md:text-4xl">Connect a repository<br />to <span className="text-highlight">get started.</span></h1>
+              : <h1 className="text-3xl leading-[1.1] font-semibold tracking-tight text-balance md:text-4xl">No projects<br /><span className="text-highlight">in this team yet.</span></h1>}
           <p className="max-w-lg text-[15px] text-pretty text-white/70">
             {!hasProjects
-              ? "Pick one of your GitHub or Azure DevOps repositories — public or private. It takes about a minute."
+              ? canOnboard ? "Pick your GitHub or Azure DevOps repositories — public or private. It takes about a minute." : "Ask a Super admin to onboard projects. You can still chat with the agent meanwhile."
               : waiting > 0
                 ? `${waiting} ${waiting === 1 ? "run is" : "runs are"} waiting on you. Review the branch, then decide whether to raise a pull request.`
                 : "Bring a ticket into chat. The agent investigates your code, verifies its work on a separate branch, and leaves the final call to you."}
           </p>
           <Button asChild size="lg" className="bg-white text-[#202729] hover:bg-white/90">
-            {hasProjects
+            {hasProjects || !canOnboard
               ? <Link href="/chat">Open agent chat <ArrowRight data-icon="inline-end" /></Link>
-              : <Link href="/onboarding">Connect a repository <ArrowRight data-icon="inline-end" /></Link>}
+              : <Link href="/onboarding?step=1">Onboard projects <ArrowRight data-icon="inline-end" /></Link>}
           </Button>
         </div>
         <div aria-hidden="true" className="pointer-events-none absolute top-1/2 right-[-60px] hidden -translate-y-1/2 md:block">
@@ -114,8 +118,8 @@ export default function OverviewPage() {
           </CardHeader>
           {!hasProjects ? (
             <CardContent className="py-4">
-              <EmptyBlock icon={FolderPlus} title="No projects yet" action={<Button asChild size="sm"><Link href="/onboarding">Connect a repository <ArrowUpRight data-icon="inline-end" /></Link></Button>}>
-                Pick one of your GitHub or Azure DevOps repositories.
+              <EmptyBlock icon={FolderPlus} title="No projects yet" action={canOnboard && <Button asChild size="sm"><Link href="/onboarding?step=1">Onboard projects <ArrowUpRight data-icon="inline-end" /></Link></Button>}>
+                {canOnboard ? "Pick your GitHub or Azure DevOps repositories." : "Ask a Super admin to onboard projects."}
               </EmptyBlock>
             </CardContent>
           ) : (
