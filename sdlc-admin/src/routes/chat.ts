@@ -5,7 +5,7 @@ import { authenticate, currentUser, requireRole } from "../auth/middleware.js";
 import { MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS_PER_MESSAGE } from "../chat/attachments.js";
 import {
   chatUpdates, createChatSession, decidePlan, deleteAttachment, deleteChatSession, getAttachment, listChatSessions, listMessages,
-  sendMessage, startTurn, uploadAttachment,
+  sendMessage, setChatPinned, startTurn, uploadAttachment,
 } from "../chat/service.js";
 import { chatModels, PLATFORM_SERVER, TOOL_GROUPS } from "../chat/options.js";
 import { sseFrame } from "../chat/sse.js";
@@ -22,6 +22,7 @@ const sessionOut = z.object({
   title: z.string(),
   project_id: z.string().uuid().nullable(),
   ticket_id: z.string().uuid().nullable(),
+  is_pinned: z.boolean(),
   created_at: z.string(),
   updated_at: z.string(),
 });
@@ -84,6 +85,18 @@ export async function chatRoutes(fastify: FastifyInstance): Promise<void> {
       response: { 200: z.object({ items: z.array(sessionOut) }) },
     },
   }, async (request) => ({ items: await listChatSessions(currentUser(request), request.query.search) }));
+
+  app.put("/chat/sessions/:session_id/pin", {
+    preHandler: authenticate,
+    schema: {
+      tags: [TAG],
+      summary: "Pin or unpin your chat",
+      security: bearer,
+      params: sessionParams,
+      body: z.object({ pinned: z.boolean() }),
+      response: { 200: sessionOut, 404: errorResponse },
+    },
+  }, async (request) => setChatPinned(currentUser(request), request.params.session_id, request.body.pinned));
 
   app.get("/chat/sessions/:session_id/messages", {
     preHandler: authenticate,

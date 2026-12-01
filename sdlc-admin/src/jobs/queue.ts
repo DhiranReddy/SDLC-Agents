@@ -16,6 +16,8 @@ export interface Logger {
 export interface JobContext {
   job_id: number;
   attempt: number;
+  lease_token: string;
+  assertLease: () => Promise<void>;
   /** Request that enqueued the job, when there was one. */
   request_id?: string;
   log?: Logger;
@@ -36,6 +38,14 @@ interface ClaimedJob {
   attempts: number;
   max_attempts: number;
   request_id: string | null;
+  lease_token: string;
+}
+
+export class JobLeaseLost extends Error {
+  constructor() {
+    super("The worker no longer owns this job lease");
+    this.name = "JobLeaseLost";
+  }
 }
 
 const handlers = new Map<string, JobHandler>();
@@ -79,12 +89,12 @@ export async function enqueueJob(
 async function claim(kinds: string[]): Promise<ClaimedJob | null> {
   if (!kinds.length) return null;
   const result = await pool.query<Omit<ClaimedJob, "id"> & { id: string }>(
-    `UPDATE jobs SET status = 'running', locked_at = now(), attempts = attempts + 1
+    `UPDATE jobs SET status = 'running', locked_at = now(), lease_token = gen_random_uuid(), attempts = attempts + 1
      WHERE id = (
        SELECT id FROM jobs WHERE status = 'queued' AND run_after <= now() AND kind = ANY($1)
        ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 1
      )
-     RETURNING id, kind, payload, attempts, max_attempts, request_id`,
+     RETURNING id, kind, payload, attempts, max_attempts, request_id, lease_token`,
     [kinds],
   );
   const row = result.rows[0];
@@ -96,36 +106,68 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const runIdOf = (payload: Record<string, unknown>) => (typeof payload.run_id === "string" && UUID.test(payload.run_id) ? payload.run_id : null);
 
 async function heartbeat(job: ClaimedJob): Promise<void> {
-  await pool.query("UPDATE jobs SET locked_at = now() WHERE id = $1 AND status = 'running'", [job.id]);
+  const renewed = await pool.query(
+    `UPDATE jobs SET locked_at = now() WHERE id = $1 AND status = 'running' AND lease_token = $2
+     AND locked_at > now() - make_interval(secs => $3)`,
+    [job.id, job.lease_token, settings.WORKER_LEASE_SECONDS],
+  );
+  if (!renewed.rowCount) throw new JobLeaseLost();
   const runId = runIdOf(job.payload);
-  if (runId) await pool.query("UPDATE agent_runs SET heartbeat_at = now() WHERE id = $1", [runId]);
+  if (runId) await pool.query(
+    `UPDATE agent_runs SET heartbeat_at = now() WHERE id = $1 AND EXISTS
+     (SELECT 1 FROM jobs WHERE id = $2 AND status = 'running' AND lease_token = $3)`,
+    [runId, job.id, job.lease_token],
+  );
+}
+
+async function assertJobLease(job: ClaimedJob): Promise<void> {
+  const result = await pool.query(
+    `SELECT 1 FROM jobs WHERE id = $1 AND status = 'running' AND lease_token = $2
+     AND locked_at > now() - make_interval(secs => $3)`,
+    [job.id, job.lease_token, settings.WORKER_LEASE_SECONDS],
+  );
+  if (!result.rowCount) throw new JobLeaseLost();
 }
 
 async function execute(job: ClaimedJob, log: Logger): Promise<void> {
   const handler = handlers.get(job.kind);
   const jobLog = childLogger(log, { job_id: job.id, kind: job.kind, attempt: job.attempts, ...(job.request_id ? { request_id: job.request_id } : {}) });
-  await heartbeat(job).catch(() => undefined);
-  const timer = setInterval(() => {
-    void heartbeat(job).catch(() => undefined);
-  }, HEARTBEAT_MS);
+  let timer: ReturnType<typeof setInterval> | undefined;
   try {
+    await heartbeat(job);
+    timer = setInterval(() => {
+      void heartbeat(job).catch((error: unknown) => jobLog.warn({ err: error }, "job heartbeat failed"));
+    }, Math.min(HEARTBEAT_MS, settings.WORKER_LEASE_SECONDS * 1000 / 3));
     if (!handler) throw new Error(`no handler for job kind ${job.kind}`);
     await traceContext.run({ request_id: job.request_id ?? undefined, job_id: job.id }, () =>
       withSpan(`job ${job.kind}`, { "job.id": job.id, "job.attempt": job.attempts, "request.id": job.request_id ?? undefined }, () =>
-        handler.run(job.payload, { job_id: job.id, attempt: job.attempts, request_id: job.request_id ?? undefined, log: jobLog })));
-    await pool.query("UPDATE jobs SET status = 'done', locked_at = NULL, finished_at = now() WHERE id = $1", [job.id]);
+        handler.run(job.payload, { job_id: job.id, attempt: job.attempts, lease_token: job.lease_token, assertLease: () => assertJobLease(job), request_id: job.request_id ?? undefined, log: jobLog })));
+    const finished = await pool.query(
+      `UPDATE jobs SET status = 'done', locked_at = NULL, lease_token = NULL, finished_at = now()
+       WHERE id = $1 AND status = 'running' AND lease_token = $2 AND locked_at > now() - make_interval(secs => $3)`,
+      [job.id, job.lease_token, settings.WORKER_LEASE_SECONDS],
+    );
+    if (!finished.rowCount) throw new JobLeaseLost();
     jobsProcessed.inc({ kind: job.kind, outcome: "done" });
   } catch (error) {
+    if (error instanceof JobLeaseLost) {
+      jobLog.warn({ err: error }, "job result ignored after lease loss");
+      return;
+    }
     const message = error instanceof Error ? error.message : String(error);
     const retry = job.attempts < job.max_attempts;
     const delay = backoffSeconds(job.attempts);
-    await pool.query(
-      `UPDATE jobs SET status = $2::varchar, last_error = $3, locked_at = NULL,
+    const failed = await pool.query(
+      `UPDATE jobs SET status = $2::varchar, last_error = $3, locked_at = NULL, lease_token = NULL,
          run_after = CASE WHEN $2::varchar = 'queued' THEN now() + make_interval(secs => $4) ELSE run_after END,
          finished_at = CASE WHEN $2::varchar = 'dead' THEN now() END
-       WHERE id = $1`,
-      [job.id, retry ? "queued" : "dead", message.slice(0, 4000), delay],
+       WHERE id = $1 AND status = 'running' AND lease_token = $5 AND locked_at > now() - make_interval(secs => $6)`,
+      [job.id, retry ? "queued" : "dead", message.slice(0, 4000), delay, job.lease_token, settings.WORKER_LEASE_SECONDS],
     );
+    if (!failed.rowCount) {
+      jobLog.warn({ err: error }, "job failure ignored after lease loss");
+      return;
+    }
     jobsProcessed.inc({ kind: job.kind, outcome: retry ? "retry" : "dead" });
     if (retry) jobLog.warn({ err: error, retry_in_seconds: delay }, "job failed; will retry");
     else {
@@ -133,7 +175,7 @@ async function execute(job: ClaimedJob, log: Logger): Promise<void> {
       await handler?.onAbandoned?.(job.payload, message).catch((abandonError: unknown) => jobLog.error({ err: abandonError }, "job abandon hook failed"));
     }
   } finally {
-    clearInterval(timer);
+    if (timer) clearInterval(timer);
   }
 }
 
@@ -152,7 +194,7 @@ export async function recoverStaleJobs(log: Logger, leaseSeconds = settings.WORK
            WHERE r.id::text = jobs.payload->>'run_id' AND r.status <> 'queued'
          )
        ) THEN NULL ELSE now() END,
-       last_error = 'worker stopped while running the job', locked_at = NULL, run_after = now()
+       last_error = 'worker stopped while running the job', locked_at = NULL, lease_token = NULL, run_after = now()
      WHERE status = 'running' AND locked_at < now() - make_interval(secs => $1)
      RETURNING id, kind, payload, status`,
     [leaseSeconds],

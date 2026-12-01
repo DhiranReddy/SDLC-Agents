@@ -261,8 +261,11 @@ in production. OpenTelemetry is not bundled (it would add dependencies): `src/ob
 is kept with status `dead` (dead letter), logged at error level, and its abandon hook runs (e.g. the run is marked
 failed). List them with `GET /ops/jobs?status=dead` and requeue one with `POST /ops/jobs/{id}/retry` (same token as
 `/metrics`). Workers heartbeat their jobs and the runs they execute (`agent_runs.heartbeat_at`); on startup and every
-minute a worker requeues jobs whose lease (`worker.lease_seconds`, default 180) expired, and fails runs still marked
-active with no live heartbeat and no queued or running job, with a clear reason in the run log and chat.
+minute a worker recovers jobs whose lease (`worker.lease_seconds`, default 180) expired. Started fix jobs are
+dead-lettered instead of silently retried; queued fixes and other jobs may be requeued. Claim tokens prevent an expired
+worker from finalizing a newer attempt or updating an active run. A push already in progress cannot be recalled: check
+the repository for a branch before starting another run. Stop old workers when deploying the lease-token migration and
+worker code together; older workers do not enforce the new lease checks.
 
 **Data retention and attachments.** The worker runs a maintenance pass on startup and every
 `maintenance.interval_minutes` (default 60; one worker at a time via an advisory lock). It deletes used or expired
@@ -307,6 +310,7 @@ Shared-key and managed-identity auth for Azure Blob are future work.
    - **Tools** — the sdlc-platform MCP server's tools grouped as Tickets, Fix runs, Projects, Accounts and Notifications; switched-off
      groups are hidden from the model for that message. The popover also copies the `/mcp` endpoint for external clients.
    - **Project focus** — pins the conversation to a project so the agent stops asking which one.
+   - **Pinned conversations** — pin or unpin your own conversations from their options menu; pinned items appear first.
    - **Streamed replies** — `POST /chat/sessions/{id}/messages/stream` (SSE: `user`, `delta`, `tool`, `plan`, `done` / `error`)
      shows the reply as it is written, with a collapsible list of tool steps and a Stop button. One reply runs per conversation at a
      time across API instances (Postgres advisory lock; 409 otherwise). Each reply stores its tool calls and token usage.

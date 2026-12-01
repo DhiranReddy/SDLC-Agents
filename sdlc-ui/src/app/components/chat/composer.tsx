@@ -294,9 +294,10 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
 
           <Popover open={openMenu === "tools"} onOpenChange={(open) => onOpenMenuChange(open ? "tools" : null)}>
             <PopoverTrigger asChild>
-              <Button type="button" variant="ghost" size="sm" className={chip} aria-label={`Tools: ${toolGroups.length + enabledExternal} of ${allGroups.length + externalServers.length} enabled`}>
-                <Plug /> <span className="hidden sm:inline">Tools</span>
+              <Button type="button" variant="ghost" size="sm" className={chip}>
+                <Plug /> <span className="hidden sm:inline">Tools</span><span className="sr-only sm:hidden">Tools</span>{" "}
                 <span className="rounded-full bg-muted px-1.5 text-[10px] tabular-nums">{toolGroups.length + enabledExternal}/{allGroups.length + externalServers.length || "–"}</span>
+                <span className="sr-only"> enabled</span>
               </Button>
             </PopoverTrigger>
             <PopoverContent align="start" className="max-h-[min(36rem,var(--radix-popover-content-available-height))] w-80 overflow-y-auto p-0">

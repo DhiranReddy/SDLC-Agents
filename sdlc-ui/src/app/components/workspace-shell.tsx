@@ -219,7 +219,7 @@ export function WorkspaceShell({ children, defaultOpen = true }: { children: Rea
 
           <SidebarContent>
             <SidebarGroup>
-              <SidebarGroupLabel className="tracking-[0.12em] uppercase">Workspace</SidebarGroupLabel>
+              <SidebarGroupLabel className="text-sidebar-foreground tracking-[0.12em] uppercase">Workspace</SidebarGroupLabel>
               <SidebarGroupContent>
                 <SidebarMenu>
                   {navigation.map((item) => {
@@ -237,7 +237,7 @@ export function WorkspaceShell({ children, defaultOpen = true }: { children: Rea
               </SidebarGroupContent>
             </SidebarGroup>
             <SidebarGroup>
-              <SidebarGroupLabel className="tracking-[0.12em] uppercase">Organisation</SidebarGroupLabel>
+              <SidebarGroupLabel className="text-sidebar-foreground tracking-[0.12em] uppercase">Organisation</SidebarGroupLabel>
               <SidebarGroupContent>
                 <SidebarMenu>
                   {organisation.map((item) => (
@@ -331,7 +331,7 @@ export function WorkspaceShell({ children, defaultOpen = true }: { children: Rea
               </Tooltip>
               <Tooltip>
                 <TooltipTrigger asChild>
-                  <Link href="/settings" aria-label="Account settings" className="rounded-full ring-offset-background transition hover:ring-2 hover:ring-ring/40"><UserAvatar user={user} className="size-8" /></Link>
+                  <Link href="/settings" className="rounded-full ring-offset-background transition hover:ring-2 hover:ring-ring/40"><span className="sr-only">Account settings</span><span aria-hidden="true"><UserAvatar user={user} className="size-8" /></span></Link>
                 </TooltipTrigger>
                 <TooltipContent>Account settings</TooltipContent>
               </Tooltip>

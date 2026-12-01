@@ -14,17 +14,17 @@ Status: `[ ]` not started · `[~]` in progress · `[x]` done · `[!]` blocked
 - [~] **3. Observability** — request IDs, Prometheus `/metrics` (run duration, failure rate, tokens, queue depth), optional OpenTelemetry traces across API → worker → model calls. _(Request IDs and metrics exist; OpenTelemetry exporter is a hook only.)_
 - [x] **4. Security hardening** — security headers (CSP, HSTS, frame-ancestors, referrer policy) on API and UI, per-route body limits, strict CORS allowlist in production.
 - [x] **5. Data retention** — scheduled cleanup of old run logs, expired email tokens, sessions and `rate_limits` rows; attachments moved out of Postgres into blob storage (local disk / Azure Blob).
-- [~] **6. Run guardrails** — per-run caps on tokens, wall time and tool calls; stop starting new work once the org monthly budget is exhausted and let in-flight work finish; one active run per project. _(Wall-time checks do not yet interrupt long-running operations.)_
-- [~] **7. Worker resilience** — retries with backoff, failed jobs kept in a dead-letter state, recovery of runs left `running` by a crashed worker. _(Run creation, queueing, initial event, audit and notifications now commit together. Started fix jobs are abandoned rather than silently retried; lease fencing and real crash/push tests remain.)_
+- [~] **6. Run guardrails** — per-run caps on tokens, wall time and tool calls; stop starting new work once the org monthly budget is exhausted and let in-flight work finish; one active run per project. _(Checks run between verification steps, but cannot yet interrupt long-running operations.)_
+- [~] **7. Worker resilience** — retries with backoff, failed jobs kept in a dead-letter state, recovery of runs left `running` by a crashed worker. _(Queue completion and run status updates are fenced by claim tokens, and workers check their lease before pushing. An already-started remote push cannot be fenced by the database; reconciliation and real crash/push tests remain.)_
 - [x] **8. Secrets** — key ring so the encryption key can be rotated without losing data; optional Azure Key Vault source for the key.
 
 ### Frontend
 - [x] **9. Error, not-found and loading states** — `error.tsx`, `not-found.tsx`, `loading.tsx` per route group, skeleton loaders.
 - [x] **10. Session expiry** — a 401 mid-session sends the user to login and returns them to where they were.
-- [~] **11. Accessibility** — axe audit, keyboard paths through the composer and its menus, focus management, dark-mode contrast. _(Manual keyboard/screen-reader pass; automated axe not yet added.)_
+- [~] **11. Accessibility** — axe audit, keyboard paths through the composer and its menus, focus management, dark-mode contrast. _(Automated WCAG axe checks pass on sign-in, sign-up, chat and run-detail screens in the fake-provider browser journey; full keyboard, screen-reader, dark-mode and other-page audits remain.)_
 
 ### Process
-- [~] **12. Tooling** — ESLint + Prettier for both packages, Dependabot, CI runs lint; CI and Docker images validated on a real runner. _(CI workflow and Docker images not yet verified on a real GitHub runner.)_
+- [~] **12. Tooling** — ESLint + Prettier for both packages, Dependabot, CI runs lint; CI and Docker images validated on a real runner. _(CI workflow and Docker images not yet verified on a real GitHub runner. npm audit currently reports 10 production dependency vulnerabilities, including 4 high; review upgrades and compatibility before release.)_
 - [~] **13. End-to-end tests** — Playwright: login → onboarding → chat → start run → run detail, using a fake model provider so CI needs no keys. _(The current test skips onboarding and stops before a real branch or PR.)_
 
 ## Phase 2 — soon after launch
@@ -42,8 +42,8 @@ Status: `[ ]` not started · `[~]` in progress · `[x]` done · `[!]` blocked
 - [ ] **Notification preferences** — per-user Slack/Teams/email choices and digests.
 
 ### Usability
-- [~] **Chat** — conversation search, pinned chats, share a chat with a teammate, `@ticket` / `@file` mentions in the composer. _(Search exists; the other features remain.)_
-- [~] **Live run page** — streamed log with collapsible steps and estimated time left. _(The run page polls and loads all activity pages; streaming and estimated time remain.)_
+- [~] **Chat** — conversation search, pinned chats, share a chat with a teammate, `@ticket` / `@file` mentions in the composer. _(Search and private pinned chats exist; sharing and mentions remain.)_
+- [~] **Live run page** — streamed log with collapsible steps and estimated time left. _(The run page polls, loads all activity pages and supports filtering; streaming and estimated time remain.)_
 - [x] **Onboarding checklist** — connect repo → connect tracker → first fix, shown on the chat home.
 
 ## Phase 3 — differentiators

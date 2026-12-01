@@ -2,12 +2,12 @@ import type Anthropic from "@anthropic-ai/sdk";
 import os from "node:os";
 import path from "node:path";
 import { rm } from "node:fs/promises";
-import { AgentStopped, runAgent, type MessageParam } from "../agent/loop.js";
+import { runAgent, type MessageParam } from "../agent/loop.js";
 import { controlServer, sandboxServer, ticketServer, workspaceServer, type SubmittedFix } from "../agent/servers/fix.js";
 import { McpToolbox } from "../agent/toolbox.js";
 import { settings } from "../config.js";
 import { pool } from "../db.js";
-import { registerJobHandler } from "../jobs/queue.js";
+import { JobLeaseLost, registerJobHandler, type JobContext } from "../jobs/queue.js";
 import { notifyRun } from "../notifications/service.js";
 import { loadProject, scmClientFor, ticketClientFor, type AgentPolicy } from "../projects.js";
 import { cloneRepository, createBranch, diffStats, pushBranch, remoteHasBranch, stageAndCommit, trackedFiles, type GitAuth } from "../repo.js";
@@ -17,7 +17,7 @@ import { imageMimeType, type TicketClient, type TicketDetails } from "../tickets
 import { ticketBrief } from "../tickets/service.js";
 import { detectToolchain, keepOverrides, refineToolchain, type RunConfig } from "../toolchain.js";
 import { fixBranchName, matchesAny } from "../utils.js";
-import { emitRunEvent, postAssistantMessage, runStatus, setRunStatus } from "./events.js";
+import { activeStatuses, emitRunEvent, postAssistantMessage, runStatus, setRunStatus, type RunStatus } from "./events.js";
 import { RunGuard } from "./guardrails.js";
 import { assertWithinBudget } from "../usage/service.js";
 import { RunWorkspace, type CheckResult } from "./workspace.js";
@@ -63,7 +63,7 @@ function workspaceRoot(runId: string): string {
   return path.join(settings.WORKSPACE_DIR ?? path.join(os.tmpdir(), "sdlc-agent"), "runs", runId);
 }
 
-async function verifyChange(workspace: RunWorkspace, policy: AgentPolicy): Promise<{ checks: CheckResult[]; passed: boolean; stats: Awaited<ReturnType<typeof diffStats>> }> {
+async function verifyChange(workspace: RunWorkspace, policy: AgentPolicy, checkpoint: () => Promise<void>): Promise<{ checks: CheckResult[]; passed: boolean; stats: Awaited<ReturnType<typeof diffStats>> }> {
   const stats = await diffStats(workspace.root);
   const checks: CheckResult[] = [];
   const quick = (name: string, ok: boolean, output: string): CheckResult =>
@@ -82,10 +82,13 @@ async function verifyChange(workspace: RunWorkspace, policy: AgentPolicy): Promi
   checks.push(quick("secret_scan", !secrets.length, secrets.map((hit) => `${hit.file_path}:${hit.line}: possible ${hit.kind}`).join("\n") || "No secrets found."));
 
   // A fresh container, so nothing the agent did inside the sandbox can influence the result.
+  await checkpoint();
   await workspace.resetSandbox();
   const config = workspace.runConfig;
   for (const step of ["install", "build", "lint", "test"] as const) {
+    await checkpoint();
     const result = await workspace.run(step, config[step], step === "install" ? 1800 : settings.SANDBOX_COMMAND_TIMEOUT_SECONDS);
+    await checkpoint();
     checks.push(result);
     if (result.status === "failed" && (step === "install" || step === "build")) break;
   }
@@ -132,7 +135,7 @@ function testInstructions(branch: string, config: RunConfig, manual: string): st
   ].join("\n").trim();
 }
 
-async function executeRun(runId: string): Promise<void> {
+async function executeRun(runId: string, context: JobContext): Promise<void> {
   const loaded = await pool.query<RunRow>(
     `SELECT r.id, r.org_id, r.project_id, r.status, r.ticket_snapshot, r.instructions, r.base_branch, r.chat_session_id,
             u.email AS requested_by_email
@@ -144,8 +147,18 @@ async function executeRun(runId: string): Promise<void> {
   const ticket = run.ticket_snapshot;
   const guard = new RunGuard();
   const checkpoint = async () => {
-    if ((await runStatus(runId)) === "cancelled") throw new RunCancelled("cancelled");
+    await context.assertLease();
+    const status = await runStatus(runId);
+    if (status === "cancelled") throw new RunCancelled("cancelled");
+    if (!status || !activeStatuses.includes(status)) throw new JobLeaseLost();
     guard.checkTime();
+  };
+  const setWorkerStatus = async (status: RunStatus, fields: Record<string, unknown> = {}) => {
+    const updated = await setRunStatus(runId, status, fields, pool, { previousStatuses: activeStatuses, lease: context });
+    if (!updated) {
+      if ((await runStatus(runId)) === "cancelled") throw new RunCancelled("cancelled");
+      throw new JobLeaseLost();
+    }
   };
   const root = workspaceRoot(runId);
   const repoDir = path.join(root, "repo");
@@ -154,12 +167,13 @@ async function executeRun(runId: string): Promise<void> {
   const usage = guard.usage;
 
   try {
+    await checkpoint();
     // A run queued before the org ran out of budget does not start once it has.
     await assertWithinBudget(run.org_id);
     const { project, repository, integration } = await loadProject(run.project_id);
     const policy = project.policy;
 
-    await setRunStatus(runId, "cloning");
+    await setWorkerStatus("cloning");
     await emitRunEvent(runId, "cloning", `Cloning ${repository.url} (${run.base_branch}) into an isolated workspace.`);
     const scm = await scmClientFor(repository);
     const auth: GitAuth = { header: gitAuthHeader(scm.ref, scm.token) };
@@ -179,7 +193,7 @@ async function executeRun(runId: string): Promise<void> {
     }
     if (!branch) throw new Error("Could not find a free branch name");
     await createBranch(repoDir, branch);
-    await setRunStatus(runId, "preparing", { branch });
+    await setWorkerStatus("preparing", { branch });
     await emitRunEvent(runId, "preparing", `Detected ${config.stack} (${config.languages.slice(0, 4).join(", ") || "unknown languages"}); sandbox image ${config.image}. Working on branch ${branch}.`, { data: { run_config: config } });
     for (const note of config.notes) await emitRunEvent(runId, "preparing", note, { level: "warning" });
     const install = await workspace.run("install", config.install, 1800);
@@ -188,6 +202,7 @@ async function executeRun(runId: string): Promise<void> {
 
     const ticketClient = integration ? await ticketClientFor(integration).catch(() => null) : null;
     const images = await ticketImages(ticket, ticketClient, runId);
+    await checkpoint();
     toolbox = await McpToolbox.connect([ticketServer(ticket, ticketClient), workspaceServer(workspace), sandboxServer(workspace), controlServer(workspace)]);
 
     const intro = [
@@ -206,7 +221,7 @@ async function executeRun(runId: string): Promise<void> {
     let submitted: SubmittedFix | null = null;
     let verification: Awaited<ReturnType<typeof verifyChange>> | null = null;
     for (let attempt = 1; attempt <= policy.max_attempts; attempt++) {
-      await setRunStatus(runId, "fixing", { attempts: attempt });
+      await setWorkerStatus("fixing", { attempts: attempt });
       await emitRunEvent(runId, "fixing", attempt === 1 ? "Analysing the ticket and the code." : `Attempt ${attempt} of ${policy.max_attempts}: addressing failed checks.`);
       const result = await runAgent({
         system: FIX_SYSTEM_PROMPT,
@@ -219,20 +234,21 @@ async function executeRun(runId: string): Promise<void> {
         stopTools: ["submit_fix", "request_clarification"],
         usage,
         shouldStop: async () => {
-          guard.checkTime();
-          return (await runStatus(runId)) === "cancelled";
+          await checkpoint();
+          return false;
         },
         onToolCall: async (name, input, outcome) => {
+          await checkpoint();
           const target = (input as { path?: string; command?: string; pattern?: string; steps?: string[] } | undefined);
           const detail = target?.path ?? target?.command ?? target?.pattern ?? target?.steps?.join(", ") ?? "";
           await emitRunEvent(runId, "fixing", `${name}${detail ? `: ${String(detail).slice(0, 200)}` : ""}${outcome.is_error ? " (failed)" : ""}`, { level: outcome.is_error ? "warning" : "info" });
         },
       });
-      await setRunStatus(runId, "fixing", { input_tokens: usage.input_tokens, output_tokens: usage.output_tokens });
+      await setWorkerStatus("fixing", { input_tokens: usage.input_tokens, output_tokens: usage.output_tokens });
 
       if (result.stop_tool?.name === "request_clarification") {
         const question = String(result.stop_tool.input.question ?? "Could you clarify the ticket?");
-        await setRunStatus(runId, "needs_input", { summary: question });
+        await setWorkerStatus("needs_input", { summary: question });
         await emitRunEvent(runId, "needs_input", `Input needed: ${question}`, { level: "warning" });
         await postAssistantMessage(run.chat_session_id, `I need more information before I can fix ${ticket.ticket_id}:\n\n**${question}**\n\nReply here and ask me to try again, and I'll start a new fix with your answer.`, runId);
         await notifyRun(runId, "input_needed", { question });
@@ -248,11 +264,11 @@ async function executeRun(runId: string): Promise<void> {
       }
 
       submitted = result.stop_tool.input as unknown as SubmittedFix;
-      await setRunStatus(runId, "verifying");
+      await setWorkerStatus("verifying");
       await emitRunEvent(runId, "verifying", "Verifying independently in a fresh sandbox: change limits, secret scan, install, build, lint, tests, regression test.");
       await checkpoint();
-      verification = await verifyChange(workspace, policy);
-      await setRunStatus(runId, "verifying", { check_results: verification.checks, changed_files: verification.stats.files });
+      verification = await verifyChange(workspace, policy, checkpoint);
+      await setWorkerStatus("verifying", { check_results: verification.checks, changed_files: verification.stats.files });
       for (const check of verification.checks) {
         await emitRunEvent(runId, "verifying", `${check.name}: ${check.status}`, { level: check.status === "failed" ? "warning" : "info", data: { output: check.output.slice(-2000) } });
       }
@@ -266,7 +282,7 @@ async function executeRun(runId: string): Promise<void> {
     if (!submitted || !verification?.passed) throw new Error("The fix could not be verified");
     await checkpoint();
 
-    await setRunStatus(runId, "pushing");
+    await setWorkerStatus("pushing");
     await emitRunEvent(runId, "pushing", `Committing and pushing ${branch}.`);
     const message = [
       `fix(${ticket.ticket_id}): ${ticket.title}`.slice(0, 120),
@@ -280,10 +296,11 @@ async function executeRun(runId: string): Promise<void> {
     ].join("\n");
     const commit = await stageAndCommit(repoDir, message);
     if (!commit) throw new Error("The fix produced no changes");
+    await checkpoint();
     await pushBranch(repoDir, remote, branch, { base: run.base_branch, auth });
 
     const instructions = testInstructions(branch, config, submitted.test_instructions);
-    await setRunStatus(runId, "ready_for_test", {
+    await setWorkerStatus("ready_for_test", {
       commit_sha: commit,
       summary: submitted.summary,
       root_cause: submitted.root_cause,
@@ -316,12 +333,21 @@ async function executeRun(runId: string): Promise<void> {
     ].join("\n"), runId);
     await notifyRun(runId, "fix_ready");
   } catch (error) {
-    if (error instanceof RunCancelled || (error instanceof AgentStopped && (await runStatus(runId)) === "cancelled")) {
-      await postAssistantMessage(run.chat_session_id, `The fix for ${ticket.ticket_id} was cancelled.`, runId);
+    if (error instanceof JobLeaseLost) {
+      context.log?.warn({ run_id: runId }, "fix stopped after its job lease was lost");
+      return;
+    }
+    const status = await runStatus(runId);
+    if (error instanceof RunCancelled || status === "cancelled") {
+      await postAssistantMessage(run.chat_session_id, `The fix for ${ticket.ticket_id} was cancelled. Check the repository for a branch; changes may already have been pushed.`, runId);
+      return;
+    }
+    if (!status || !activeStatuses.includes(status)) {
+      context.log?.error({ err: error, run_id: runId, status }, "fix stopped after reaching a terminal state");
       return;
     }
     const message = error instanceof Error ? error.message : String(error);
-    await setRunStatus(runId, "failed", { error: message.slice(0, 4000), input_tokens: usage.input_tokens, output_tokens: usage.output_tokens });
+    await setWorkerStatus("failed", { error: message.slice(0, 4000), input_tokens: usage.input_tokens, output_tokens: usage.output_tokens });
     await emitRunEvent(runId, "failed", message, { level: "error" });
     await postAssistantMessage(run.chat_session_id, `❌ I couldn't complete the fix for ${ticket.ticket_id}.\n\n${message}\n\nCheck the repository for a branch before retrying; changes may already have been pushed.`, runId);
     await notifyRun(runId, "fix_failed");
@@ -334,12 +360,11 @@ async function executeRun(runId: string): Promise<void> {
 }
 
 registerJobHandler("fix_run", {
-  run: async (payload) => executeRun(String(payload.run_id)),
+  run: async (payload, context) => executeRun(String(payload.run_id), context),
   onAbandoned: async (payload, error) => {
     const runId = String(payload.run_id);
-    const status = await runStatus(runId);
-    if (status && ["queued", "cloning", "preparing", "fixing", "verifying", "pushing"].includes(status)) {
-      await setRunStatus(runId, "failed", { error: error.slice(0, 4000) });
+    const updated = await setRunStatus(runId, "failed", { error: error.slice(0, 4000) }, pool, { previousStatuses: activeStatuses });
+    if (updated) {
       await emitRunEvent(runId, "failed", error, { level: "error" });
       await notifyRun(runId, "fix_failed");
     }

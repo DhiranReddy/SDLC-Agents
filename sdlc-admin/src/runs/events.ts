@@ -1,4 +1,6 @@
 import { pool, type Queryable } from "../db.js";
+import { settings } from "../config.js";
+import type { JobContext } from "../jobs/queue.js";
 import { observeRunStatus } from "../observability/runs.js";
 
 export type RunStatus =
@@ -22,16 +24,31 @@ export async function emitRunEvent(
   );
 }
 
-export async function setRunStatus(runId: string, status: RunStatus, fields: Record<string, unknown> = {}, db: Queryable = pool): Promise<void> {
+export async function setRunStatus(
+  runId: string,
+  status: RunStatus,
+  fields: Record<string, unknown> = {},
+  db: Queryable = pool,
+  options: { previousStatuses?: readonly RunStatus[]; lease?: Pick<JobContext, "job_id" | "lease_token"> } = {},
+): Promise<boolean> {
   const entries = Object.entries(fields);
   const sets = ["status = $2", ...entries.map(([key], index) => `${key} = $${index + 3}`)];
   if (status !== "queued" && !("started_at" in fields)) sets.push("started_at = COALESCE(started_at, now())");
   if (finishedStatuses.includes(status) && !("finished_at" in fields)) sets.push("finished_at = COALESCE(finished_at, now())");
-  await db.query(
-    `UPDATE agent_runs SET ${sets.join(", ")} WHERE id = $1`,
-    [runId, status, ...entries.map(([, value]) => (value !== null && typeof value === "object" && !(value instanceof Date) ? JSON.stringify(value) : value))],
-  );
-  observeRunStatus(runId, status);
+  const values: unknown[] = [runId, status, ...entries.map(([, value]) => (value !== null && typeof value === "object" && !(value instanceof Date) ? JSON.stringify(value) : value))];
+  const conditions = ["id = $1"];
+  if (options.previousStatuses) {
+    values.push(options.previousStatuses);
+    conditions.push(`status = ANY($${values.length}::varchar[])`);
+  }
+  if (options.lease) {
+    values.push(options.lease.job_id, options.lease.lease_token, settings.WORKER_LEASE_SECONDS);
+    conditions.push(`EXISTS (SELECT 1 FROM jobs WHERE id = $${values.length - 2} AND status = 'running'
+      AND lease_token = $${values.length - 1} AND locked_at > now() - make_interval(secs => $${values.length}))`);
+  }
+  const updated = await db.query(`UPDATE agent_runs SET ${sets.join(", ")} WHERE ${conditions.join(" AND ")}`, values);
+  if (updated.rowCount) observeRunStatus(runId, status);
+  return Boolean(updated.rowCount);
 }
 
 export async function postAssistantMessage(sessionId: string | null, content: string, runId: string | null = null, db: Queryable = pool): Promise<void> {

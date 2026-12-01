@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import AxeBuilder from "@axe-core/playwright";
 import { e2e } from "./env";
 
 // One journey through the product with the fake model provider (AGENT_PROVIDER=fake on the API):
@@ -10,6 +11,10 @@ const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 
 async function signIn(page: Page) {
   await page.goto("/login");
+  await checkAccessibility(page);
+  await page.getByRole("tab", { name: "Create account" }).click();
+  await checkAccessibility(page);
+  await page.getByRole("tab", { name: "Sign in", exact: true }).click();
   await page.getByLabel("Work email").fill(e2e.email);
   await page.getByLabel("Password", { exact: true }).fill(e2e.password);
   await page.locator("form").getByRole("button", { name: /sign in/i }).click();
@@ -23,6 +28,11 @@ async function send(page: Page, text: string) {
   const stream = page.waitForResponse((response) => /\/chat\/sessions\/[^/]+\/messages\/stream$/.test(response.url()) && response.request().method() === "POST");
   await page.getByRole("button", { name: "Send message" }).click();
   return stream;
+}
+
+async function checkAccessibility(page: Page) {
+  const { violations } = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]).analyze();
+  expect(violations).toEqual([]);
 }
 
 test("sign in, skip onboarding, chat, start a fix run and open it", async ({ page }) => {
@@ -44,6 +54,17 @@ test("sign in, skip onboarding, chat, start a fix run and open it", async ({ pag
     expect(body).toContain("event: delta");
     expect(body).toContain("event: done");
     await expect(page.getByText("Echo: Hello from the e2e suite", { exact: true })).toBeVisible();
+    await checkAccessibility(page);
+  });
+
+  await test.step("pin the conversation and retain it after a reload", async () => {
+    const conversations = page.getByRole("navigation", { name: "Conversations" });
+    await conversations.getByRole("button", { name: /^Options for/ }).first().click();
+    await page.getByRole("menuitem", { name: "Pin conversation" }).click();
+    await expect(conversations.getByLabel("Pinned")).toBeVisible();
+    await page.reload();
+    await expect(conversations.getByLabel("Pinned")).toBeVisible();
+    await expect(page.getByText("Echo: Hello from the e2e suite", { exact: true })).toBeVisible();
   });
 
   let runId = "";
@@ -64,5 +85,10 @@ test("sign in, skip onboarding, chat, start a fix run and open it", async ({ pag
     // Without Docker or a real repository the run may fail later; the page must still show its status.
     await expect(page.getByText(RUN_STATUS).first()).toBeVisible();
     await expect(page.getByText(e2e.project).first()).toBeVisible();
+    await page.getByLabel("Filter activity").fill("queued");
+    await expect(page.getByText(/Fix for 101 queued/)).toBeVisible();
+    await page.getByLabel("Filter activity").fill("no-such-event");
+    await expect(page.getByText("No activity matches your filter.")).toBeVisible();
+    await checkAccessibility(page);
   });
 });

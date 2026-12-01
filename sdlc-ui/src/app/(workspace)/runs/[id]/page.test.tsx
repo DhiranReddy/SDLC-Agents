@@ -65,3 +65,17 @@ it("asks for confirmation before creating a pull request", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Confirm and raise PR" }));
   await waitFor(() => expect(calls.raisePullRequest).toHaveBeenCalledWith("original-run"));
 });
+
+it("filters run activity by message, step or level", async () => {
+  calls.events.mockResolvedValue([
+    { id: 1, step: "cloning", level: "info", message: "Repository cloned", created_at: "2026-01-01T00:00:00Z" },
+    { id: 2, step: "verifying", level: "error", message: "Tests failed", created_at: "2026-01-01T00:01:00Z" },
+  ]);
+  render(<TooltipProvider><RunDetailPage /></TooltipProvider>);
+  const filter = await screen.findByRole("textbox", { name: "Filter activity" });
+  fireEvent.change(filter, { target: { value: "ERROR" } });
+  expect(screen.getByText("Tests failed")).toBeInTheDocument();
+  expect(screen.queryByText("Repository cloned")).not.toBeInTheDocument();
+  fireEvent.change(filter, { target: { value: "unknown" } });
+  expect(screen.getByText("No activity matches your filter.")).toBeInTheDocument();
+});

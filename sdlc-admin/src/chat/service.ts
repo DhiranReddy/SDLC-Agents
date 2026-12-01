@@ -51,6 +51,7 @@ interface SessionRow {
   title: string;
   project_id: string | null;
   ticket_id: string | null;
+  is_pinned: boolean;
   created_at: Date;
   updated_at: Date;
 }
@@ -102,7 +103,7 @@ async function messageById(sessionId: string, id: number | string): Promise<Chat
 export async function createChatSession(user: AuthenticatedUser) {
   const projects = await pool.query<{ count: string }>("SELECT count(*)::text AS count FROM projects WHERE org_id = $1", [user.org_id]);
   const session = await pool.query<SessionRow>(
-    "INSERT INTO chat_sessions (org_id, user_id) VALUES ($1, $2) RETURNING id, title, project_id, ticket_id, created_at, updated_at",
+    "INSERT INTO chat_sessions (org_id, user_id) VALUES ($1, $2) RETURNING id, title, project_id, ticket_id, is_pinned, created_at, updated_at",
     [user.org_id, user.id],
   );
   await pool.query("INSERT INTO chat_messages (session_id, role, content) VALUES ($1, 'assistant', $2)",
@@ -118,8 +119,8 @@ export async function listChatSessions(user: AuthenticatedUser, search?: string)
     filter = "AND (s.title ILIKE $2 OR EXISTS (SELECT 1 FROM chat_messages m WHERE m.session_id = s.id AND m.content ILIKE $2))";
   }
   const result = await pool.query<SessionRow>(
-    `SELECT s.id, s.title, s.project_id, s.ticket_id, s.created_at, s.updated_at FROM chat_sessions s
-     WHERE s.user_id = $1 ${filter} ORDER BY s.updated_at DESC LIMIT 100`,
+    `SELECT s.id, s.title, s.project_id, s.ticket_id, s.is_pinned, s.created_at, s.updated_at FROM chat_sessions s
+     WHERE s.user_id = $1 ${filter} ORDER BY s.is_pinned DESC, s.updated_at DESC, s.id DESC LIMIT 100`,
     values,
   );
   return result.rows.map(sessionOut);
@@ -127,7 +128,7 @@ export async function listChatSessions(user: AuthenticatedUser, search?: string)
 
 async function ownedSession(user: AuthenticatedUser, sessionId: string): Promise<SessionRow> {
   const result = await pool.query<SessionRow>(
-    "SELECT id, title, project_id, ticket_id, created_at, updated_at FROM chat_sessions WHERE id = $1 AND user_id = $2",
+    "SELECT id, title, project_id, ticket_id, is_pinned, created_at, updated_at FROM chat_sessions WHERE id = $1 AND user_id = $2",
     [sessionId, user.id],
   );
   if (!result.rows[0]) throw notFound("Chat session not found");
@@ -391,6 +392,16 @@ export async function sendMessage(user: AuthenticatedUser, sessionId: string, co
 export async function deleteChatSession(user: AuthenticatedUser, sessionId: string) {
   await ownedSession(user, sessionId);
   await pool.query("DELETE FROM chat_sessions WHERE id = $1", [sessionId]);
+}
+
+export async function setChatPinned(user: AuthenticatedUser, sessionId: string, pinned: boolean) {
+  const result = await pool.query<SessionRow>(
+    `UPDATE chat_sessions SET is_pinned = $3 WHERE id = $1 AND user_id = $2
+     RETURNING id, title, project_id, ticket_id, is_pinned, created_at, updated_at`,
+    [sessionId, user.id, pinned],
+  );
+  if (!result.rows[0]) throw notFound("Chat session not found");
+  return sessionOut(result.rows[0]);
 }
 
 /** Messages and run progress newer than the cursors, for the live stream. */

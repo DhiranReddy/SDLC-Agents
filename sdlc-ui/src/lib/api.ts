@@ -116,6 +116,7 @@ export interface ChatSession {
   title: string;
   project_id: string | null;
   ticket_id: string | null;
+  is_pinned: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -571,6 +572,8 @@ export const api = {
     request<void>(`/notification-channels/${id}`, { method: "DELETE" }),
   chatSessions: (search?: string) =>
     request<{ items: ChatSession[] }>(`/chat/sessions${search?.trim() ? `?search=${encodeURIComponent(search.trim())}` : ""}`),
+  pinChatSession: (id: string, pinned: boolean) =>
+    request<ChatSession>(`/chat/sessions/${id}/pin`, { ...json({ pinned }), method: "PUT" }),
   chatOptions: () => request<ChatOptions>("/chat/options"),
   deleteChatSession: (id: string) =>
     request<void>(`/chat/sessions/${id}`, { method: "DELETE" }),

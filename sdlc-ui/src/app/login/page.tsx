@@ -14,7 +14,7 @@ import { Field, FieldError, FieldGroup, FieldLabel, FieldSeparator } from "@/com
 import { Input } from "@/components/ui/input";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { Spinner } from "@/components/ui/spinner";
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { GitHubMark, GoogleMark } from "../components/brand-marks";
 import { Logo } from "../components/ui";
@@ -159,12 +159,12 @@ export default function LoginPage() {
         <div className="w-full max-w-[400px] animate-in fade-in slide-in-from-bottom-2 duration-500">
           <div className="mb-8 md:hidden"><Logo /></div>
 
-          <Tabs value={mode} onValueChange={(value) => switchMode(value as Mode)}>
+          <Tabs value={mode} onValueChange={(value) => switchMode(value as Mode)} className="gap-0">
             <TabsList className="grid h-9! w-full grid-cols-2" aria-label="Choose sign in or create account">
-              <TabsTrigger value="signin">Sign in</TabsTrigger>
-              <TabsTrigger value="signup">Create account</TabsTrigger>
+              <TabsTrigger value="signin" className="text-foreground/70">Sign in</TabsTrigger>
+              <TabsTrigger value="signup" className="text-foreground/70">Create account</TabsTrigger>
             </TabsList>
-          </Tabs>
+            <TabsContent value={mode} className="text-base">
 
           <div className="mt-8">
             <h2 className="text-2xl font-semibold tracking-[-0.025em] text-foreground">{isSignup ? "Create your workspace" : "Welcome back"}</h2>
@@ -294,6 +294,8 @@ export default function LoginPage() {
               <Link href="/"><ArrowLeft /> Back to product overview</Link>
             </Button>
           </div>
+            </TabsContent>
+          </Tabs>
         </div>
       </div>
     </main>

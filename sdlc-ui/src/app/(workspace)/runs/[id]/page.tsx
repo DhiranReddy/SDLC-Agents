@@ -46,6 +46,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { RunDetailSkeleton } from "../../../components/page-skeletons";
@@ -93,6 +94,7 @@ function RunDetail({ id }: { id: string }) {
   const { refresh, user } = useWorkspace();
   const [run, setRun] = useState<Run | null>(null);
   const [events, setEvents] = useState<ChatProgress[]>([]);
+  const [activityFilter, setActivityFilter] = useState("");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -182,6 +184,8 @@ function RunDetail({ id }: { id: string }) {
   const canCancel = isActiveRun(run.status);
   const added = run.changed_files.reduce((sum, file) => sum + file.added, 0);
   const removed = run.changed_files.reduce((sum, file) => sum + file.removed, 0);
+  const query = activityFilter.trim().toLowerCase();
+  const visibleEvents = query ? events.filter((event) => `${event.step} ${event.level} ${event.message}`.toLowerCase().includes(query)) : events;
 
   return (
     <Page>
@@ -385,25 +389,30 @@ function RunDetail({ id }: { id: string }) {
 
           <SectionCard title="Activity" icon={Activity}>
             {events.length ? (
-              <ol className="relative ml-1.5 border-l pl-5">
-                {events.map((event) => {
-                  const isError = event.level === "error";
-                  return (
-                    <li key={event.id} className="relative pb-5 last:pb-0">
-                      <span
-                        aria-hidden="true"
-                        className={cn(
-                          "absolute top-1.5 -left-[25px] size-2.5 rounded-full ring-4 ring-card",
-                          isError ? "bg-destructive" : "bg-brand-accent",
-                        )}
-                      />
-                      <p className={cn("text-sm font-medium capitalize", isError && "text-destructive")}>{event.step.replaceAll("_", " ")}</p>
-                      <p className={cn("mt-0.5 text-sm text-pretty text-muted-foreground", isError && "text-destructive/90")}>{event.message}</p>
-                      <time dateTime={event.created_at} className="mt-1 block text-xs text-muted-foreground tabular-nums">{new Date(event.created_at).toLocaleTimeString()}</time>
-                    </li>
-                  );
-                })}
-              </ol>
+              <div className="space-y-4">
+                <Input aria-label="Filter activity" placeholder="Filter activity" value={activityFilter} onChange={(event) => setActivityFilter(event.target.value)} />
+                {visibleEvents.length ? (
+                  <ol className="relative ml-1.5 border-l pl-5">
+                    {visibleEvents.map((event) => {
+                      const isError = event.level === "error";
+                      return (
+                        <li key={event.id} className="relative pb-5 last:pb-0">
+                          <span
+                            aria-hidden="true"
+                            className={cn(
+                              "absolute top-1.5 -left-[25px] size-2.5 rounded-full ring-4 ring-card",
+                              isError ? "bg-destructive" : "bg-brand-accent",
+                            )}
+                          />
+                          <p className={cn("text-sm font-medium capitalize", isError && "text-destructive")}>{event.step.replaceAll("_", " ")}</p>
+                          <p className={cn("mt-0.5 text-sm text-pretty text-muted-foreground", isError && "text-destructive")}>{event.message}</p>
+                          <time dateTime={event.created_at} className="mt-1 block text-xs text-muted-foreground tabular-nums">{new Date(event.created_at).toLocaleTimeString()}</time>
+                        </li>
+                      );
+                    })}
+                  </ol>
+                ) : <p className="text-sm text-muted-foreground">No activity matches your filter.</p>}
+              </div>
             ) : <p className="text-sm text-muted-foreground">No activity recorded yet.</p>}
           </SectionCard>
         </div>

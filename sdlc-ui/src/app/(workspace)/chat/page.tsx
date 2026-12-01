@@ -9,6 +9,8 @@ import {
   Ellipsis,
   FolderKanban,
   MessageSquare,
+  Pin,
+  PinOff,
   Search,
   ShieldCheck,
   SquarePen,
@@ -97,6 +99,7 @@ export default function ChatPage() {
   const [projectId, setProjectId] = useState<string | null>(null);
   const [openMenu, setOpenMenu] = useState<ComposerMenu>(null);
   const [pendingDelete, setPendingDelete] = useState<ChatSession | null>(null);
+  const [pinningId, setPinningId] = useState<string | null>(null);
   const [live, setLive] = useState<LiveReply | null>(null);
   // Screen-reader summary of the streamed reply; the streaming text itself is not announced token by token.
   const [announcement, setAnnouncement] = useState("");
@@ -108,6 +111,8 @@ export default function ChatPage() {
   const sessionRef = useRef<ChatSession | null>(null);
   const replyAbort = useRef<AbortController | null>(null);
   const sessionsRequest = useRef(0);
+  const searchRef = useRef(search);
+  searchRef.current = search;
   sessionRef.current = session;
   const attachmentsRef = useRef<PendingAttachment[]>([]);
   attachmentsRef.current = attachments;
@@ -441,6 +446,21 @@ export default function ChatPage() {
     }
   }
 
+  async function togglePin(target: ChatSession) {
+    setPinningId(target.id);
+    try {
+      const updated = await api.pinChatSession(target.id, !target.is_pinned);
+      setSessions((current) => current.map((item) => item.id === target.id ? { ...item, is_pinned: updated.is_pinned } : item)
+        .sort((a, b) => Number(b.is_pinned) - Number(a.is_pinned) || b.updated_at.localeCompare(a.updated_at) || b.id.localeCompare(a.id)));
+      setSession((current) => current?.id === target.id ? { ...current, is_pinned: updated.is_pinned } : current);
+      await loadSessions(searchRef.current);
+    } catch (reason) {
+      toast.error(errorText(reason));
+    } finally {
+      setPinningId(null);
+    }
+  }
+
   const modelLabels = useMemo(() => new Map(options?.models.map((item) => [item.id, item.label]) ?? []), [options]);
   // A stopped reply stays on screen until its stored version arrives on the live stream.
   const liveReply = live && live.sessionId === session?.id
@@ -509,11 +529,15 @@ export default function ChatPage() {
                       </span>
                     </span>
                   </button>
+                  {item.is_pinned && <Pin aria-label="Pinned" className="size-3.5 shrink-0 text-muted-foreground" />}
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
                       <Button variant="ghost" size="icon-xs" className="mr-1.5 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100" aria-label={`Options for ${sessionTitle(item)}`}><Ellipsis /></Button>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end">
+                      <DropdownMenuItem disabled={pinningId !== null} onSelect={() => void togglePin(item)}>
+                        {item.is_pinned ? <PinOff /> : <Pin />} {item.is_pinned ? "Unpin conversation" : "Pin conversation"}
+                      </DropdownMenuItem>
                       <DropdownMenuItem variant="destructive" onSelect={() => setPendingDelete(item)}><Trash2 /> Delete</DropdownMenuItem>
                     </DropdownMenuContent>
                   </DropdownMenu>

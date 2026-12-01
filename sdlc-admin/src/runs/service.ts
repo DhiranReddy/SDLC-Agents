@@ -150,7 +150,8 @@ export async function listRunEvents(orgId: string, runId: string, afterId = 0) {
 export async function cancelRun(user: AuthenticatedUser, runId: string) {
   const run = await getRun(user.org_id, runId);
   if (!activeStatuses.includes(run.status)) throw conflict(`Run is already ${run.status}`);
-  await setRunStatus(runId, "cancelled", { error: `Cancelled by ${user.email}` });
+  const cancelled = await setRunStatus(runId, "cancelled", { error: `Cancelled by ${user.email}` }, pool, { previousStatuses: activeStatuses });
+  if (!cancelled) throw conflict("Run is no longer active; refresh to see its current status");
   await emitRunEvent(runId, "cancelled", `Cancelled by ${user.email}.`, { level: "warning" });
   await audit(user.org_id, user.email, "run.cancel", { run_id: runId });
   return getRun(user.org_id, runId);
