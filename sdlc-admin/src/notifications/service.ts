@@ -1,13 +1,13 @@
 import { audit } from "../audit.js";
 import { settings } from "../config.js";
-import { pool, type Queryable } from "../db.js";
+import { inTransaction, pool, type Queryable } from "../db.js";
 import { notFound } from "../errors.js";
 import { enqueueJob, registerJobHandler } from "../jobs/queue.js";
 import { mailProvider } from "../mail/mailer.js";
 import type { AuthenticatedUser } from "../models.js";
 import { decryptSecret, encryptSecret } from "../secrets.js";
 import type { TicketDetails } from "../tickets/common.js";
-import { buildMessage, type NotificationEvent, type RunNotificationData } from "./message.js";
+import { buildMessage, notificationEvents, type NotificationEvent, type RunNotificationData } from "./message.js";
 import { deliver, validateTarget, type ChannelKind } from "./senders.js";
 
 export interface ChannelInput {
@@ -96,6 +96,7 @@ interface RunRow {
   project_id: string;
   project_name: string;
   requester_email: string | null;
+  requester_id: string | null;
   ticket_snapshot: TicketDetails;
   branch: string | null;
   base_branch: string;
@@ -114,13 +115,25 @@ interface RunRow {
  */
 export async function notifyRun(runId: string, event: NotificationEvent, extra: { question?: string } = {}, db: Queryable = pool): Promise<void> {
   const run = await db.query<RunRow>(
-    `SELECT r.id, r.org_id, r.project_id, p.name AS project_name, u.email AS requester_email, r.ticket_snapshot, r.branch,
+    `SELECT r.id, r.org_id, r.project_id, p.name AS project_name, u.id AS requester_id, u.email AS requester_email, r.ticket_snapshot, r.branch,
             r.base_branch, r.summary, r.error, r.test_instructions, r.changed_files, r.check_results, r.pr_url
      FROM agent_runs r JOIN projects p ON p.id = r.project_id LEFT JOIN users u ON u.id = r.requested_by_id WHERE r.id = $1`,
     [runId],
   );
   const row = run.rows[0];
   if (!row) return;
+  if (row.requester_id) {
+    const preference = await db.query<{ enabled: boolean }>(
+      "SELECT enabled FROM user_notification_preferences WHERE user_id = $1 AND event = $2",
+      [row.requester_id, event],
+    );
+    if (preference.rows[0]?.enabled ?? true) {
+      await db.query(
+        "INSERT INTO user_notifications (user_id, run_id, event) VALUES ($1, $2, $3) ON CONFLICT (user_id, run_id, event) DO NOTHING",
+        [row.requester_id, runId, event],
+      );
+    }
+  }
   const channels = await db.query<{ id: string; kind: ChannelKind; target_ciphertext: string }>(
     `SELECT id, kind, target_ciphertext FROM notification_channels
      WHERE org_id = $1 AND is_enabled AND $2 = ANY(events) AND (project_id IS NULL OR project_id = $3)`,
@@ -161,6 +174,69 @@ export async function notifyRun(runId: string, event: NotificationEvent, extra: 
   }
   if (requester && !requesterCovered) {
     await enqueueJob("notify_requester", { to: requester, provider, data }, { maxAttempts: 5 }, db);
+  }
+}
+
+export interface InboxItem {
+  id: string;
+  run_id: string;
+  event: NotificationEvent;
+  project: string;
+  ticket_id: string;
+  ticket_title: string;
+  created_at: string;
+  read_at: string | null;
+}
+
+export async function notificationPreferences(userId: string): Promise<Array<{ event: NotificationEvent; enabled: boolean }>> {
+  const result = await pool.query<{ event: NotificationEvent; enabled: boolean }>(
+    "SELECT event, enabled FROM user_notification_preferences WHERE user_id = $1",
+    [userId],
+  );
+  const saved = new Map(result.rows.map((row) => [row.event, row.enabled]));
+  return notificationEvents.map((event) => ({ event, enabled: saved.get(event) ?? true }));
+}
+
+export async function updateNotificationPreferences(user: AuthenticatedUser, enabledEvents: NotificationEvent[]) {
+  const enabled = new Set(enabledEvents);
+  await inTransaction(async (client) => {
+    for (const event of notificationEvents) {
+      await client.query(
+        `INSERT INTO user_notification_preferences (user_id, event, enabled) VALUES ($1, $2, $3)
+         ON CONFLICT (user_id, event) DO UPDATE SET enabled = EXCLUDED.enabled, updated_at = now()`,
+        [user.id, event, enabled.has(event)],
+      );
+    }
+  });
+  await audit(user.org_id, user.email, "notification_preferences.update", { enabled_events: [...enabled] });
+  return notificationPreferences(user.id);
+}
+
+export async function listInbox(userId: string, beforeId?: string, limit = 50): Promise<InboxItem[]> {
+  const result = await pool.query<Omit<InboxItem, "created_at" | "read_at"> & { created_at: Date; read_at: Date | null }>(
+    `SELECT n.id::text, n.run_id::text, n.event, p.name AS project, r.ticket_snapshot->>'ticket_id' AS ticket_id,
+            r.ticket_snapshot->>'title' AS ticket_title, n.created_at, n.read_at
+     FROM user_notifications n JOIN agent_runs r ON r.id = n.run_id JOIN projects p ON p.id = r.project_id
+     WHERE n.user_id = $1 AND ($2::bigint IS NULL OR n.id < $2::bigint)
+     ORDER BY n.id DESC LIMIT $3`,
+    [userId, beforeId ?? null, Math.min(Math.max(limit, 1), 100)],
+  );
+  return result.rows.map((row) => ({ ...row, created_at: row.created_at.toISOString(), read_at: row.read_at?.toISOString() ?? null }));
+}
+
+export async function unreadInboxCount(userId: string): Promise<number> {
+  const result = await pool.query<{ count: string }>(
+    "SELECT count(*)::text AS count FROM user_notifications WHERE user_id = $1 AND read_at IS NULL",
+    [userId],
+  );
+  return Number(result.rows[0]?.count ?? 0);
+}
+
+export async function markInboxRead(user: AuthenticatedUser, id?: string): Promise<void> {
+  if (id) {
+    await pool.query("UPDATE user_notifications SET read_at = COALESCE(read_at, now()) WHERE id = $1::bigint AND user_id = $2", [id, user.id]);
+  } else {
+    await pool.query("UPDATE user_notifications SET read_at = now() WHERE user_id = $1 AND read_at IS NULL", [user.id]);
   }
 }
 

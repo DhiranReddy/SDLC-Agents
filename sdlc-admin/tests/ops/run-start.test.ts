@@ -7,6 +7,8 @@ import { McpToolbox } from "../../src/agent/toolbox.js";
 import { pool } from "../../src/db.js";
 import type { AuthenticatedUser } from "../../src/models.js";
 import { cancelRun, pushPreparedRun, raisePullRequest, startFix } from "../../src/runs/service.js";
+import { getProjectSummary, updateProjectSettings } from "../../src/projects.js";
+import { listInbox, markInboxRead, notificationPreferences, unreadInboxCount, updateNotificationPreferences } from "../../src/notifications/service.js";
 import { encryptSecret } from "../../src/secrets.js";
 
 const tag = randomUUID().replaceAll("-", "");
@@ -79,15 +81,16 @@ test("run, job, initial event, audit and notifications commit together", async (
   }
   await pool.query(`DROP TRIGGER ${triggerName} ON jobs`);
   const started = await startFix(user, input);
-  const saved = await pool.query<{ fix_jobs: string; events: string; audits: string; notification_jobs: string }>(
+  const saved = await pool.query<{ fix_jobs: string; events: string; audits: string; notification_jobs: string; inbox_items: string }>(
     `SELECT (SELECT count(*) FROM jobs WHERE kind = 'fix_run' AND payload->>'run_id' = $1) AS fix_jobs,
             (SELECT count(*) FROM run_events WHERE run_id = $1::uuid AND step = 'queued') AS events,
             (SELECT count(*) FROM audit_log WHERE org_id = $2 AND action = 'run.start') AS audits,
             (SELECT count(*) FROM jobs j JOIN notifications n ON j.payload->>'notification_id' = n.id::text
-             WHERE j.kind = 'notify' AND n.run_id = $1::uuid) AS notification_jobs`,
+             WHERE j.kind = 'notify' AND n.run_id = $1::uuid) AS notification_jobs,
+            (SELECT count(*) FROM user_notifications WHERE run_id = $1::uuid) AS inbox_items`,
     [started.run_id, fixture.org_id],
   );
-  assert.deepEqual(saved.rows[0], { fix_jobs: "1", events: "1", audits: "1", notification_jobs: "1" });
+  assert.deepEqual(saved.rows[0], { fix_jobs: "1", events: "1", audits: "1", notification_jobs: "1", inbox_items: "1" });
 });
 
 test("raising a pull request does not automatically write a ticket comment", async () => {
@@ -140,4 +143,55 @@ test("a prepared fix is queued atomically with its job", async () => {
     "SELECT count(*)::text AS count FROM jobs WHERE kind = 'fix_run' AND payload->>'run_id' = $1", [runId],
   );
   assert.equal(jobs.rows[0].count, "2");
+  await pool.query("UPDATE agent_runs SET status = 'failed' WHERE id = $1", [runId]);
+});
+
+test("project policies are saved, bounded by team roles, and enforced on run start", async () => {
+  const updated = await updateProjectSettings(user, fixture.project_id, {
+    default_branch: "main",
+    policy: { max_files_changed: 5, start_roles: ["super_admin"], push_roles: ["contributor"] },
+    repo_memory: "Run tests with npm test. Never store credentials here.",
+  });
+  assert.equal(updated.policy.max_files_changed, 5);
+  assert.deepEqual(updated.policy.push_roles, []);
+  assert.match(updated.repo_memory, /npm test/);
+  const saved = await getProjectSummary(fixture.org_id, fixture.project_id);
+  assert.equal(saved.repo_memory, updated.repo_memory);
+  await assert.rejects(
+    updateProjectSettings(user, fixture.project_id, { default_branch: "missing", policy: {}, repo_memory: "" }),
+    /available branches/,
+  );
+  const contributor: AuthenticatedUser = { ...user, id: randomUUID(), role: "contributor" };
+  await assert.rejects(startFix(contributor, { project_id: fixture.project_id, ticket_id: "42" }), /not allowed to start/);
+});
+
+test("in-app run notifications respect preferences and support read state", async () => {
+  await pool.query(
+    "UPDATE agent_runs SET status = 'failed' WHERE project_id = $1 AND status IN ('queued', 'cloning', 'preparing', 'fixing', 'verifying', 'pushing', 'prepared', 'ready_for_test')",
+    [fixture.project_id],
+  );
+  await updateProjectSettings(user, fixture.project_id, { default_branch: "main", policy: {}, repo_memory: "" });
+  const defaults = await notificationPreferences(user.id);
+  assert.ok(defaults.every((item) => item.enabled));
+  const otherUserId = randomUUID();
+  const run = await startFix(user, { project_id: fixture.project_id, ticket_id: "42" });
+  let inbox = await listInbox(user.id);
+  assert.ok(inbox.some((item) => item.run_id === run.run_id && item.event === "fix_started"));
+  assert.ok((await unreadInboxCount(user.id)) > 0);
+  const notification = inbox.find((item) => item.run_id === run.run_id);
+  assert.ok(notification);
+  await markInboxRead({ ...user, id: otherUserId }, notification.id);
+  inbox = await listInbox(user.id);
+  assert.equal(inbox.find((item) => item.id === notification.id)?.read_at, null);
+  await markInboxRead(user, notification.id);
+  inbox = await listInbox(user.id);
+  assert.ok(inbox.find((item) => item.id === notification.id)?.read_at);
+  await pool.query("UPDATE agent_runs SET status = 'failed' WHERE id = $1", [run.run_id]);
+
+  await updateNotificationPreferences(user, ["fix_failed"]);
+  const mutedRun = await startFix(user, { project_id: fixture.project_id, ticket_id: "43" });
+  const muted = await pool.query("SELECT 1 FROM user_notifications WHERE user_id = $1 AND run_id = $2", [user.id, mutedRun.run_id]);
+  assert.equal(muted.rowCount, 0);
+  assert.ok((await notificationPreferences(otherUserId)).every((item) => item.enabled));
+  await updateNotificationPreferences(user, ["fix_started", "input_needed", "fix_prepared", "fix_ready", "fix_failed", "pr_raised", "pr_merged", "pr_closed"]);
 });

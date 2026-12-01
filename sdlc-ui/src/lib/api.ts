@@ -9,6 +9,18 @@ export type ConnectionProvider = "github" | "azure_devops" | "atlassian";
 export type RepositoryProvider = "github" | "azure_devops";
 export type TicketProvider = "jira" | "azure_boards";
 export type ChannelKind = "slack" | "teams" | "outlook" | "gmail";
+export type NotificationEvent = "fix_started" | "input_needed" | "fix_prepared" | "fix_ready" | "fix_failed" | "pr_raised" | "pr_merged" | "pr_closed";
+
+export interface InboxNotification {
+  id: string;
+  run_id: string;
+  event: NotificationEvent;
+  project: string;
+  ticket_id: string;
+  ticket_title: string;
+  created_at: string;
+  read_at: string | null;
+}
 
 export interface Connection {
   id: string;
@@ -617,6 +629,16 @@ export const api = {
     request<{ sent: boolean }>(`/notification-channels/${id}/test`, json({})),
   deleteChannel: (id: string) =>
     request<void>(`/notification-channels/${id}`, { method: "DELETE" }),
+  notificationInbox: (limit = 50) =>
+    request<{ items: InboxNotification[]; unread: number }>(`/notifications/inbox?limit=${limit}`),
+  notificationPreferences: () =>
+    request<{ items: Array<{ event: NotificationEvent; enabled: boolean }> }>("/notifications/preferences"),
+  updateNotificationPreferences: (enabled_events: NotificationEvent[]) =>
+    request<{ items: Array<{ event: NotificationEvent; enabled: boolean }> }>("/notifications/preferences", { ...json({ enabled_events }), method: "PUT" }),
+  markNotificationRead: (id: string) =>
+    request<void>(`/notifications/inbox/${id}/read`, { method: "PATCH" }),
+  markAllNotificationsRead: () =>
+    request<void>("/notifications/inbox/read-all", json({})),
   chatSessions: (search?: string) =>
     request<{ items: ChatSession[] }>(`/chat/sessions${search?.trim() ? `?search=${encodeURIComponent(search.trim())}` : ""}`),
   pinChatSession: (id: string, pinned: boolean) =>

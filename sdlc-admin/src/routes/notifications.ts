@@ -5,7 +5,17 @@ import { authenticate, currentUser, requireRole } from "../auth/middleware.js";
 import { adminRoles } from "../models.js";
 import { notificationEvents } from "../notifications/message.js";
 import { channelKinds } from "../notifications/senders.js";
-import { createChannel, deleteChannel, listChannels, testChannel } from "../notifications/service.js";
+import {
+  createChannel,
+  deleteChannel,
+  listChannels,
+  listInbox,
+  markInboxRead,
+  notificationPreferences,
+  testChannel,
+  updateNotificationPreferences,
+  unreadInboxCount,
+} from "../notifications/service.js";
 import { bearer, errorResponse } from "./auth.js";
 
 const TAG = "Notifications";
@@ -45,6 +55,78 @@ export async function notificationRoutes(fastify: FastifyInstance): Promise<void
     preHandler: authenticate,
     schema: { tags: [TAG], summary: "List notification channels", security: bearer, response: { 200: z.object({ items: z.array(channelOut) }) } },
   }, async (request) => ({ items: await listChannels(currentUser(request).org_id) }));
+
+  app.get("/notifications/inbox", {
+    preHandler: authenticate,
+    schema: {
+      tags: [TAG],
+      summary: "List the current user's in-app run notifications",
+      security: bearer,
+      querystring: z.object({ before_id: z.string().regex(/^\d+$/).optional(), limit: z.coerce.number().int().min(1).max(100).default(50) }),
+      response: {
+        200: z.object({
+          items: z.array(z.object({
+            id: z.string(),
+            run_id: z.string().uuid(),
+            event: z.enum(notificationEvents),
+            project: z.string(),
+            ticket_id: z.string(),
+            ticket_title: z.string(),
+            created_at: z.string(),
+            read_at: z.string().nullable(),
+          })),
+          unread: z.number(),
+        }),
+      },
+    },
+  }, async (request) => {
+    const user = currentUser(request);
+    const items = await listInbox(user.id, request.query.before_id, request.query.limit);
+    return { items, unread: await unreadInboxCount(user.id) };
+  });
+
+  app.get("/notifications/preferences", {
+    preHandler: authenticate,
+    schema: {
+      tags: [TAG],
+      summary: "Get in-app notification preferences",
+      security: bearer,
+      response: { 200: z.object({ items: z.array(z.object({ event: z.enum(notificationEvents), enabled: z.boolean() })) }) },
+    },
+  }, async (request) => ({ items: await notificationPreferences(currentUser(request).id) }));
+
+  app.put("/notifications/preferences", {
+    preHandler: authenticate,
+    schema: {
+      tags: [TAG],
+      summary: "Replace in-app notification preferences",
+      security: bearer,
+      body: z.object({ enabled_events: z.array(z.enum(notificationEvents)) }),
+      response: { 200: z.object({ items: z.array(z.object({ event: z.enum(notificationEvents), enabled: z.boolean() })) }) },
+    },
+  }, async (request) => ({ items: await updateNotificationPreferences(currentUser(request), request.body.enabled_events) }));
+
+  app.patch("/notifications/inbox/:notification_id/read", {
+    preHandler: authenticate,
+    schema: {
+      tags: [TAG],
+      summary: "Mark one in-app notification as read",
+      security: bearer,
+      params: z.object({ notification_id: z.string().regex(/^\d+$/) }),
+      response: { 204: z.null() },
+    },
+  }, async (request, reply) => {
+    await markInboxRead(currentUser(request), request.params.notification_id);
+    return reply.code(204).send(null);
+  });
+
+  app.post("/notifications/inbox/read-all", {
+    preHandler: authenticate,
+    schema: { tags: [TAG], summary: "Mark all in-app notifications as read", security: bearer, response: { 204: z.null() } },
+  }, async (request, reply) => {
+    await markInboxRead(currentUser(request));
+    return reply.code(204).send(null);
+  });
 
   app.post("/notification-channels/:channel_id/test", {
     preHandler: requireRole(adminRoles),

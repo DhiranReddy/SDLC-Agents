@@ -2,11 +2,11 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import type { LucideIcon } from "lucide-react";
-import { ArrowUpRight, Building2, Cable, CircleAlert, KeyRound, LogOut, MailWarning, ShieldCheck, UserRound } from "lucide-react";
+import { ArrowUpRight, BellRing, Building2, Cable, CircleAlert, KeyRound, LogOut, MailWarning, ShieldCheck, UserRound } from "lucide-react";
 import { toast } from "sonner";
-import { api, type SignInMethod } from "@/lib/api";
+import { api, type NotificationEvent, type SignInMethod } from "@/lib/api";
 import { accountApi, isEmailVerified, passwordProblem } from "@/lib/account-api";
 import { providerName, relativeTime } from "@/lib/format";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -38,6 +38,17 @@ const methods: Array<{ id: SignInMethod; label: string; icon: ReactNode }> = [
   { id: "google", label: "Google", icon: <GoogleMark width={16} height={16} /> },
   { id: "password", label: "Email and password", icon: <KeyRound className="size-4" aria-hidden="true" /> },
 ];
+
+const notificationLabels: Record<NotificationEvent, string> = {
+  fix_started: "Fix run started",
+  input_needed: "Agent needs my input",
+  fix_prepared: "Fix prepared for review",
+  fix_ready: "Fix ready",
+  fix_failed: "Fix failed",
+  pr_raised: "Pull request raised",
+  pr_merged: "Pull request merged",
+  pr_closed: "Pull request closed",
+};
 
 function SectionHeader({ icon: Icon, title, description, action }: { icon: LucideIcon; title: string; description?: ReactNode; action?: ReactNode }) {
   return (
@@ -206,6 +217,8 @@ export default function SettingsPage() {
         </CardContent>
       </Card>
 
+      <NotificationPreferences />
+
       <Card>
         <SectionHeader
           icon={ShieldCheck}
@@ -238,6 +251,54 @@ export default function SettingsPage() {
         </CardContent>
       </Card>
     </Page>
+  );
+}
+
+function NotificationPreferences() {
+  const [enabled, setEnabled] = useState<NotificationEvent[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    void api.notificationPreferences()
+      .then(({ items }) => setEnabled(items.filter((item) => item.enabled).map((item) => item.event)))
+      .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : String(reason)));
+  }, []);
+
+  function toggle(event: NotificationEvent) {
+    setEnabled((current) => current.includes(event) ? current.filter((value) => value !== event) : [...current, event]);
+  }
+
+  async function save() {
+    setBusy(true);
+    setError("");
+    try {
+      const { items } = await api.updateNotificationPreferences(enabled);
+      setEnabled(items.filter((item) => item.enabled).map((item) => item.event));
+      toast.success("Notification preferences saved.");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Card>
+      <SectionHeader icon={BellRing} title="In-app notifications" description="Choose which run events appear in your notifications inbox. External email and chat channels are managed separately." />
+      <CardContent className="grid gap-4">
+        {error && <Alert variant="destructive"><CircleAlert /><AlertDescription>{error}</AlertDescription></Alert>}
+        <div className="grid gap-2 sm:grid-cols-2">
+          {(Object.entries(notificationLabels) as Array<[NotificationEvent, string]>).map(([event, label]) => (
+            <label key={event} className="flex items-center gap-2 rounded-lg border px-3 py-2.5 text-sm">
+              <input type="checkbox" checked={enabled.includes(event)} onChange={() => toggle(event)} className="accent-primary" />
+              {label}
+            </label>
+          ))}
+        </div>
+        <div><Button size="sm" onClick={() => void save()} disabled={busy}>{busy ? "Saving…" : "Save preferences"}</Button></div>
+      </CardContent>
+    </Card>
   );
 }
 

@@ -6,6 +6,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState, t
 import { useTheme } from "next-themes";
 import {
   Activity,
+  Bell,
   ArrowUpRight,
   Cable,
   ChartColumn,
@@ -99,6 +100,7 @@ const navigation = [
   { href: "/workspace", label: "Overview", icon: LayoutDashboard },
   { href: "/projects", label: "Projects", icon: FolderKanban },
   { href: "/runs", label: "Fix runs", icon: Workflow },
+  { href: "/notifications", label: "Notifications", icon: Bell },
   { href: "/integrations", label: "Integrations", icon: Cable },
 ];
 
