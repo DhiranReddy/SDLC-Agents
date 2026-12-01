@@ -1,0 +1,68 @@
+import { expect, test, type Page } from "@playwright/test";
+import { e2e } from "./env";
+
+// One journey through the product with the fake model provider (AGENT_PROVIDER=fake on the API):
+// sign in -> skip onboarding -> chat with a streamed reply -> start a fix run from chat -> open the run.
+test.describe.configure({ mode: "serial" });
+
+const RUN_STATUS = /^(Queued|Cloning|Preparing|Fixing|Verifying|Pushing|Needs input|Ready to test|Failed|Cancelled|PR raised|Merged|Closed)$/;
+const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+
+async function signIn(page: Page) {
+  await page.goto("/login");
+  await page.getByLabel("Work email").fill(e2e.email);
+  await page.getByLabel("Password", { exact: true }).fill(e2e.password);
+  await page.locator("form").getByRole("button", { name: /sign in/i }).click();
+  await expect(page).toHaveURL(/\/chat/, { timeout: 60_000 });
+}
+
+async function send(page: Page, text: string) {
+  const composer = page.getByLabel("Message the agent");
+  await expect(composer).toBeEditable();
+  await composer.fill(text);
+  const stream = page.waitForResponse((response) => /\/chat\/sessions\/[^/]+\/messages\/stream$/.test(response.url()) && response.request().method() === "POST");
+  await page.getByRole("button", { name: "Send message" }).click();
+  return stream;
+}
+
+test("sign in, skip onboarding, chat, start a fix run and open it", async ({ page }) => {
+  await test.step("sign in with email and password", async () => {
+    await signIn(page);
+  });
+
+  await test.step("open onboarding and skip it", async () => {
+    await page.goto("/onboarding");
+    await page.getByRole("button", { name: /Skip for now|Finish later/ }).click();
+    await expect(page).toHaveURL(/\/chat/, { timeout: 60_000 });
+  });
+
+  await test.step("send a message and receive a streamed reply", async () => {
+    const response = await send(page, "Hello from the e2e suite");
+    expect(response.status()).toBe(200);
+    expect(response.headers()["content-type"]).toContain("text/event-stream");
+    const body = await response.text();
+    expect(body).toContain("event: delta");
+    expect(body).toContain("event: done");
+    await expect(page.getByText("Echo: Hello from the e2e suite", { exact: true })).toBeVisible();
+  });
+
+  let runId = "";
+  await test.step("start a fix run from chat", async () => {
+    const directive = `[[tool:start_fix ${JSON.stringify({ project_name: e2e.project, ticket_id: "101" })}]]`;
+    const response = await send(page, `Please fix ticket 101 ${directive}`);
+    expect(response.status()).toBe(200);
+    // Skip the screen-reader announcement of the same reply.
+    const reply = page.locator("p:not([role=status])").filter({ hasText: /Tool start_fix finished/ });
+    await expect(reply).toBeVisible();
+    runId = UUID.exec((await reply.textContent()) ?? "")?.[0] ?? "";
+    expect(runId, "the start_fix result includes the run id").not.toBe("");
+  });
+
+  await test.step("open the run detail page", async () => {
+    await page.goto(`/runs/${runId}`);
+    await expect(page.getByRole("heading", { level: 1, name: "Greeting shows the wrong name (#101)" })).toBeVisible();
+    // Without Docker or a real repository the run may fail later; the page must still show its status.
+    await expect(page.getByText(RUN_STATUS).first()).toBeVisible();
+    await expect(page.getByText(e2e.project).first()).toBeVisible();
+  });
+});

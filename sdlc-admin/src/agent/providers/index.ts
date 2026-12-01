@@ -1,0 +1,65 @@
+import type Anthropic from "@anthropic-ai/sdk";
+import { settings } from "../../config.js";
+import { modelCalls, modelTokens } from "../../observability/metrics.js";
+import { withSpan } from "../../observability/tracing.js";
+import { AnthropicProvider } from "./anthropic.js";
+import { AzureOpenAIProvider } from "./azure-openai.js";
+import { FAKE_PREFIX, FakeProvider } from "./fake.js";
+import { AgentStopped, type FetchLike, type ModelProvider, type ProviderId } from "./types.js";
+
+export * from "./types.js";
+export { AnthropicProvider, anthropic } from "./anthropic.js";
+export { AzureOpenAIProvider, azureDeployments, azureOpenAIConfig } from "./azure-openai.js";
+export { FAKE_PREFIX, FakeProvider } from "./fake.js";
+
+export const AZURE_PREFIX = "azure:";
+
+/** Picker ids: Anthropic models keep their plain id, Azure OpenAI deployments are `azure:<deployment>`. */
+export function parseModelId(id: string): { provider: ProviderId; model: string } {
+  return id.startsWith(AZURE_PREFIX) ? { provider: "azure_openai", model: id.slice(AZURE_PREFIX.length) } : { provider: "anthropic", model: id };
+}
+
+export interface ProviderOverrides {
+  anthropicClient?: Pick<Anthropic, "messages">;
+  fetch?: FetchLike;
+}
+
+/**
+ * The offline fake model (development and end-to-end tests only): AGENT_PROVIDER=fake routes every model to it, or pick a
+ * `fake:<name>` model id. Refused in production.
+ */
+export function useFakeProvider(id: string, env: NodeJS.ProcessEnv = process.env, environment: string = settings.ENVIRONMENT): boolean {
+  const requested = env.AGENT_PROVIDER?.trim().toLowerCase() === "fake" || id.startsWith(FAKE_PREFIX);
+  if (requested && (environment === "production" || env.NODE_ENV === "production")) {
+    throw new Error("The fake model provider (AGENT_PROVIDER=fake or a fake: model) is not available in production");
+  }
+  return requested;
+}
+
+export function selectProvider(id: string, overrides: ProviderOverrides = {}): { provider: ModelProvider; model: string; maxTokens: number } {
+  if (useFakeProvider(id)) {
+    return { provider: new FakeProvider(), model: id.startsWith(FAKE_PREFIX) ? id.slice(FAKE_PREFIX.length) : id, maxTokens: settings.ANTHROPIC_MAX_OUTPUT_TOKENS };
+  }
+  const { provider, model } = parseModelId(id);
+  return provider === "azure_openai"
+    ? { provider: instrumented(new AzureOpenAIProvider(undefined, overrides.fetch)), model, maxTokens: settings.AZURE_OPENAI_MAX_OUTPUT_TOKENS }
+    : { provider: instrumented(new AnthropicProvider(overrides.anthropicClient)), model, maxTokens: settings.ANTHROPIC_MAX_OUTPUT_TOKENS };
+}
+
+/** Counts calls and tokens per provider and wraps each call in a tracing span. */
+export function instrumented<T extends ModelProvider>(provider: T): T {
+  const stream = provider.stream.bind(provider);
+  provider.stream = async (turn) => {
+    try {
+      const response = await withSpan(`model ${provider.id}`, { "model.provider": provider.id, "model.name": turn.model }, () => stream(turn));
+      modelCalls.inc({ provider: provider.id, outcome: "ok" });
+      modelTokens.inc({ provider: provider.id, direction: "input" }, response.usage.input_tokens);
+      modelTokens.inc({ provider: provider.id, direction: "output" }, response.usage.output_tokens);
+      return response;
+    } catch (error) {
+      modelCalls.inc({ provider: provider.id, outcome: error instanceof AgentStopped ? "stopped" : "error" });
+      throw error;
+    }
+  };
+  return provider;
+}

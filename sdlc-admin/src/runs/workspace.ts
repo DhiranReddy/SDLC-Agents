@@ -1,0 +1,199 @@
+import { mkdir, readFile, rm, stat, unlink, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { settings } from "../config.js";
+import { git, trackedFiles } from "../repo.js";
+import { getDriver, type SandboxDriver, type SandboxHandle } from "../sandbox/index.js";
+import { sandboxScript, shellQuote, type RunConfig } from "../toolchain.js";
+import { matchesAny, tail } from "../utils.js";
+
+export const REMOTE_ROOT = "/workspace";
+const MAX_READ_BYTES = 400_000;
+
+export type CheckStatus = "passed" | "failed" | "skipped";
+
+export interface CheckResult {
+  name: string;
+  status: CheckStatus;
+  command: string | null;
+  exit_code: number | null;
+  duration_seconds: number;
+  output: string;
+}
+
+export class WorkspaceError extends Error {}
+
+/**
+ * A run's working copy: the repository cloned on the host (where the agent reads and edits files)
+ * plus one sandbox container (where untrusted build and test commands run). Edits are synced into
+ * the container incrementally before each command.
+ */
+export class RunWorkspace {
+  private handle: SandboxHandle | null = null;
+  private readonly dirty = new Set<string>();
+  private readonly deleted = new Set<string>();
+  private synced = false;
+
+  constructor(
+    readonly root: string,
+    public runConfig: RunConfig,
+    readonly protectedPaths: string[],
+    private readonly runId: string,
+    private readonly driver: SandboxDriver = getDriver(settings.SANDBOX_DRIVER, {
+      flyApiToken: settings.FLY_API_TOKEN,
+      flyAppName: settings.FLY_APP_NAME,
+      flyRegion: settings.FLY_REGION,
+    }),
+  ) {}
+
+  /** Repository-relative, normalised path; refuses anything outside the checkout or inside .git. */
+  relative(input: string): string {
+    const cleaned = input.trim().replaceAll("\\", "/").replace(/^\.\/+/, "");
+    if (!cleaned || cleaned.includes("\0")) throw new WorkspaceError("path is empty");
+    const normalized = path.posix.normalize(cleaned).replace(/^\/+/, "");
+    if (normalized === "." || normalized.startsWith("..") || normalized.split("/").includes("..")) {
+      throw new WorkspaceError(`path escapes the repository: ${input}`);
+    }
+    if (normalized === ".git" || normalized.startsWith(".git/")) throw new WorkspaceError("the .git directory is off limits");
+    return normalized;
+  }
+
+  absolute(relative: string): string {
+    return path.join(this.root, ...relative.split("/"));
+  }
+
+  async listFiles(directory = "", limit = 500): Promise<{ files: string[]; total: number }> {
+    const prefix = directory ? `${this.relative(directory)}/` : "";
+    const output = await git(["ls-files", "-z", "--cached", "--others", "--exclude-standard"], this.root);
+    const files = output.split("\0").filter((file) => file && file.startsWith(prefix) && !this.deleted.has(file));
+    return { files: files.slice(0, limit), total: files.length };
+  }
+
+  async readText(input: string): Promise<string> {
+    const relative = this.relative(input);
+    const info = await stat(this.absolute(relative)).catch(() => null);
+    if (!info?.isFile()) throw new WorkspaceError(`file not found: ${relative}`);
+    if (info.size > MAX_READ_BYTES) throw new WorkspaceError(`${relative} is ${info.size} bytes; read it in line ranges`);
+    const data = await readFile(this.absolute(relative));
+    if (data.subarray(0, 8000).includes(0)) throw new WorkspaceError(`${relative} is a binary file`);
+    return data.toString("utf8");
+  }
+
+  /** Reads a file for detection logic; null when missing or unreadable. */
+  readOptional = async (relative: string): Promise<string | null> => {
+    try {
+      return await this.readText(relative);
+    } catch {
+      return null;
+    }
+  };
+
+  assertWritable(relative: string): void {
+    const rule = matchesAny(relative, this.protectedPaths);
+    if (rule) throw new WorkspaceError(`${relative} is protected by the project policy (${rule}) and must not be modified`);
+  }
+
+  async writeText(input: string, content: string): Promise<void> {
+    const relative = this.relative(input);
+    this.assertWritable(relative);
+    await mkdir(path.dirname(this.absolute(relative)), { recursive: true });
+    await writeFile(this.absolute(relative), content, "utf8");
+    this.dirty.add(relative);
+    this.deleted.delete(relative);
+  }
+
+  async deleteFile(input: string): Promise<void> {
+    const relative = this.relative(input);
+    this.assertWritable(relative);
+    await unlink(this.absolute(relative)).catch(() => {
+      throw new WorkspaceError(`file not found: ${relative}`);
+    });
+    this.dirty.delete(relative);
+    this.deleted.add(relative);
+  }
+
+  /** git grep over tracked and new files; `pattern` is an extended regular expression. */
+  async search(pattern: string, glob?: string, limit = 200): Promise<string[]> {
+    const args = ["grep", "-n", "-I", "--untracked", "-E", "--max-count", "50", "-e", pattern];
+    if (glob) args.push("--", `:(glob)${glob}`);
+    let output: string;
+    try {
+      output = await git(args, this.root, { timeoutMs: 60_000 });
+    } catch (error) {
+      // git grep exits with status 1 (and no output) when nothing matches.
+      if (/failed: \s*$/.test(error instanceof Error ? error.message : "")) return [];
+      throw new WorkspaceError(error instanceof Error ? error.message : String(error));
+    }
+    return output.split("\n").filter(Boolean).slice(0, limit).map((line) => (line.length > 400 ? `${line.slice(0, 400)}…` : line));
+  }
+
+  private async ensureSandbox(): Promise<SandboxHandle> {
+    if (this.handle) return this.handle;
+    this.handle = await this.driver.create({
+      image: this.runConfig.image,
+      workdir: REMOTE_ROOT,
+      cpu_limit: settings.SANDBOX_CPU_LIMIT,
+      memory_mb: settings.SANDBOX_MEMORY_MB,
+      disk_mb: settings.SANDBOX_DISK_MB,
+      timeout_seconds: settings.RUN_MAX_WALL_SECONDS,
+      network: settings.SANDBOX_NETWORK,
+      labels: { run_id: this.runId },
+    });
+    this.synced = false;
+    return this.handle;
+  }
+
+  /** Copies the checkout (first time) or only the files changed since the last command into the sandbox. */
+  private async sync(handle: SandboxHandle): Promise<void> {
+    if (!this.synced) {
+      await this.driver.putDirectory(handle, this.root, REMOTE_ROOT, { exclude: [".git"] });
+      this.synced = true;
+    } else if (this.dirty.size) {
+      await this.driver.putDirectory(handle, this.root, REMOTE_ROOT, { only: [...this.dirty] });
+    }
+    if (this.deleted.size) {
+      const targets = [...this.deleted].map((file) => shellQuote(path.posix.join(REMOTE_ROOT, file))).join(" ");
+      await this.driver.exec(handle, ["sh", "-c", `rm -f ${targets}`], { timeout_seconds: 60 });
+    }
+    this.dirty.clear();
+    this.deleted.clear();
+  }
+
+  /** Runs a shell command in the sandbox with the project's toolchain environment. */
+  async run(name: string, command: string | null, timeoutSeconds = settings.SANDBOX_COMMAND_TIMEOUT_SECONDS): Promise<CheckResult> {
+    if (!command) return { name, status: "skipped", command: null, exit_code: null, duration_seconds: 0, output: "No command configured." };
+    const handle = await this.ensureSandbox();
+    await this.sync(handle);
+    const script = sandboxScript(this.runConfig, command, REMOTE_ROOT);
+    // `timeout` ends only this command; the driver's own timeout is a backstop that kills the container.
+    const result = await this.driver.exec(handle, ["timeout", "-s", "KILL", String(timeoutSeconds), "sh", "-c", script], {
+      timeout_seconds: timeoutSeconds + 60,
+    });
+    const timedOut = result.exit_code === 137;
+    return {
+      name,
+      status: result.ok ? "passed" : "failed",
+      command,
+      exit_code: result.exit_code,
+      duration_seconds: Math.round(result.duration_seconds),
+      output: tail(`${result.stdout}${result.stderr ? `\n${result.stderr}` : ""}${timedOut ? `\n[killed after ${timeoutSeconds}s]` : ""}`, 12_000),
+    };
+  }
+
+  /** Drops the sandbox so the next command starts from a clean container (used for independent verification). */
+  async resetSandbox(): Promise<void> {
+    if (this.handle) await this.driver.destroy(this.handle).catch(() => undefined);
+    this.handle = null;
+    this.synced = false;
+    this.dirty.clear();
+    this.deleted.clear();
+  }
+
+  async trackedFiles(): Promise<string[]> {
+    return trackedFiles(this.root);
+  }
+
+  async close(): Promise<void> {
+    await this.resetSandbox();
+    await rm(this.root, { recursive: true, force: true });
+  }
+}

@@ -1,0 +1,95 @@
+"use client";
+
+import Link from "next/link";
+import { useMemo, useState } from "react";
+import { ArrowUpRight, Cloud, FolderPlus, GitBranch, Search, SearchX, ShieldCheck, Terminal, Ticket } from "lucide-react";
+import { providerName } from "@/lib/format";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardFooter, CardHeader } from "@/components/ui/card";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
+import { GitHubMark } from "../../components/brand-marks";
+import { EmptyBlock, IconTile, Page, PageHeader } from "../../components/ui";
+import { useWorkspace } from "../../components/workspace-shell";
+
+export default function ProjectsPage() {
+  const { projects, runs } = useWorkspace();
+  const [query, setQuery] = useState("");
+  const visible = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    return projects.filter((project) => !needle || `${project.name} ${project.repository.owner}/${project.repository.name}`.toLowerCase().includes(needle));
+  }, [projects, query]);
+
+  return (
+    <Page>
+      <PageHeader
+        eyebrow="Your codebases"
+        title="Projects"
+        description="Each project has its own base branch, detected toolchain and change limits. The agent works on a dedicated branch and never merges."
+        actions={<Button asChild><Link href="/onboarding"><FolderPlus data-icon="inline-start" /> Add project</Link></Button>}
+      />
+
+      {projects.length > 3 && (
+        <InputGroup className="h-9 max-w-sm bg-card">
+          <InputGroupAddon><Search /></InputGroupAddon>
+          <InputGroupInput value={query} onChange={(event) => setQuery(event.target.value)} placeholder={`Search ${projects.length} projects`} aria-label="Search projects" />
+        </InputGroup>
+      )}
+
+      {projects.length === 0 ? (
+        <EmptyBlock icon={FolderPlus} title="Your first project is one step away" className="py-16" action={<Button asChild><Link href="/onboarding">Connect a repository <ArrowUpRight data-icon="inline-end" /></Link></Button>}>
+          Pick any GitHub or Azure DevOps repository you can access — public or private.
+        </EmptyBlock>
+      ) : visible.length === 0 ? (
+        <EmptyBlock icon={SearchX} title="No matching projects">No projects match “{query}”.</EmptyBlock>
+      ) : (
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+          {visible.map((project) => {
+            const projectRuns = runs.filter((run) => run.project_id === project.id);
+            const commands = [project.run_config.build && "build", project.run_config.lint && "lint", project.run_config.test && "test"].filter(Boolean);
+            return (
+              <Card key={project.id} className="transition-shadow hover:shadow-md">
+                <CardHeader className="flex items-start gap-3">
+                  <IconTile tone="brand" className="size-10">
+                    {project.repository.provider === "github" ? <GitHubMark width={18} height={18} /> : <Cloud className="size-[18px]" aria-hidden="true" />}
+                  </IconTile>
+                  <div className="min-w-0 flex-1">
+                    <h2 className="truncate text-base font-semibold tracking-tight">{project.name}</h2>
+                    <a
+                      href={project.repository.url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex max-w-full items-center gap-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
+                    >
+                      <span className="truncate font-mono">{project.repository.owner}/{project.repository.name}</span>
+                      <ArrowUpRight className="size-3 shrink-0" aria-hidden="true" />
+                    </a>
+                  </div>
+                </CardHeader>
+                <CardContent className="flex flex-1 flex-col gap-3">
+                  {project.description && <p className="line-clamp-3 text-sm text-pretty text-muted-foreground">{project.description}</p>}
+                  <div className="flex flex-wrap gap-1.5">
+                    <Badge variant="secondary" className="font-mono"><GitBranch /> {project.default_branch}</Badge>
+                    {project.run_config.stack && <Badge variant="outline"><Terminal /> {project.run_config.stack}</Badge>}
+                    {project.ticket_system
+                      ? <Badge variant="outline" className="border-success/20 bg-success-soft text-success"><Ticket /> {providerName[project.ticket_system.provider]} · {project.ticket_system.project_key}</Badge>
+                      : <Badge variant="outline" className="border-warning/25 bg-warning-soft text-warning"><Ticket /> No ticket system</Badge>}
+                  </div>
+                  {!project.ticket_system && (
+                    <Link href={`/onboarding?step=2&project_id=${project.id}`} className="mt-auto inline-flex w-fit items-center gap-1 text-sm font-medium underline-offset-4 hover:underline">
+                      Link Jira or Azure Boards <ArrowUpRight className="size-3.5" aria-hidden="true" />
+                    </Link>
+                  )}
+                </CardContent>
+                <CardFooter className="justify-between gap-3 text-xs text-muted-foreground">
+                  <span className="flex min-w-0 items-center gap-1.5"><ShieldCheck className="size-3.5 shrink-0" aria-hidden="true" /> <span className="truncate">{commands.length ? `Checks: ${commands.join(", ")}` : "No checks detected"}</span></span>
+                  <span className="shrink-0 tabular-nums">{projectRuns.length} {projectRuns.length === 1 ? "run" : "runs"}</span>
+                </CardFooter>
+              </Card>
+            );
+          })}
+        </div>
+      )}
+    </Page>
+  );
+}

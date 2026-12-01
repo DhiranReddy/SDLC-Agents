@@ -1,0 +1,268 @@
+import { settings } from "../config.js";
+import { pool, type Queryable } from "../db.js";
+import { currentRequestId, traceContext } from "../observability/context.js";
+import { jobsProcessed } from "../observability/metrics.js";
+import { withSpan } from "../observability/tracing.js";
+import { runMaintenance } from "../maintenance/retention.js";
+import { recoverStuckRuns } from "./recovery.js";
+
+export interface Logger {
+  info: (object: object, message?: string) => void;
+  warn: (object: object, message?: string) => void;
+  error: (object: object, message?: string) => void;
+  child?: (bindings: Record<string, unknown>) => Logger;
+}
+
+export interface JobContext {
+  job_id: number;
+  attempt: number;
+  /** Request that enqueued the job, when there was one. */
+  request_id?: string;
+  log?: Logger;
+}
+
+interface JobHandler {
+  run: (payload: Record<string, unknown>, context: JobContext) => Promise<void>;
+  /** Called when a job is given up on (dead-lettered after its last attempt, or its worker disappeared). */
+  onAbandoned?: (payload: Record<string, unknown>, error: string) => Promise<void>;
+}
+
+export type JobStatus = "queued" | "running" | "done" | "dead";
+
+interface ClaimedJob {
+  id: number;
+  kind: string;
+  payload: Record<string, unknown>;
+  attempts: number;
+  max_attempts: number;
+  request_id: string | null;
+}
+
+const handlers = new Map<string, JobHandler>();
+const HEARTBEAT_MS = 30_000;
+const RECOVERY_INTERVAL_MS = 60_000;
+
+export const childLogger = (log: Logger, bindings: Record<string, unknown>): Logger => (log.child ? log.child(bindings) : log);
+
+export function registerJobHandler(kind: string, handler: JobHandler): void {
+  handlers.set(kind, handler);
+}
+
+export function jobHandler(kind: string): JobHandler | undefined {
+  return handlers.get(kind);
+}
+
+/** Delay before the next attempt: base * 2^(attempt-1) seconds, capped. */
+export function backoffSeconds(
+  attempt: number,
+  base = settings.JOB_BACKOFF_BASE_SECONDS,
+  max = settings.JOB_BACKOFF_MAX_SECONDS,
+): number {
+  return Math.min(max, base * 2 ** Math.max(0, attempt - 1));
+}
+
+export async function enqueueJob(
+  kind: string,
+  payload: Record<string, unknown>,
+  options: { maxAttempts?: number; delaySeconds?: number } = {},
+  db: Queryable = pool,
+): Promise<number> {
+  const result = await db.query<{ id: string }>(
+    `INSERT INTO jobs (kind, payload, max_attempts, run_after, request_id)
+     VALUES ($1, $2, $3, now() + make_interval(secs => $4), $5) RETURNING id`,
+    [kind, JSON.stringify(payload), options.maxAttempts ?? settings.JOB_MAX_ATTEMPTS, options.delaySeconds ?? 0, currentRequestId() ?? null],
+  );
+  return Number(result.rows[0].id);
+}
+
+/** Claims the oldest ready job of a kind this process can run. */
+async function claim(kinds: string[]): Promise<ClaimedJob | null> {
+  if (!kinds.length) return null;
+  const result = await pool.query<Omit<ClaimedJob, "id"> & { id: string }>(
+    `UPDATE jobs SET status = 'running', locked_at = now(), attempts = attempts + 1
+     WHERE id = (
+       SELECT id FROM jobs WHERE status = 'queued' AND run_after <= now() AND kind = ANY($1)
+       ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 1
+     )
+     RETURNING id, kind, payload, attempts, max_attempts, request_id`,
+    [kinds],
+  );
+  const row = result.rows[0];
+  return row ? { ...row, id: Number(row.id) } : null;
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// Jobs that carry a run_id (fix runs) also renew that run's lease, see recoverStuckRuns.
+const runIdOf = (payload: Record<string, unknown>) => (typeof payload.run_id === "string" && UUID.test(payload.run_id) ? payload.run_id : null);
+
+async function heartbeat(job: ClaimedJob): Promise<void> {
+  await pool.query("UPDATE jobs SET locked_at = now() WHERE id = $1 AND status = 'running'", [job.id]);
+  const runId = runIdOf(job.payload);
+  if (runId) await pool.query("UPDATE agent_runs SET heartbeat_at = now() WHERE id = $1", [runId]);
+}
+
+async function execute(job: ClaimedJob, log: Logger): Promise<void> {
+  const handler = handlers.get(job.kind);
+  const jobLog = childLogger(log, { job_id: job.id, kind: job.kind, attempt: job.attempts, ...(job.request_id ? { request_id: job.request_id } : {}) });
+  await heartbeat(job).catch(() => undefined);
+  const timer = setInterval(() => {
+    void heartbeat(job).catch(() => undefined);
+  }, HEARTBEAT_MS);
+  try {
+    if (!handler) throw new Error(`no handler for job kind ${job.kind}`);
+    await traceContext.run({ request_id: job.request_id ?? undefined, job_id: job.id }, () =>
+      withSpan(`job ${job.kind}`, { "job.id": job.id, "job.attempt": job.attempts, "request.id": job.request_id ?? undefined }, () =>
+        handler.run(job.payload, { job_id: job.id, attempt: job.attempts, request_id: job.request_id ?? undefined, log: jobLog })));
+    await pool.query("UPDATE jobs SET status = 'done', locked_at = NULL, finished_at = now() WHERE id = $1", [job.id]);
+    jobsProcessed.inc({ kind: job.kind, outcome: "done" });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    const retry = job.attempts < job.max_attempts;
+    const delay = backoffSeconds(job.attempts);
+    await pool.query(
+      `UPDATE jobs SET status = $2::varchar, last_error = $3, locked_at = NULL,
+         run_after = CASE WHEN $2::varchar = 'queued' THEN now() + make_interval(secs => $4) ELSE run_after END,
+         finished_at = CASE WHEN $2::varchar = 'dead' THEN now() END
+       WHERE id = $1`,
+      [job.id, retry ? "queued" : "dead", message.slice(0, 4000), delay],
+    );
+    jobsProcessed.inc({ kind: job.kind, outcome: retry ? "retry" : "dead" });
+    if (retry) jobLog.warn({ err: error, retry_in_seconds: delay }, "job failed; will retry");
+    else {
+      jobLog.error({ err: error, attempts: job.attempts }, "job failed on its last attempt; moved to dead letters");
+      await handler?.onAbandoned?.(job.payload, message).catch((abandonError: unknown) => jobLog.error({ err: abandonError }, "job abandon hook failed"));
+    }
+  } finally {
+    clearInterval(timer);
+  }
+}
+
+/** Requeues (or dead-letters) jobs whose worker stopped sending heartbeats. */
+export async function recoverStaleJobs(log: Logger, leaseSeconds = settings.WORKER_LEASE_SECONDS): Promise<number> {
+  const result = await pool.query<{ id: string; kind: string; payload: Record<string, unknown>; status: JobStatus }>(
+    `UPDATE jobs SET status = CASE WHEN attempts < max_attempts THEN 'queued' ELSE 'dead' END,
+       finished_at = CASE WHEN attempts < max_attempts THEN NULL ELSE now() END,
+       last_error = 'worker stopped while running the job', locked_at = NULL, run_after = now()
+     WHERE status = 'running' AND locked_at < now() - make_interval(secs => $1)
+     RETURNING id, kind, payload, status`,
+    [leaseSeconds],
+  );
+  for (const row of result.rows) {
+    log.warn({ job_id: Number(row.id), kind: row.kind, status: row.status }, "recovered a job abandoned by a stopped worker");
+    if (row.status === "dead") {
+      jobsProcessed.inc({ kind: row.kind, outcome: "dead" });
+      await handlers.get(row.kind)?.onAbandoned?.(row.payload, "The worker stopped while this was running").catch(() => undefined);
+    }
+  }
+  return result.rows.length;
+}
+
+/** Claims and runs one ready job (of the given kinds, default every registered kind); returns its id. */
+export async function processNextJob(log: Logger, kinds = [...handlers.keys()]): Promise<number | null> {
+  const job = await claim(kinds);
+  if (!job) return null;
+  await execute(job, log);
+  return job.id;
+}
+
+export interface JobRow {
+  id: number;
+  kind: string;
+  status: JobStatus;
+  payload: Record<string, unknown>;
+  attempts: number;
+  max_attempts: number;
+  last_error: string | null;
+  request_id: string | null;
+  run_after: string;
+  created_at: string;
+  finished_at: string | null;
+}
+
+export async function listJobs(status: JobStatus, limit = 100): Promise<JobRow[]> {
+  const result = await pool.query<Omit<JobRow, "id" | "run_after" | "created_at" | "finished_at"> & {
+    id: string; run_after: Date; created_at: Date; finished_at: Date | null;
+  }>(
+    `SELECT id, kind, status, payload, attempts, max_attempts, last_error, request_id, run_after, created_at, finished_at
+     FROM jobs WHERE status = $1 ORDER BY id DESC LIMIT $2`,
+    [status, limit],
+  );
+  return result.rows.map((row) => ({
+    ...row,
+    id: Number(row.id),
+    run_after: row.run_after.toISOString(),
+    created_at: row.created_at.toISOString(),
+    finished_at: row.finished_at?.toISOString() ?? null,
+  }));
+}
+
+/** Puts a dead-lettered job back on the queue with a fresh set of attempts. */
+export async function retryDeadJob(id: number): Promise<boolean> {
+  const result = await pool.query(
+    "UPDATE jobs SET status = 'queued', attempts = 0, run_after = now(), finished_at = NULL WHERE id = $1 AND status = 'dead'",
+    [id],
+  );
+  return Boolean(result.rowCount);
+}
+
+export interface WorkerOptions {
+  concurrency?: number;
+  /** Periodic recovery of abandoned jobs and runs (default: recoverStaleJobs + recoverStuckRuns). */
+  recover?: (log: Logger) => Promise<void>;
+  /** Periodic housekeeping (default: data retention every MAINTENANCE_INTERVAL_MINUTES). */
+  maintenance?: { run: (log: Logger) => Promise<unknown>; intervalMs: number };
+}
+
+/** Polls the jobs table and runs up to `concurrency` jobs at a time; also recovers abandoned work and runs maintenance. */
+export function startWorker(log: Logger, options: WorkerOptions = {}): { stop: () => Promise<void> } {
+  const concurrency = options.concurrency ?? settings.WORKER_CONCURRENCY;
+  let stopping = false;
+  const running = new Set<Promise<void>>();
+  let lastRecovery = 0;
+  let lastMaintenance = 0;
+  let maintenance: Promise<unknown> | null = null;
+  const recover = options.recover ?? (async (logger: Logger) => {
+    await recoverStaleJobs(logger);
+    await recoverStuckRuns(logger);
+  });
+  const housekeeping = options.maintenance ?? { run: runMaintenance, intervalMs: settings.MAINTENANCE_INTERVAL_MINUTES * 60_000 };
+
+  const loop = async () => {
+    while (!stopping) {
+      try {
+        if (Date.now() - lastRecovery > RECOVERY_INTERVAL_MS) {
+          lastRecovery = Date.now();
+          await recover(log);
+        }
+        if (!maintenance && Date.now() - lastMaintenance > housekeeping.intervalMs) {
+          lastMaintenance = Date.now();
+          maintenance = housekeeping.run(log)
+            .catch((error: unknown) => log.error({ err: error }, "maintenance failed"))
+            .finally(() => {
+              maintenance = null;
+            });
+        }
+        if (running.size < concurrency) {
+          const job = await claim([...handlers.keys()]);
+          if (job) {
+            const task = execute(job, log).finally(() => running.delete(task));
+            running.add(task);
+            continue;
+          }
+        }
+      } catch (error) {
+        log.error({ err: error }, "job worker poll failed");
+      }
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+    }
+  };
+  const main = loop();
+  log.info({ concurrency, kinds: [...handlers.keys()] }, "job worker started");
+  return {
+    stop: async () => {
+      stopping = true;
+      await main;
+      await Promise.allSettled([...running, maintenance]);
+    },
+  };
+}

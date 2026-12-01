@@ -1,0 +1,687 @@
+import { toast } from "sonner";
+
+export const API_URL =
+  process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+
+const ACCESS_TOKEN_KEY = "sdlc.access_token";
+
+export type ConnectionProvider = "github" | "azure_devops" | "atlassian";
+export type RepositoryProvider = "github" | "azure_devops";
+export type TicketProvider = "jira" | "azure_boards";
+export type ChannelKind = "slack" | "teams" | "outlook" | "gmail";
+
+export interface Connection {
+  id: string;
+  provider: ConnectionProvider;
+  account_name: string | null;
+  scopes: string | null;
+  metadata: Record<string, unknown>;
+  connected_at: string;
+}
+
+export type SignInMethod = "google" | "github" | "password";
+
+export interface CurrentUser {
+  id: string;
+  email: string;
+  name: string | null;
+  picture_url: string | null;
+  role: string;
+  org: { id: string; name: string; domain: string | null };
+  sign_in_methods: SignInMethod[];
+  email_verified?: boolean;
+  connections: Array<Pick<Connection, "provider" | "account_name" | "connected_at">>;
+  session: {
+    id: string;
+    access_ttl_minutes: number;
+    refresh_idle_days: number;
+    refresh_max_days: number;
+  };
+}
+
+export interface Project {
+  id: string;
+  name: string;
+  description: string | null;
+  default_branch: string;
+  created_at: string;
+  repository: {
+    provider: RepositoryProvider;
+    url: string;
+    owner: string;
+    azure_project: string | null;
+    name: string;
+    branches: string[];
+  };
+  ticket_system: {
+    provider: TicketProvider;
+    site_url: string;
+    project_key: string;
+  } | null;
+  run_config: {
+    stack?: string;
+    languages?: string[];
+    image?: string;
+    install?: string | null;
+    build?: string | null;
+    lint?: string | null;
+    test?: string | null;
+  };
+  policy: {
+    max_files_changed?: number;
+    max_lines_changed?: number;
+    protected_paths?: string[];
+    max_attempts?: number;
+  };
+}
+
+export interface AccessibleRepository {
+  full_name: string;
+  url: string;
+  default_branch: string | null;
+  private: boolean;
+  organization: string | null;
+  description: string | null;
+  language: string | null;
+  updated_at: string | null;
+  can_push: boolean | null;
+  archived: boolean;
+}
+
+export interface RepositoryListing {
+  items: AccessibleRepository[];
+  truncated: boolean;
+  manage_access_url: string | null;
+}
+
+export interface AuthProviders {
+  google: boolean;
+  github: boolean;
+  password: boolean;
+  dev_login: boolean;
+}
+
+export interface NotificationChannel {
+  id: string;
+  project_id: string | null;
+  kind: ChannelKind;
+  name: string;
+  events: string[];
+  is_enabled: boolean;
+  created_at: string;
+}
+
+export interface ChatSession {
+  id: string;
+  title: string;
+  project_id: string | null;
+  ticket_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ChatAttachment {
+  id: string;
+  file_name: string;
+  mime_type: string;
+  size_bytes: number;
+}
+
+export interface ChatToolCall {
+  name: string;
+  label: string;
+  ok: boolean;
+  summary: string;
+}
+
+export type PlanStatus = "pending" | "approved" | "rejected" | "superseded";
+
+export interface ChatPlan {
+  ticket_id: string;
+  project_name: string;
+  summary: string;
+  steps: string[];
+  files: string[];
+  tests: string[];
+  risks: string[];
+  status: PlanStatus;
+  note?: string | null;
+  decided_at?: string;
+}
+
+export interface ChatMessage {
+  id: number;
+  role: "user" | "assistant";
+  content: string;
+  run_id: string | null;
+  model?: string | null;
+  kind?: "text" | "plan";
+  /** Plan details for kind "plan"; { tool_calls } for assistant replies that used tools. */
+  data?: (Partial<ChatPlan> & { tool_calls?: ChatToolCall[] }) | null;
+  input_tokens?: number;
+  output_tokens?: number;
+  attachments?: ChatAttachment[];
+  created_at: string;
+}
+
+export interface ChatToolEvent {
+  id: string;
+  name: string;
+  label: string;
+  status: "running" | "done" | "error";
+  summary: string;
+}
+
+export interface ChatStreamHandlers {
+  onUser?: (message: ChatMessage) => void;
+  onDelta?: (text: string) => void;
+  onTool?: (event: ChatToolEvent) => void;
+  onPlan?: (message: ChatMessage) => void;
+  onDone?: (message: ChatMessage) => void;
+  /** The agent could not finish; `reply` is the stored apology when there is one. */
+  onError?: (message: string, reply: ChatMessage | null) => void;
+}
+
+export interface ChatModel {
+  id: string;
+  label: string;
+  is_default: boolean;
+  provider?: "anthropic" | "azure_openai";
+}
+
+export interface ToolGroup {
+  id: string;
+  label: string;
+  description: string;
+  tools: string[];
+}
+
+export interface ChatOptions {
+  models: ChatModel[];
+  mcp_servers: Array<{ id: string; label: string; description: string; external?: boolean; tools?: string[]; tool_groups: ToolGroup[] }>;
+  external_mcp_url: string;
+}
+
+export interface SendChatOptions {
+  model?: string;
+  tool_groups?: string[];
+  /** Ids of the organisation's external MCP servers to include; omitted includes all enabled. */
+  mcp_servers?: string[];
+  project_id?: string | null;
+  attachment_ids?: string[];
+}
+
+export interface ChatProgress {
+  id: number;
+  run_id: string;
+  step: string;
+  level: string;
+  message: string;
+  created_at: string;
+}
+
+export type RunStatus =
+  | "queued"
+  | "cloning"
+  | "preparing"
+  | "fixing"
+  | "verifying"
+  | "pushing"
+  | "needs_input"
+  | "ready_for_test"
+  | "failed"
+  | "cancelled"
+  | "pr_raised"
+  | "merged"
+  | "closed";
+
+export interface Run {
+  id: string;
+  project_id: string;
+  project_name: string;
+  status: RunStatus;
+  ticket: {
+    id: string;
+    title: string;
+    url: string | null;
+    status: string | null;
+    acceptance_criteria: string | null;
+  };
+  instructions: string | null;
+  base_branch: string;
+  branch: string | null;
+  commit_sha: string | null;
+  attempts: number;
+  summary: string | null;
+  root_cause: string | null;
+  test_instructions: string | null;
+  changed_files: Array<{ path: string; added: number; removed: number }>;
+  check_results: Array<{
+    name: string;
+    status: string;
+    command: string | null;
+    exit_code: number | null;
+    duration_seconds: number;
+    output: string;
+  }>;
+  pr_url: string | null;
+  pr_number: number | null;
+  error: string | null;
+  usage: { input_tokens: number; output_tokens: number };
+  chat_session_id: string | null;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+interface SessionTokenResponse {
+  access_token: string;
+  token_type: "Bearer";
+  expires_at: string;
+  refresh_expires_at: string;
+  user: Omit<CurrentUser, "connections" | "session">;
+}
+
+function accessToken(): string | null {
+  return typeof window === "undefined"
+    ? null
+    : window.localStorage.getItem(ACCESS_TOKEN_KEY);
+}
+
+export function clearSession(): void {
+  if (typeof window !== "undefined") {
+    window.localStorage.removeItem(ACCESS_TOKEN_KEY);
+  }
+}
+
+let refreshInFlight: Promise<SessionTokenResponse | null> | null = null;
+
+/** Endpoints that work without a session; a 401 from these is an answer, not an expired session. */
+const ANONYMOUS_AUTH_PATHS = new Set([
+  "/auth/login",
+  "/auth/signup",
+  "/auth/dev-login",
+  "/auth/refresh",
+  "/auth/providers",
+  "/auth/logout",
+  "/auth/verify-email",
+  "/auth/password/forgot",
+  "/auth/password/reset",
+]);
+
+let sessionExpiring = false;
+let navigateToLogin: ((href: string) => void) | null = null;
+
+/** Lets the app route to the login page client-side (keeping the toast) instead of a full page load. */
+export function setSessionExpiredNavigator(navigate: ((href: string) => void) | null): void {
+  navigateToLogin = navigate;
+}
+
+/**
+ * Called when an authenticated request still gets 401 after a refresh attempt: clears the token, shows one toast
+ * and sends the user to sign in, returning them to the current page afterwards. Runs once until the next sign-in.
+ */
+export function handleSessionExpired(): void {
+  if (typeof window === "undefined" || sessionExpiring) return;
+  clearSession();
+  const { pathname, search } = window.location;
+  if (pathname === "/login" || pathname.startsWith("/auth/")) return;
+  sessionExpiring = true;
+  toast.error("Your session expired — sign in again", { id: "session-expired" });
+  const href = `/login?redirect_to=${encodeURIComponent(`${pathname}${search}`)}`;
+  if (navigateToLogin) navigateToLogin(href);
+  else window.location.assign(href);
+}
+
+function isAuthenticatedPath(path: string): boolean {
+  return !ANONYMOUS_AUTH_PATHS.has(path.split("?")[0]);
+}
+
+function storeSession(session: SessionTokenResponse): SessionTokenResponse {
+  window.localStorage.setItem(ACCESS_TOKEN_KEY, session.access_token);
+  sessionExpiring = false;
+  return session;
+}
+
+async function refreshSession(): Promise<SessionTokenResponse | null> {
+  if (refreshInFlight) return refreshInFlight;
+  refreshInFlight = (async () => {
+    const response = await fetch(`${API_URL}/auth/refresh`, {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+      cache: "no-store",
+    });
+    if (!response.ok) {
+      clearSession();
+      return null;
+    }
+    return storeSession((await response.json()) as SessionTokenResponse);
+  })().finally(() => {
+    refreshInFlight = null;
+  });
+  return refreshInFlight;
+}
+
+/** Authenticated JSON request to the API; feature modules in src/lib build on this. */
+export async function request<T>(
+  path: string,
+  init: RequestInit = {},
+  retry = true,
+): Promise<T> {
+  const headers = new Headers(init.headers);
+  if (init.body && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+  const token = accessToken();
+  if (token) headers.set("Authorization", `Bearer ${token}`);
+
+  const response = await fetch(`${API_URL}${path}`, {
+    ...init,
+    headers,
+    credentials: "include",
+    cache: "no-store",
+  });
+
+  if (response.status === 401 && retry && isAuthenticatedPath(path)) {
+    // Once the session is known to be gone, skip further refresh attempts from parallel requests.
+    if (!sessionExpiring) {
+      const refreshed = await refreshSession();
+      if (refreshed) return request<T>(path, init, false);
+    }
+    if (token) handleSessionExpired();
+  }
+  if (!response.ok) throw new Error(await errorDetail(response));
+  if (response.status === 204) return undefined as T;
+  return (await response.json()) as T;
+}
+
+async function errorDetail(response: Response): Promise<string> {
+  let detail = response.statusText || "Request failed";
+  try {
+    const body = (await response.json()) as { detail?: unknown };
+    if (typeof body.detail === "string") detail = body.detail;
+    else if (Array.isArray(body.detail)) {
+      detail = body.detail
+        .map((item) =>
+          item && typeof item === "object" && "message" in item
+            ? String(item.message)
+            : String(item),
+        )
+        .join("; ");
+    }
+  } catch {
+    // Keep the HTTP status when the server does not return JSON.
+  }
+  return detail;
+}
+
+/** fetch with the bearer token, refreshing the session once on 401; the caller reads the body. */
+async function authorizedFetch(path: string, init: RequestInit = {}): Promise<Response> {
+  const makeRequest = (token: string | null) => {
+    const headers = new Headers(init.headers);
+    if (token) headers.set("Authorization", `Bearer ${token}`);
+    return fetch(`${API_URL}${path}`, { ...init, headers, credentials: "include", cache: "no-store" });
+  };
+  const token = accessToken();
+  let response = await makeRequest(token);
+  if (response.status === 401) {
+    const session = sessionExpiring ? null : await refreshSession();
+    if (session) response = await makeRequest(session.access_token);
+    else if (token) handleSessionExpired();
+  }
+  return response;
+}
+
+/** Parses one Server-Sent Events frame ("event:" + JSON "data:"); null for comments, empty or malformed frames. */
+export function parseSseFrame(frame: string): { event: string; data: unknown } | null {
+  let eventType = "message";
+  const data: string[] = [];
+  for (const line of frame.split(/\r?\n/)) {
+    if (line.startsWith("event:")) eventType = line.slice(6).trim();
+    else if (line.startsWith("data:")) data.push(line.slice(5).trimStart());
+  }
+  if (!data.length) return null;
+  try {
+    return { event: eventType, data: JSON.parse(data.join("\n")) as unknown };
+  } catch {
+    return null;
+  }
+}
+
+/** Reads Server-Sent Events frames ("event:" + JSON "data:") until the stream ends or is aborted. */
+export async function readEvents(
+  response: Response,
+  onEvent: (event: string, data: unknown) => void,
+  signal: AbortSignal,
+): Promise<void> {
+  if (!response.body) throw new Error("The server did not return a stream");
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  const consume = (frame: string) => {
+    const parsed = parseSseFrame(frame);
+    // Malformed frames are ignored and the stream keeps being read.
+    if (parsed) onEvent(parsed.event, parsed.data);
+  };
+  try {
+    while (!signal.aborted) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const frames = buffer.split(/\r?\n\r?\n/);
+      buffer = frames.pop() ?? "";
+      for (const frame of frames) consume(frame);
+    }
+    if (!signal.aborted && buffer.trim()) consume(buffer);
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+}
+
+const fileToBase64 = (file: Blob) =>
+  new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).replace(/^data:[^,]*,/, ""));
+    reader.onerror = () => reject(reader.error ?? new Error("Could not read the file"));
+    reader.readAsDataURL(file);
+  });
+
+export const json = (value: unknown): RequestInit => ({
+  method: "POST",
+  body: JSON.stringify(value),
+});
+
+export const api = {
+  refreshSession,
+  providers: () => request<AuthProviders>("/auth/providers", {}, false),
+  signUp: async (body: { name: string; email: string; password: string }) =>
+    storeSession(await request<SessionTokenResponse>("/auth/signup", json(body), false)),
+  signIn: async (body: { email: string; password: string }) =>
+    storeSession(await request<SessionTokenResponse>("/auth/login", json(body), false)),
+  devSignIn: async (email: string) =>
+    storeSession(await request<SessionTokenResponse>("/auth/dev-login", json({ email }), false)),
+  me: () => request<CurrentUser>("/auth/me"),
+  logoutAll: () => request<{ revoked_sessions: number }>("/auth/logout-all", json({})),
+  logout: async () => {
+    try {
+      await request<void>("/auth/logout", json({}));
+    } finally {
+      clearSession();
+    }
+  },
+  connections: () =>
+    request<{ items: Connection[] }>("/connections"),
+  authorizeConnection: (
+    provider: ConnectionProvider,
+    redirectTo = "/onboarding",
+  ) =>
+    request<{ authorize_url: string }>(
+      `/connections/${provider}/authorize?redirect_to=${encodeURIComponent(redirectTo)}`,
+    ),
+  deleteConnection: (provider: ConnectionProvider) =>
+    request<void>(`/connections/${provider}`, { method: "DELETE" }),
+  repositories: (provider: RepositoryProvider) =>
+    request<RepositoryListing>(`/connections/${provider}/repositories`),
+  branches: (provider: RepositoryProvider, repositoryUrl: string) =>
+    request<{ items: string[]; default_branch: string | null }>(
+      `/connections/${provider}/branches?repository_url=${encodeURIComponent(repositoryUrl)}`,
+    ),
+  projects: () => request<{ items: Project[] }>("/list-onboarded-projects"),
+  onboardProject: (body: {
+    project_name: string;
+    description?: string;
+    provider: RepositoryProvider;
+    repository_url: string;
+    branches: string[];
+    default_branch: string;
+  }) =>
+    request<Project>("/user-project-onboarding", {
+      ...json(body),
+    }),
+  connectTicketSystem: (body: {
+    project_id: string;
+    provider: TicketProvider;
+    project_key: string;
+    jira_site?: string;
+    azure_organization?: string;
+  }) =>
+    request<{
+      project_id: string;
+      provider: TicketProvider;
+      site_url: string;
+      project_key: string;
+      remote_project_name: string;
+      acceptance_criteria_field: string | null;
+    }>("/project-ticket-integration", json(body)),
+  channels: () =>
+    request<{ items: NotificationChannel[] }>("/notification-channels"),
+  createChannel: (body: {
+    kind: ChannelKind;
+    name: string;
+    target: string;
+    project_id?: string | null;
+    events?: string[];
+  }) =>
+    request<NotificationChannel>("/notification-channels", json(body)),
+  testChannel: (id: string) =>
+    request<{ sent: boolean }>(`/notification-channels/${id}/test`, json({})),
+  deleteChannel: (id: string) =>
+    request<void>(`/notification-channels/${id}`, { method: "DELETE" }),
+  chatSessions: (search?: string) =>
+    request<{ items: ChatSession[] }>(`/chat/sessions${search?.trim() ? `?search=${encodeURIComponent(search.trim())}` : ""}`),
+  chatOptions: () => request<ChatOptions>("/chat/options"),
+  deleteChatSession: (id: string) =>
+    request<void>(`/chat/sessions/${id}`, { method: "DELETE" }),
+  createChatSession: () =>
+    request<{ session: ChatSession; messages: ChatMessage[] }>(
+      "/chat/sessions",
+      json({}),
+    ),
+  chatMessages: (id: string) =>
+    request<{ items: ChatMessage[] }>(
+      `/chat/sessions/${id}/messages?after_id=0`,
+    ),
+  sendChatMessage: (id: string, content: string, options: SendChatOptions = {}) =>
+    request<{ items: ChatMessage[] }>(
+      `/chat/sessions/${id}/messages`,
+      json({ content, ...options }),
+    ),
+  streamChat: async (
+    sessionId: string,
+    afterMessage: number,
+    afterEvent: number,
+    handlers: {
+      onMessage: (message: ChatMessage) => void;
+      onProgress: (event: ChatProgress) => void;
+    },
+    signal: AbortSignal,
+  ) => {
+    const response = await authorizedFetch(
+      `/chat/sessions/${sessionId}/stream?after_message=${afterMessage}&after_event=${afterEvent}`,
+      { headers: { Accept: "text/event-stream" }, signal },
+    );
+    if (!response.ok || !response.body) {
+      throw new Error(`Chat stream failed (${response.status})`);
+    }
+    await readEvents(response, (event, value) => {
+      if (event === "message") handlers.onMessage(value as ChatMessage);
+      else if (event === "progress") handlers.onProgress(value as ChatProgress);
+    }, signal);
+  },
+  /** Sends a message and streams the agent's reply: text as it is written, tool steps, plans, then the stored reply. */
+  streamChatMessage: async (
+    sessionId: string,
+    content: string,
+    options: SendChatOptions,
+    handlers: ChatStreamHandlers,
+    signal: AbortSignal,
+  ) => {
+    const response = await authorizedFetch(`/chat/sessions/${sessionId}/messages/stream`, {
+      method: "POST",
+      headers: { Accept: "text/event-stream", "Content-Type": "application/json" },
+      body: JSON.stringify({ content, ...options }),
+      signal,
+    });
+    if (!response.ok) throw new Error(await errorDetail(response));
+    let finished = false;
+    await readEvents(response, (event, value) => {
+      if (event === "user") handlers.onUser?.(value as ChatMessage);
+      else if (event === "delta") handlers.onDelta?.((value as { text: string }).text);
+      else if (event === "tool") handlers.onTool?.(value as ChatToolEvent);
+      else if (event === "plan") handlers.onPlan?.(value as ChatMessage);
+      else if (event === "done") {
+        finished = true;
+        handlers.onDone?.(value as ChatMessage);
+      } else if (event === "error") {
+        finished = true;
+        const body = value as { message: string; reply: ChatMessage | null };
+        handlers.onError?.(body.message, body.reply);
+      }
+    }, signal);
+    if (signal.aborted) throw new DOMException("The reply was stopped", "AbortError");
+    if (!finished) {
+      handlers.onError?.("The connection closed before the agent finished. Reload the conversation to see its reply.", null);
+    }
+  },
+  uploadChatAttachment: async (sessionId: string, file: File) =>
+    request<ChatAttachment>(
+      `/chat/sessions/${sessionId}/attachments`,
+      json({ file_name: file.name || "pasted-image.png", mime_type: file.type, data_base64: await fileToBase64(file) }),
+    ),
+  deleteChatAttachment: (id: string) =>
+    request<void>(`/chat/attachments/${id}`, { method: "DELETE" }),
+  /** The file's bytes (the endpoint needs the bearer token, so <img src> cannot load it directly). */
+  chatAttachmentBlob: async (id: string) => {
+    const response = await authorizedFetch(`/chat/attachments/${id}`);
+    if (!response.ok) throw new Error(await errorDetail(response));
+    return response.blob();
+  },
+  decidePlan: (sessionId: string, messageId: number, decision: "approve" | "reject", note?: string) =>
+    request<ChatMessage>(
+      `/chat/sessions/${sessionId}/plans/${messageId}/decision`,
+      json({ decision, ...(note ? { note } : {}) }),
+    ),
+  runs: () => request<{ items: Run[] }>("/runs?limit=100"),
+  run: (id: string) => request<Run>(`/runs/${id}`),
+  runEvents: (id: string, afterId = 0) =>
+    request<{ items: ChatProgress[] }>(
+      `/runs/${id}/events?after_id=${afterId}`,
+    ),
+  cancelRun: (id: string) =>
+    request<Run>(`/runs/${id}/cancel`, json({})),
+  raisePullRequest: (id: string) =>
+    request<{ pr_url: string; pr_number: number | null; already_raised: boolean }>(
+      `/runs/${id}/pull-request`,
+      json({}),
+    ),
+};
+
+export function googleLoginUrl(redirectTo: string): string {
+  return `${API_URL}/auth/google/login?redirect_to=${encodeURIComponent(redirectTo)}`;
+}
+
+export function githubLoginUrl(redirectTo: string): string {
+  return `${API_URL}/auth/github/login?redirect_to=${encodeURIComponent(redirectTo)}`;
+}

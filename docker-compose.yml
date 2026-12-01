@@ -60,7 +60,64 @@ services:
       echo 'bucket ready'
       "
 
+  # Application containers (optional): docker compose --profile app up -d --build
+  # Requires config/config.yaml (at least the security section); DATABASE_URL below points the API at the postgres service.
+  api:
+    profiles: ["app"]
+    build:
+      context: .
+      dockerfile: sdlc-admin/Dockerfile
+    image: agentic-sdlc/api:local
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      # Overrides the database section of config.yaml so the API reaches the postgres service.
+      DATABASE_URL: ${DOCKER_DATABASE_URL:-postgresql://sdlc:sdlc@postgres:5432/sdlc}
+      # Passed through only when set in the shell or .env; otherwise config.yaml (or the built-in default) applies.
+      ENVIRONMENT:
+      LOG_LEVEL:
+      APP_PUBLIC_URL:
+      APP_FRONTEND_URL:
+      CORS_ORIGINS:
+      USAGE_PRICES:
+      MAIL_PROVIDER:
+      SANDBOX_DRIVER:
+      STORAGE_DRIVER:
+      STORAGE_AZURE_CONTAINER_SAS_URL:
+      METRICS_TOKEN:
+    volumes:
+      # Chat attachments for STORAGE_DRIVER=local (the default).
+      - attachments:/app/sdlc-admin/data/attachments
+      - type: bind
+        source: ./config/config.yaml
+        target: /app/config/config.yaml
+        read_only: true
+        bind:
+          create_host_path: false
+      # Fix runs with SANDBOX_DRIVER=docker need the host Docker daemon. Mounting the socket gives the container
+      # root-equivalent access to the host, so it is off by default; to enable, uncomment and add the socket's group:
+      # - /var/run/docker.sock:/var/run/docker.sock
+    # group_add: ["${DOCKER_GID:-999}"]
+    ports:
+      - "8000:8000"
+
+  web:
+    profiles: ["app"]
+    build:
+      context: .
+      dockerfile: sdlc-ui/Dockerfile
+      args:
+        # Inlined into the browser bundle: the API URL as seen from the user's browser.
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
+    image: agentic-sdlc/web:local
+    depends_on:
+      - api
+    ports:
+      - "3000:3000"
+
 volumes:
   pgdata:
   redisdata:
   miniodata:
+  attachments:

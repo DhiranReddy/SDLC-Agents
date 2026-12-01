@@ -1,0 +1,134 @@
+import { json, request } from "./api";
+
+export type Role = "org_admin" | "project_admin" | "developer" | "viewer";
+
+export const roles: Array<{ id: Role; label: string; description: string }> = [
+  { id: "org_admin", label: "Org admin", description: "Manages members, budgets and every project." },
+  { id: "project_admin", label: "Project admin", description: "Onboards projects and configures integrations." },
+  { id: "developer", label: "Developer", description: "Chats with the agent and requests fixes." },
+  { id: "viewer", label: "Viewer", description: "Read-only access." },
+];
+
+export const roleLabel = (role: string) => roles.find((item) => item.id === role)?.label ?? role.replaceAll("_", " ");
+
+export interface Member {
+  id: string;
+  name: string | null;
+  email: string;
+  role: Role;
+  picture_url: string | null;
+  sign_in_methods: Array<"google" | "github" | "password">;
+  last_login_at: string | null;
+  is_active: boolean;
+  created_at: string;
+}
+
+export interface Invite {
+  id: string;
+  email: string;
+  role: Role;
+  invited_by: { name: string | null; email: string } | null;
+  expires_at: string;
+  expired: boolean;
+  created_at: string;
+}
+
+export interface InviteLookup {
+  org_name: string;
+  inviter: { name: string | null; email: string } | null;
+  email: string;
+  role: Role;
+  expires_at: string;
+  expired: boolean;
+  status: "pending" | "accepted" | "revoked";
+}
+
+export interface AuditEntry {
+  id: string;
+  actor: string;
+  actor_name: string | null;
+  actor_picture_url: string | null;
+  action: string;
+  detail: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface AuditPage {
+  items: AuditEntry[];
+  next_before: string | null;
+  actions: string[];
+}
+
+export const teamApi = {
+  members: () => request<{ items: Member[] }>("/team/members"),
+  updateMember: (id: string, body: { role?: Role; is_active?: boolean }) =>
+    request<Member>(`/team/members/${id}`, { ...json(body), method: "PATCH" }),
+  invites: () => request<{ items: Invite[] }>("/team/invites"),
+  invite: (body: { email: string; role: Role }) => request<Invite & { invite_url: string }>("/team/invites", json(body)),
+  revokeInvite: (id: string) => request<void>(`/team/invites/${id}`, { method: "DELETE" }),
+  lookupInvite: (token: string) =>
+    request<InviteLookup>(`/team/invites/lookup?token=${encodeURIComponent(token)}`, {}, false),
+  acceptInvite: (token: string) =>
+    request<{ org_id: string; org_name: string; role: Role }>("/team/invites/accept", json({ token })),
+  audit: (params: { limit?: number; before?: string | null; action?: string | null }) => {
+    const query = new URLSearchParams();
+    if (params.limit) query.set("limit", String(params.limit));
+    if (params.before) query.set("before", params.before);
+    if (params.action) query.set("action", params.action);
+    return request<AuditPage>(`/team/audit?${query}`);
+  },
+};
+
+const actionLabels: Record<string, string> = {
+  "user.signup": "Created an account",
+  "user.login": "Signed in",
+  "user.logout_all": "Signed out of all devices",
+  "user.link_identity": "Linked a sign-in method",
+  "user.unverified_account_retired": "Retired an unverified account",
+  "user.email_verified": "Verified their email",
+  "user.password_reset": "Reset their password",
+  "user.password_changed": "Changed their password",
+  "user.password_set": "Set a password",
+  "chat.plan_approved": "Approved a fix plan",
+  "chat.plan_rejected": "Rejected a fix plan",
+  "team.member_role_change": "Changed a member's role",
+  "team.member_deactivate": "Deactivated a member",
+  "team.member_reactivate": "Reactivated a member",
+  "team.invite_create": "Invited a member",
+  "team.invite_revoke": "Revoked an invitation",
+  "team.invite_accept": "Joined the workspace",
+  "usage.budget_update": "Changed the monthly token budget",
+  "project.onboard": "Onboarded a project",
+  "ticket.connect": "Connected a ticket system",
+  "connection.connect": "Connected an account",
+  "connection.disconnect": "Disconnected an account",
+  "mcp_server.create": "Added an MCP server",
+  "mcp_server.update": "Updated an MCP server",
+  "mcp_server.delete": "Removed an MCP server",
+  "notification_channel.create": "Added a notification channel",
+  "notification_channel.delete": "Removed a notification channel",
+  "run.start": "Started a fix run",
+  "run.cancel": "Cancelled a fix run",
+  "run.pull_request": "Raised a pull request",
+};
+
+/** "team.invite_create" -> "Invited a member"; unknown actions become "Team · invite create". */
+export function actionLabel(action: string): string {
+  if (actionLabels[action]) return actionLabels[action];
+  const [area, ...rest] = action.split(".");
+  const name = rest.join(" ").replaceAll("_", " ");
+  const head = area.replaceAll("_", " ");
+  return name ? `${head.charAt(0).toUpperCase()}${head.slice(1)} · ${name}` : head;
+}
+
+export const actionCategories: Array<{ id: string; label: string }> = [
+  { id: "team", label: "Team" },
+  { id: "user", label: "Sign-in & accounts" },
+  { id: "project", label: "Projects" },
+  { id: "ticket", label: "Ticket systems" },
+  { id: "chat", label: "Chat" },
+  { id: "run", label: "Fix runs" },
+  { id: "connection", label: "Connections" },
+  { id: "notification_channel", label: "Notifications" },
+  { id: "usage", label: "Usage & budget" },
+];

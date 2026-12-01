@@ -7,8 +7,8 @@ different isolation requirements from everything else.
 
 | Component | Host |
 |---|---|
-| Dashboard (`apps/web`) | Vercel |
-| API (`apps/api`) | Railway or Render |
+| Dashboard (`sdlc-ui`) | Vercel |
+| API (`sdlc-admin`) | Railway or Render |
 | Postgres | Neon |
 | Redis | Upstash |
 | Artifacts | Cloudflare R2 or S3 |

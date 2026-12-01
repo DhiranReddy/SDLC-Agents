@@ -1,9 +1,9 @@
 .DEFAULT_GOAL := help
 SHELL := /bin/bash
 
-WEB_DIR := apps/web
+UI_DIR := sdlc-ui
 
-.PHONY: help setup up down logs migrate seed api web fmt lint test clean
+.PHONY: help setup up down logs migrate api web fmt lint test test-ui build docker-build clean
 
 help: ## Show this help
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) \
@@ -23,26 +23,33 @@ down: ## Stop all services (volumes preserved)
 logs: ## Tail service logs
 	docker compose logs -f
 
-migrate: ## Apply database migrations
-	npm run migrate --workspace @agentic-sdlc/api
+migrate: ## Apply database migrations manually (the API also applies them on startup)
+	npm run migrate --workspace sdlc-admin
 
-seed: ## Insert a demo org, user, and project
-	npm run seed --workspace @agentic-sdlc/api
+api: ## Run the backend API with reload (http://localhost:8000)
+	npm run dev --workspace sdlc-admin
 
-api: ## Run the API with reload (http://localhost:8000)
-	npm run dev --workspace @agentic-sdlc/api
+web: ## Run the frontend UI (http://localhost:3000)
+	cd $(UI_DIR) && npm run dev
 
-web: ## Run the dashboard (http://localhost:3000)
-	cd $(WEB_DIR) && npm run dev
+fmt: ## Format with Prettier (opt-in; not enforced in CI)
+	npm run format
 
-fmt: ## Format JavaScript / TypeScript
-	npx prettier --write "**/*.{js,jsx,ts,tsx,json}"
-
-lint: ## Type-check the Node.js workspaces
+lint: ## ESLint both workspaces
 	npm run lint
 
-test: ## Run Node.js tests
+test: ## Run backend and UI tests
 	npm test
+
+test-ui: ## Run UI unit tests (Vitest)
+	npm run test --workspace sdlc-ui
+
+build: ## Production build of the API (dist/) and UI (.next/)
+	npm run build
+
+docker-build: ## Build the API and web Docker images (NEXT_PUBLIC_API_URL sets the UI's API URL)
+	docker build -f sdlc-admin/Dockerfile -t agentic-sdlc/api:local .
+	docker build -f sdlc-ui/Dockerfile --build-arg NEXT_PUBLIC_API_URL=$${NEXT_PUBLIC_API_URL:-http://localhost:8000} -t agentic-sdlc/web:local .
 
 clean: ## Stop services and delete volumes (DESTRUCTIVE)
 	docker compose down -v

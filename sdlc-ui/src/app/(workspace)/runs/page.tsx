@@ -1,0 +1,117 @@
+"use client";
+
+import Link from "next/link";
+import { useEffect, useMemo, useState } from "react";
+import { ArrowRight, MessageSquareText, Search, SearchX, Ticket, Workflow } from "lucide-react";
+import type { Run } from "@/lib/api";
+import { shortAge } from "@/lib/format";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { EmptyBlock, IconTile, isActiveRun, Page, PageHeader, RunBadge, runTone } from "../../components/ui";
+import { useWorkspace } from "../../components/workspace-shell";
+
+type Filter = "all" | "active" | "attention" | "needs_input" | "ready_for_test" | "done" | "failed";
+
+const filters: Array<{ id: Filter; label: string; match: (run: Run) => boolean }> = [
+  { id: "all", label: "All", match: () => true },
+  { id: "active", label: "In progress", match: (run) => isActiveRun(run.status) },
+  { id: "attention", label: "Waiting on you", match: (run) => run.status === "needs_input" || run.status === "ready_for_test" },
+  { id: "needs_input", label: "Needs input", match: (run) => run.status === "needs_input" },
+  { id: "ready_for_test", label: "Ready to test", match: (run) => run.status === "ready_for_test" },
+  { id: "done", label: "PR raised", match: (run) => run.status === "pr_raised" || run.status === "merged" },
+  { id: "failed", label: "Failed", match: (run) => run.status === "failed" },
+];
+
+export default function RunsPage() {
+  const { runs } = useWorkspace();
+  const [filter, setFilter] = useState<Filter>("all");
+  const [query, setQuery] = useState("");
+
+  useEffect(() => {
+    const requested = new URLSearchParams(window.location.search).get("status");
+    if (filters.some((item) => item.id === requested)) setFilter(requested as Filter);
+  }, []);
+
+  function choose(next: Filter) {
+    setFilter(next);
+    window.history.replaceState(null, "", next === "all" ? "/runs" : `/runs?status=${next}`);
+  }
+
+  const visible = useMemo(() => {
+    const match = filters.find((item) => item.id === filter)?.match ?? (() => true);
+    const needle = query.trim().toLowerCase();
+    return runs.filter((run) => match(run) && (!needle || `${run.ticket.id} ${run.ticket.title} ${run.project_name} ${run.branch ?? ""}`.toLowerCase().includes(needle)));
+  }, [runs, filter, query]);
+
+  return (
+    <Page>
+      <PageHeader
+        eyebrow="The work in motion"
+        title="Fix runs"
+        description="Follow each ticket from investigation to a branch that's ready for your review."
+        actions={<Button asChild><Link href="/chat"><MessageSquareText data-icon="inline-start" /> Start from chat</Link></Button>}
+      />
+
+      {runs.length === 0 ? (
+        <EmptyBlock icon={Workflow} title="No fix runs yet" className="py-16" action={<Button asChild><Link href="/chat">Open agent chat <ArrowRight data-icon="inline-end" /></Link></Button>}>
+          Share a ticket ID in chat and the agent will investigate, fix and verify it on a new branch.
+        </EmptyBlock>
+      ) : (
+        <div className="flex flex-col gap-4">
+          <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
+            <Tabs value={filter} onValueChange={(value) => choose(value as Filter)} className="min-w-0">
+              <div className="-mx-1 overflow-x-auto px-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                <TabsList aria-label="Filter runs" className="h-9">
+                  {filters.map((item) => {
+                    const count = runs.filter(item.match).length;
+                    if (item.id !== "all" && count === 0 && filter !== item.id) return null;
+                    return (
+                      <TabsTrigger key={item.id} value={item.id} className="flex-none px-2.5">
+                        {item.label}
+                        <span className="rounded-full bg-foreground/5 px-1.5 text-[11px] text-muted-foreground tabular-nums">{count}</span>
+                      </TabsTrigger>
+                    );
+                  })}
+                </TabsList>
+              </div>
+            </Tabs>
+            <InputGroup className="h-9 bg-card xl:max-w-72">
+              <InputGroupAddon><Search /></InputGroupAddon>
+              <InputGroupInput value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search ticket, project or branch" aria-label="Search runs" />
+            </InputGroup>
+          </div>
+
+          {visible.length === 0 ? (
+            <EmptyBlock icon={SearchX} title="No runs match this filter">Try another status or clear your search.</EmptyBlock>
+          ) : (
+            <Card className="gap-0 py-0">
+              <ul className="divide-y">
+                {visible.map((run) => (
+                  <li key={run.id}>
+                    <Link href={`/runs/${run.id}`} className="flex items-center gap-3 px-4 py-3.5 transition-colors outline-none hover:bg-muted/60 focus-visible:bg-muted/60">
+                      <IconTile icon={Ticket} tone={runTone(run.status)} />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm font-medium">{run.ticket.id} · {run.ticket.title}</span>
+                        <span className="block truncate text-xs text-muted-foreground">{run.project_name} · <span className="font-mono">{run.branch ?? `from ${run.base_branch}`}</span></span>
+                      </span>
+                      <RunBadge status={run.status} className="hidden sm:inline-flex" />
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <time dateTime={run.created_at} className="shrink-0 text-right text-xs whitespace-nowrap text-muted-foreground tabular-nums">{shortAge(run.created_at)}</time>
+                        </TooltipTrigger>
+                        <TooltipContent>{new Date(run.created_at).toLocaleString()}</TooltipContent>
+                      </Tooltip>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            </Card>
+          )}
+        </div>
+      )}
+    </Page>
+  );
+}

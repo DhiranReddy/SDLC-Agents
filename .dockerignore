@@ -1,0 +1,24 @@
+# Keep the build context small and free of secrets; images are built from the repo root.
+**/node_modules
+**/.next
+**/.next-build
+**/.next-e2e
+**/playwright-report
+**/test-results
+**/dist
+**/*.tsbuildinfo
+**/next-env.d.ts
+.git
+.github
+.playwright-mcp
+.vscode
+.idea
+infra
+# Secrets are mounted or passed as environment variables at runtime, never baked into an image.
+config
+.env
+.env.*
+**/*.pem
+**/*.key
+*.log
+**/coverage
