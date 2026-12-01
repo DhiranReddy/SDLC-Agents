@@ -442,7 +442,7 @@ export async function authRoutes(fastify: FastifyInstance): Promise<void> {
       schema: {
         tags: [TAG],
         summary: "Development only: sign in without Google",
-        description: "Creates the user (org_admin of a 'Development' org) on first use. Disabled outside ENVIRONMENT=development. Paste the access_token into Authorize.",
+        description: "Creates the user (Super admin of a 'Development' team) on first use. Disabled outside ENVIRONMENT=development. Paste the access_token into Authorize.",
         body: z.object({ email: z.string().email().default("dev@example.com"), name: z.string().max(200).optional() }),
         response: { 200: tokenOut },
       },

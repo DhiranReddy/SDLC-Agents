@@ -64,8 +64,8 @@ flowchart LR
 3. **Ask the agent —** In chat the user gives a ticket number (`SCRUM-2`, `7325`). The agent fetches the ticket, summarises it with its acceptance criteria, and asks which project to fix it in. For risky changes it proposes a plan and waits for approval.
 4. **Fix in isolation —** A background run clones the repository into a temporary folder, creates `bugfix/<ticket>` (bugs) or `feature/<ticket>` (other types), and the fix agent finds the root cause, edits the code and adds a regression test, running the project's own commands in the sandbox.
 5. **Verify independently —** The platform re-checks the change itself, never trusting the agent: change-size limits, protected paths, a secret scan, and a fresh-sandbox install, build, lint and test, plus a regression-test check. Failures go back to the agent for another attempt.
-6. **Push and notify —** If every check passes the change is committed (`SCRUM-2: Add Google SSO login button`) and pushed to the feature branch. The ticket gets a comment and the team gets a summary with clear test steps in chat, by email and on any configured channel.
-7. **Review and PR —** The developer tests the branch. A **Super admin** says *raise PR*; the agent opens the pull request into the base branch. Merges and closes come back through webhooks.
+6. **Push and notify —** If every check passes the change is committed (`SCRUM-2: Add Google SSO login button`) and pushed to the feature branch. The team gets a summary with clear test steps in chat, by email and on any configured channel.
+7. **Review and PR —** The developer tests the branch. When asked to *raise PR*, the agent links to the run page, where a **Super admin** confirms and the pull request into the base branch is created. Ticket comments are not posted automatically. Merges and closes come back through webhooks.
 
 **Contributors** can prepare fixes but not push them: their run stops at **prepared** (checked and saved). They share the run ID, and a Solution developer or Super admin says *push run &lt;id&gt;* — the saved change is re-applied and pushed without running the AI again.
 
@@ -161,7 +161,7 @@ Open **http://localhost:3000**, sign in, and follow the onboarding wizard. In de
 1. Sign in → **Onboarding**: connect GitHub, tick a repository, choose its base branch, connect Jira and pick the project key.
 2. Create a Jira ticket with a clear description and acceptance criteria (e.g. `SCRUM-2`).
 3. In **Chat**: `show ticket SCRUM-2`, then `fix SCRUM-2`. Follow the live progress.
-4. Check the pushed `bugfix/SCRUM-2` or `feature/SCRUM-2` branch, test it, then say `raise PR`.
+4. Check the pushed `bugfix/SCRUM-2` or `feature/SCRUM-2` branch, test it, then (as Super admin) say `raise PR` and confirm on the run page.
 
 ## Everyday commands
 

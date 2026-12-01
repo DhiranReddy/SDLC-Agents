@@ -365,15 +365,6 @@ async function executeRun(runId: string): Promise<void> {
       });
       await emitRunEvent(runId, "prepared", `Fix prepared and saved (not pushed). A Solution developer or Super admin can push it with run id ${runId}.`);
       const checksLine = verification.checks.map((check) => `${check.name} ${check.status}`).join(" | ");
-      if (ticketClient) {
-        await ticketClient.addComment(ticket.ticket_id, [
-          `SDLC Agent prepared a fix for ${ticket.ticket_id} (requested by ${run.requested_by_email ?? "a contributor"}); it has not been pushed yet.`,
-          `Root cause: ${submitted.root_cause}`,
-          `Change: ${submitted.summary}`,
-          `Checks: ${checksLine}`,
-          `To push it, a Solution developer or Super admin runs: push run ${runId}`,
-        ].join("\n\n")).catch((error: unknown) => emitRunEvent(runId, "prepared", `Could not comment on the ticket: ${error instanceof Error ? error.message : String(error)}`, { level: "warning" }));
-      }
       await postAssistantMessage(run.chat_session_id, [
         `📦 Fix prepared for ${ticket.ticket_id}: ${ticket.title}`,
         "",
@@ -427,16 +418,6 @@ async function executeRun(runId: string): Promise<void> {
     const criteria = submitted.acceptance_criteria.map((item, index) => `${index + 1}. ${item.criterion} — ${item.how_met}`).join("\n");
     const unverifiedNote = "⚠️ Not verified: I couldn't run the build and tests for this fix (no sandbox available: Docker is not running). " +
       "The changes are ready on the feature branch. Please check out the branch, build it and run the tests to confirm before raising a PR.";
-    if (ticketClient) {
-      await ticketClient.addComment(ticket.ticket_id, [
-        `SDLC Agent prepared a fix on branch ${branch} (from ${run.base_branch}).`,
-        ...(editOnly ? ["NOT VERIFIED: the build and tests could not be run for this fix. Please check out the branch, build and test it before merging."] : []),
-        `Root cause: ${submitted.root_cause}`,
-        `Change: ${submitted.summary}`,
-        `Checks: ${checksLine}`,
-        `How to test:\n${instructions}`,
-      ].join("\n\n")).catch((error: unknown) => emitRunEvent(runId, "ready_for_test", `Could not comment on the ticket: ${error instanceof Error ? error.message : String(error)}`, { level: "warning" }));
-    }
     await postAssistantMessage(run.chat_session_id, [
       editOnly ? `⚠️ Fix pushed for ${ticket.ticket_id} (not verified): ${ticket.title}` : `✅ Fix ready for ${ticket.ticket_id}: ${ticket.title}`,
       ...(editOnly ? ["", unverifiedNote] : []),
@@ -459,8 +440,8 @@ async function executeRun(runId: string): Promise<void> {
       "```",
       "",
       editOnly
-        ? `After the branch is built and tested, a **Super admin** can say **raise PR** and I'll open a pull request into \`${run.base_branch}\`.`
-        : `When it's tested, a **Super admin** can say **raise PR** and I'll open a pull request into \`${run.base_branch}\`.`,
+        ? `After the branch is built and tested, a **Super admin** can open the run page to review and approve a pull request into \`${run.base_branch}\`.`
+        : `When it's tested, a **Super admin** can open the run page to review and approve a pull request into \`${run.base_branch}\`.`,
     ].join("\n"), runId);
     await notifyRun(runId, "fix_ready");
   } catch (error) {
@@ -471,7 +452,7 @@ async function executeRun(runId: string): Promise<void> {
     const message = error instanceof Error ? error.message : String(error);
     await setRunStatus(runId, "failed", { error: message.slice(0, 4000), input_tokens: usage.input_tokens, output_tokens: usage.output_tokens });
     await emitRunEvent(runId, "failed", message, { level: "error" });
-    await postAssistantMessage(run.chat_session_id, `❌ I couldn't complete the fix for ${ticket.ticket_id}.\n\n${message}\n\nNothing was pushed. You can give me more details and ask me to try again.`, runId);
+    await postAssistantMessage(run.chat_session_id, `❌ I couldn't complete the fix for ${ticket.ticket_id}.\n\n${message}\n\nCheck the repository for a branch before retrying; changes may already have been pushed.`, runId);
     await notifyRun(runId, "fix_failed");
   } finally {
     await toolbox?.close();

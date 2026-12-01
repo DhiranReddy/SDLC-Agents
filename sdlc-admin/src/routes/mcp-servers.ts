@@ -8,7 +8,7 @@ import { adminRoles, type UserRole } from "../models.js";
 import { bearer, errorResponse } from "./auth.js";
 
 const TAG = "MCP servers";
-const orgAdmin: readonly UserRole[] = adminRoles;
+const superAdmin: readonly UserRole[] = adminRoles;
 
 const serverOut = z.object({
   id: z.string().uuid(),
@@ -39,7 +39,7 @@ export async function mcpServerRoutes(fastify: FastifyInstance): Promise<void> {
   }, async (request) => ({ items: await listMcpServers(currentUser(request).org_id) }));
 
   app.post("/mcp-servers", {
-    preHandler: requireRole(orgAdmin),
+    preHandler: requireRole(superAdmin),
     schema: {
       tags: [TAG],
       summary: "Add an external MCP server",
@@ -51,11 +51,11 @@ export async function mcpServerRoutes(fastify: FastifyInstance): Promise<void> {
   }, async (request, reply) => reply.code(201).send(await createMcpServer(currentUser(request), request.body)));
 
   app.patch("/mcp-servers/:server_id", {
-    preHandler: requireRole(orgAdmin),
+    preHandler: requireRole(superAdmin),
     schema: {
       tags: [TAG],
       summary: "Change an external MCP server",
-      description: "org_admin only. `headers` replaces every stored header ({} removes them); they must be re-entered when the URL moves to another host.",
+      description: "Super admin only. `headers` replaces every stored header ({} removes them); they must be re-entered when the URL moves to another host.",
       security: bearer,
       params,
       body: z.object({ name: name.optional(), url: url.optional(), headers: headers.optional(), is_enabled: z.boolean().optional() }),
@@ -64,7 +64,7 @@ export async function mcpServerRoutes(fastify: FastifyInstance): Promise<void> {
   }, async (request) => updateMcpServer(currentUser(request), request.params.server_id, request.body));
 
   app.delete("/mcp-servers/:server_id", {
-    preHandler: requireRole(orgAdmin),
+    preHandler: requireRole(superAdmin),
     schema: { tags: [TAG], summary: "Remove an external MCP server", security: bearer, params, response: { 204: z.null(), 404: errorResponse } },
   }, async (request, reply) => {
     await deleteMcpServer(currentUser(request), request.params.server_id);
@@ -72,7 +72,7 @@ export async function mcpServerRoutes(fastify: FastifyInstance): Promise<void> {
   });
 
   app.post("/mcp-servers/:server_id/test", {
-    preHandler: requireRole(orgAdmin),
+    preHandler: requireRole(superAdmin),
     schema: {
       tags: [TAG],
       summary: "Connect to the server and list its tools",

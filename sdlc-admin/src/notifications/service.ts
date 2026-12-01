@@ -1,6 +1,6 @@
 import { audit } from "../audit.js";
 import { settings } from "../config.js";
-import { pool } from "../db.js";
+import { pool, type Queryable } from "../db.js";
 import { notFound } from "../errors.js";
 import { enqueueJob, registerJobHandler } from "../jobs/queue.js";
 import { mailProvider } from "../mail/mailer.js";
@@ -110,9 +110,10 @@ interface RunRow {
 /**
  * Queues one delivery job per enabled channel subscribed to the event (org-wide or for the run's project), plus an
  * email to the user who started the run from the app's mailbox unless one of those channels already reaches them.
+ * Pass `db` to enqueue inside the caller's transaction.
  */
-export async function notifyRun(runId: string, event: NotificationEvent, extra: { question?: string } = {}): Promise<void> {
-  const run = await pool.query<RunRow>(
+export async function notifyRun(runId: string, event: NotificationEvent, extra: { question?: string } = {}, db: Queryable = pool): Promise<void> {
+  const run = await db.query<RunRow>(
     `SELECT r.id, r.org_id, r.project_id, p.name AS project_name, u.email AS requester_email, r.ticket_snapshot, r.branch,
             r.base_branch, r.summary, r.error, r.test_instructions, r.changed_files, r.check_results, r.pr_url
      FROM agent_runs r JOIN projects p ON p.id = r.project_id LEFT JOIN users u ON u.id = r.requested_by_id WHERE r.id = $1`,
@@ -120,7 +121,7 @@ export async function notifyRun(runId: string, event: NotificationEvent, extra: 
   );
   const row = run.rows[0];
   if (!row) return;
-  const channels = await pool.query<{ id: string; kind: ChannelKind; target_ciphertext: string }>(
+  const channels = await db.query<{ id: string; kind: ChannelKind; target_ciphertext: string }>(
     `SELECT id, kind, target_ciphertext FROM notification_channels
      WHERE org_id = $1 AND is_enabled AND $2 = ANY(events) AND (project_id IS NULL OR project_id = $3)`,
     [row.org_id, event, row.project_id],
@@ -152,14 +153,14 @@ export async function notifyRun(runId: string, event: NotificationEvent, extra: 
     run_url: `${settings.APP_FRONTEND_URL}/runs/${row.id}`,
   };
   for (const channel of channels.rows) {
-    const notification = await pool.query<{ id: string }>(
+    const notification = await db.query<{ id: string }>(
       "INSERT INTO notifications (channel_id, run_id, event) VALUES ($1, $2, $3) RETURNING id",
       [channel.id, runId, event],
     );
-    await enqueueJob("notify", { notification_id: notification.rows[0].id, channel_id: channel.id, data }, { maxAttempts: 5 });
+    await enqueueJob("notify", { notification_id: notification.rows[0].id, channel_id: channel.id, data }, { maxAttempts: 5 }, db);
   }
   if (requester && !requesterCovered) {
-    await enqueueJob("notify_requester", { to: requester, provider, data }, { maxAttempts: 5 });
+    await enqueueJob("notify_requester", { to: requester, provider, data }, { maxAttempts: 5 }, db);
   }
 }
 

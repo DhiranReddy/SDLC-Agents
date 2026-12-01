@@ -75,6 +75,7 @@ interface WorkspaceData {
   user: CurrentUser;
   projects: Project[];
   runs: Run[];
+  workspaceReady: boolean;
   refresh: () => Promise<void>;
   /** Re-reads /auth/me (team name, role, permissions, teams). */
   reloadUser: () => Promise<void>;
@@ -127,6 +128,7 @@ export function WorkspaceShell({ children, defaultOpen = true }: { children: Rea
   const [user, setUser] = useState<CurrentUser | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [runs, setRuns] = useState<Run[]>([]);
+  const [workspaceReady, setWorkspaceReady] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [createTeamOpen, setCreateTeamOpen] = useState(false);
   const [switching, setSwitching] = useState("");
@@ -135,6 +137,7 @@ export function WorkspaceShell({ children, defaultOpen = true }: { children: Rea
     const [projectResult, runResult] = await Promise.all([api.projects(), api.runs()]);
     setProjects(projectResult.items);
     setRuns(runResult.items);
+    setWorkspaceReady(true);
   }, []);
 
   const reloadUser = useCallback(async () => {
@@ -192,7 +195,7 @@ export function WorkspaceShell({ children, defaultOpen = true }: { children: Rea
     }
   }, []);
 
-  const context = useMemo(() => (user ? { user, projects, runs, refresh, reloadUser } : null), [user, projects, runs, refresh, reloadUser]);
+  const context = useMemo(() => (user ? { user, projects, runs, workspaceReady, refresh, reloadUser } : null), [user, projects, runs, workspaceReady, refresh, reloadUser]);
 
   if (!context || !user) {
     return (

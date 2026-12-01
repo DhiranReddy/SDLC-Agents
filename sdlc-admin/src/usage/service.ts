@@ -234,7 +234,7 @@ export async function usageSummary(user: AuthenticatedUser, days: number, db: Qu
 export class BudgetExhausted extends AppError {
   constructor(readonly used: number, readonly budget: number, readonly resetsAt: Date) {
     super(402, `Your organisation has used its monthly AI token budget (${used.toLocaleString("en-US")} of ${budget.toLocaleString("en-US")} tokens). `
-      + `New chat replies and fix runs are paused until it resets on ${resetsAt.toISOString().slice(0, 10)}, or an org admin raises the budget on the Usage page.`);
+      + `New chat replies and fix runs are paused until it resets on ${resetsAt.toISOString().slice(0, 10)}, or a Super admin raises the budget on the Usage page.`);
   }
 }
 

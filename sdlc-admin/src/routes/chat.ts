@@ -102,7 +102,7 @@ export async function chatRoutes(fastify: FastifyInstance): Promise<void> {
     schema: {
       tags: [TAG],
       summary: "Send a message, e.g. \"7325\", \"fix it\", \"Payments Service\", \"raise PR\"",
-      description: "The agent replies after acting through its MCP tools (fetch ticket, start fix, raise PR...). Fix progress arrives afterwards on the stream.",
+      description: "The agent replies after acting through its MCP tools (fetch ticket, start fix, prepare PR approval...). Fix progress arrives afterwards on the stream.",
       security: bearer,
       params: sessionParams,
       body: sendBody,

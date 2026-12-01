@@ -283,7 +283,7 @@ function BudgetCard({ budget, canEdit, onEdit }: { budget: UsageSummary["budget"
         {budget.monthly_token_budget === null ? (
           <p className="text-sm text-muted-foreground">
             No budget set. {fullNumber(budget.month_to_date_tokens)} tokens used so far this month.
-            {!canEdit && " An org admin can set one."}
+            {!canEdit && " A Super admin can set one."}
           </p>
         ) : (
           <>

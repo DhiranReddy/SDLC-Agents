@@ -157,7 +157,7 @@ export function RepositoryPicker({
             <div className="flex h-[300px] flex-col items-center justify-center gap-2 px-6 text-center">
               <Search className="size-5 text-muted-foreground" aria-hidden="true" />
               <p className="text-sm text-muted-foreground">
-                {repositories.length === 0 ? "This account doesn't have any repositories yet." : "No repositories match your filters."}
+                {repositories.length === 0 ? "No repositories were returned. Check account access or refresh the list." : "No repositories match your filters."}
               </p>
             </div>
           ) : visible.map((repo) => {
@@ -224,7 +224,7 @@ export function RepositoryPicker({
       <div className="flex flex-col gap-1.5 border-t bg-muted/40 px-3.5 py-2.5 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between">
         <span className="tabular-nums">
           {selectedUrls.length > 0 && <span className="font-medium text-foreground">{selectedUrls.length} selected · </span>}
-          {truncated ? "Showing your 1,000 most recently updated repositories. Use search or a URL for older ones." : `${visible.length} of ${repositories.length} shown`}
+          {truncated ? "Showing up to 1,000 repositories. Search covers only this list; use a URL for older ones." : `${visible.length} of ${repositories.length} shown`}
         </span>
         {manageAccessUrl && (
           <a href={manageAccessUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-medium text-foreground underline-offset-4 hover:underline">

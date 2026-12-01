@@ -13,7 +13,7 @@ export interface ToolGroup {
 /** Capabilities of the built-in sdlc-platform MCP server, grouped so users can switch them on and off per chat. */
 export const TOOL_GROUPS: ToolGroup[] = [
   { id: "tickets", label: "Tickets", description: "Read Jira and Azure Boards tickets", tools: ["get_ticket"] },
-  { id: "fixes", label: "Fix runs", description: "Start, track and cancel fixes; push prepared fixes; raise and close pull requests", tools: ["propose_plan", "start_fix", "get_run_status", "list_my_runs", "push_prepared_fix", "raise_pull_request", "close_pull_request", "cancel_fix"] },
+  { id: "fixes", label: "Fix runs", description: "Start, track and cancel fixes; push prepared fixes; prepare pull request approval; close pull requests", tools: ["propose_plan", "start_fix", "get_run_status", "list_my_runs", "push_prepared_fix", "raise_pull_request", "close_pull_request", "cancel_fix"] },
   { id: "projects", label: "Projects", description: "List projects, browse repositories and onboard new ones", tools: ["list_projects", "get_project", "list_repositories", "onboard_project", "connect_ticket_system"] },
   { id: "accounts", label: "Accounts", description: "Check and connect GitHub, Azure DevOps and Atlassian", tools: ["list_connections", "connect_account"] },
   { id: "notifications", label: "Notifications", description: "Manage Slack, Teams and email updates", tools: ["list_notification_channels", "add_notification_channel", "test_notification_channel"] },

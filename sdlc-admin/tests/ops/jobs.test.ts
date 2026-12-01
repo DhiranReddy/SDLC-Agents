@@ -112,6 +112,33 @@ test("jobs abandoned by a stopped worker are requeued, or dead-lettered after th
   assert.equal((await job(exhausted)).status, "dead");
 });
 
+test("a stale started fix job is abandoned rather than silently retried", async () => {
+  const started = await run("pushing", 3600, 3600);
+  const queued = await run("queued", 3600, null);
+  const abandonedFixes: Array<{ id: string; error: string }> = [];
+  registerJobHandler("fix_run", {
+    run: async () => undefined,
+    onAbandoned: async (payload, error) => { abandonedFixes.push({ id: String(payload.run_id), error }); },
+  });
+  const insert = async (runId: string) => Number((await pool.query<{ id: string }>(
+    `INSERT INTO jobs (kind, payload, status, attempts, max_attempts, locked_at)
+     VALUES ('fix_run', $1, 'running', 1, 3, now() - interval '1 hour') RETURNING id`,
+    [JSON.stringify({ run_id: runId })],
+  )).rows[0].id);
+  const startedJob = await insert(started);
+  const queuedJob = await insert(queued);
+  try {
+    await recoverStaleJobs(log, 60);
+    assert.equal((await job(startedJob)).status, "dead");
+    assert.equal((await job(queuedJob)).status, "queued");
+    assert.equal(abandonedFixes.length, 1);
+    assert.equal(abandonedFixes[0].id, started);
+    assert.match(abandonedFixes[0].error, /may already have been pushed/);
+  } finally {
+    await pool.query("DELETE FROM jobs WHERE id = ANY($1::bigint[])", [[startedJob, queuedJob]]);
+  }
+});
+
 test("runs whose worker lease expired are failed; live or still-queued runs are left alone", async () => {
   const stuck = await run("fixing", 3600, 3600);
   const legacy = await run("verifying", 3600, null);

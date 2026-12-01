@@ -24,7 +24,7 @@ export async function usageRoutes(fastify: FastifyInstance): Promise<void> {
     schema: {
       tags: [TAG],
       summary: "Token usage for the last N days",
-      description: "org_admin sees the whole workspace; everyone else sees their own usage. cost is an estimate in USD from the USAGE_PRICES "
+      description: "Super admins see the whole team; everyone else sees their own usage. cost is an estimate in USD from the USAGE_PRICES "
         + "environment variable (null when no prices are configured). The budget's month-to-date figure is workspace-wide.",
       security: bearer,
       querystring: z.object({ days: z.coerce.number().int().min(1).max(365).default(30) }),

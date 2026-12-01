@@ -63,7 +63,7 @@ In one line: **sign in → choose team → onboard repos → chat "fix SCRUM-2" 
 3. **Chat**: type a ticket number. The agent summarises the ticket and acceptance criteria, asks for the project (or uses the focused one), may show a plan card for approval, and starts the fix. Progress streams into the conversation.
 4. **Run**: `/runs/[id]` shows each step live: cloning, fixing (every tool call, with the reason when one fails), verification checks, push. Edit-only runs are labelled *not verified*.
 5. **Hand-off**: a Contributor's run ends as *Prepared*; they copy the run ID for a Solution developer or Super admin, who clicks **Push feature branch** (or says *push run &lt;id&gt;* in chat).
-6. **PR**: after testing the branch a Super admin clicks **Raise pull request**; **Close pull request** abandons it without merging.
+6. **PR**: after testing the branch a Super admin clicks **Raise pull request** and confirms (asking *raise PR* in chat links here); **Close pull request** abandons it without merging.
 
 ## Local setup
 

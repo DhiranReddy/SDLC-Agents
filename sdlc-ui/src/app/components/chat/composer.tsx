@@ -362,7 +362,7 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
                         </label>
                       );
                     })}
-                    <p className="px-1.5 pt-1 text-[11px] text-muted-foreground">Added by your org admins. Their output is treated as untrusted.</p>
+                    <p className="px-1.5 pt-1 text-[11px] text-muted-foreground">Added by your team's Super admins. Their output is treated as untrusted.</p>
                   </div>
                 </>
               )}

@@ -11,7 +11,7 @@ import type { Logger } from "./queue.js";
 export async function recoverStuckRuns(log: Logger, leaseSeconds = settings.WORKER_LEASE_SECONDS): Promise<string[]> {
   const minutes = Math.max(1, Math.round(leaseSeconds / 60));
   const reason = `The worker running this fix stopped responding (no heartbeat for ${minutes} minute${minutes === 1 ? "" : "s"}), `
-    + "so the run was stopped. Nothing was pushed; start the fix again to retry.";
+    + "so the run was stopped. Check the repository for a branch before retrying; the worker may have pushed changes.";
   const result = await pool.query<{ id: string; chat_session_id: string | null; status: string }>(
     `UPDATE agent_runs r SET status = 'failed', error = $2, finished_at = now()
      FROM (SELECT id, status FROM agent_runs WHERE status = ANY($1)

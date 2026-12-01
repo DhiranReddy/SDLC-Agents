@@ -13,7 +13,7 @@ import { pool } from "../db.js";
 import { bearer, errorResponse } from "./auth.js";
 
 const TAG = "Team";
-const orgAdmin = adminRoles;
+const superAdmin = adminRoles;
 const teamOut = z.object({
   id: z.string().uuid(),
   name: z.string(),
@@ -57,11 +57,11 @@ export async function teamRoutes(fastify: FastifyInstance): Promise<void> {
   }, async (request) => ({ items: await listMembers(currentUser(request).org_id) }));
 
   app.patch("/team/members/:user_id", {
-    preHandler: requireRole(orgAdmin),
+    preHandler: requireRole(superAdmin),
     schema: {
       tags: [TAG],
       summary: "Change a member's role or deactivate / reactivate them",
-      description: "org_admin only. You cannot change your own role or deactivate yourself, and the workspace always keeps one active org_admin. Deactivating signs the member out everywhere.",
+      description: "Super admin only. You cannot change your own role or deactivate yourself, and the team always keeps one active Super admin. Deactivation applies to this team only.",
       security: bearer,
       params: z.object({ user_id: z.string().uuid() }),
       body: z.object({ role: z.enum(userRoles).optional(), is_active: z.boolean().optional() }),
@@ -70,7 +70,7 @@ export async function teamRoutes(fastify: FastifyInstance): Promise<void> {
   }, async (request) => updateMember(currentUser(request), request.params.user_id, request.body));
 
   app.post("/team/invites", {
-    preHandler: requireRole(orgAdmin),
+    preHandler: requireRole(superAdmin),
     schema: {
       tags: [TAG],
       summary: "Invite someone to the current team by email",
@@ -103,7 +103,7 @@ export async function teamRoutes(fastify: FastifyInstance): Promise<void> {
   });
 
   app.get("/team/invites", {
-    preHandler: requireRole(orgAdmin),
+    preHandler: requireRole(superAdmin),
     schema: { tags: [TAG], summary: "List pending invitations", security: bearer, response: { 200: z.object({ items: z.array(inviteOut) }) } },
   }, async (request) => ({ items: await listInvites(currentUser(request).org_id) }));
 
@@ -143,7 +143,7 @@ export async function teamRoutes(fastify: FastifyInstance): Promise<void> {
   }, async (request) => acceptInvite(currentUser(request), request.body.token));
 
   app.delete("/team/invites/:invite_id", {
-    preHandler: requireRole(orgAdmin),
+    preHandler: requireRole(superAdmin),
     schema: { tags: [TAG], summary: "Revoke a pending invitation", security: bearer, params: z.object({ invite_id: z.string().uuid() }), response: { 204: z.null(), 404: errorResponse } },
   }, async (request, reply) => {
     await revokeInvite(currentUser(request), request.params.invite_id);
@@ -151,7 +151,7 @@ export async function teamRoutes(fastify: FastifyInstance): Promise<void> {
   });
 
   app.get("/team/audit", {
-    preHandler: requireRole(orgAdmin),
+    preHandler: requireRole(superAdmin),
     schema: {
       tags: [TAG],
       summary: "Audit log, newest first",
@@ -188,7 +188,7 @@ export async function teamRoutes(fastify: FastifyInstance): Promise<void> {
   }, async (request) => ({ items: await listMyTeams(currentUser(request)) }));
 
   app.post("/teams", {
-    preHandler: requireRole(orgAdmin),
+    preHandler: requireRole(superAdmin),
     schema: {
       tags: [TAG],
       summary: "Create a team",
@@ -200,7 +200,7 @@ export async function teamRoutes(fastify: FastifyInstance): Promise<void> {
   }, async (request, reply) => reply.code(201).send(await createTeam(currentUser(request), request.body.name)));
 
   app.delete("/team", {
-    preHandler: requireRole(orgAdmin),
+    preHandler: requireRole(superAdmin),
     schema: {
       tags: [TAG],
       summary: "Delete the current team",
@@ -227,7 +227,7 @@ export async function teamRoutes(fastify: FastifyInstance): Promise<void> {
   });
 
   app.patch("/team", {
-    preHandler: requireRole(orgAdmin),
+    preHandler: requireRole(superAdmin),
     schema: {
       tags: [TAG],
       summary: "Rename the current team",
@@ -238,7 +238,7 @@ export async function teamRoutes(fastify: FastifyInstance): Promise<void> {
   }, async (request) => renameTeam(currentUser(request), request.body.name));
 
   app.delete("/team/members/:user_id", {
-    preHandler: requireRole(orgAdmin),
+    preHandler: requireRole(superAdmin),
     schema: {
       tags: [TAG],
       summary: "Remove a member from the current team",
@@ -255,7 +255,7 @@ export async function teamRoutes(fastify: FastifyInstance): Promise<void> {
   // ---------------------------------------------------------------- activity & monitoring (super admin)
   const days = z.coerce.number().int().min(1).max(365).default(30);
   app.get("/team/activity", {
-    preHandler: requireRole(orgAdmin),
+    preHandler: requireRole(superAdmin),
     schema: {
       tags: [TAG],
       summary: "Team health and per-member activity",
@@ -290,7 +290,7 @@ export async function teamRoutes(fastify: FastifyInstance): Promise<void> {
   });
 
   app.get("/team/activity/sessions", {
-    preHandler: requireRole(orgAdmin),
+    preHandler: requireRole(superAdmin),
     schema: {
       tags: [TAG],
       summary: "Sign-in sessions of team members, newest first",
@@ -315,7 +315,7 @@ export async function teamRoutes(fastify: FastifyInstance): Promise<void> {
   }, async (request) => listSessions(currentUser(request).org_id, request.query));
 
   app.get("/team/activity/prompts", {
-    preHandler: requireRole(orgAdmin),
+    preHandler: requireRole(superAdmin),
     schema: {
       tags: [TAG],
       summary: "Prompts team members sent to the agent, newest first",

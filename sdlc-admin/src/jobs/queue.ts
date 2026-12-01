@@ -140,8 +140,18 @@ async function execute(job: ClaimedJob, log: Logger): Promise<void> {
 /** Requeues (or dead-letters) jobs whose worker stopped sending heartbeats. */
 export async function recoverStaleJobs(log: Logger, leaseSeconds = settings.WORKER_LEASE_SECONDS): Promise<number> {
   const result = await pool.query<{ id: string; kind: string; payload: Record<string, unknown>; status: JobStatus }>(
-    `UPDATE jobs SET status = CASE WHEN attempts < max_attempts THEN 'queued' ELSE 'dead' END,
-       finished_at = CASE WHEN attempts < max_attempts THEN NULL ELSE now() END,
+    `UPDATE jobs SET status = CASE WHEN attempts < max_attempts AND NOT (
+         kind = 'fix_run' AND EXISTS (
+           SELECT 1 FROM agent_runs r
+           WHERE r.id::text = jobs.payload->>'run_id' AND r.status <> 'queued'
+         )
+       ) THEN 'queued' ELSE 'dead' END,
+       finished_at = CASE WHEN attempts < max_attempts AND NOT (
+         kind = 'fix_run' AND EXISTS (
+           SELECT 1 FROM agent_runs r
+           WHERE r.id::text = jobs.payload->>'run_id' AND r.status <> 'queued'
+         )
+       ) THEN NULL ELSE now() END,
        last_error = 'worker stopped while running the job', locked_at = NULL, run_after = now()
      WHERE status = 'running' AND locked_at < now() - make_interval(secs => $1)
      RETURNING id, kind, payload, status`,
@@ -151,7 +161,12 @@ export async function recoverStaleJobs(log: Logger, leaseSeconds = settings.WORK
     log.warn({ job_id: Number(row.id), kind: row.kind, status: row.status }, "recovered a job abandoned by a stopped worker");
     if (row.status === "dead") {
       jobsProcessed.inc({ kind: row.kind, outcome: "dead" });
-      await handlers.get(row.kind)?.onAbandoned?.(row.payload, "The worker stopped while this was running").catch(() => undefined);
+      const message = row.kind === "fix_run"
+        ? "The worker stopped reporting progress. Check the repository for a branch before retrying; changes may already have been pushed."
+        : "The worker stopped while this was running";
+      await handlers.get(row.kind)?.onAbandoned?.(row.payload, message).catch(
+        (error: unknown) => log.error({ err: error, job_id: Number(row.id) }, "job abandon hook failed"),
+      );
     }
   }
   return result.rows.length;

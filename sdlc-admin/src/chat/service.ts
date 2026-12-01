@@ -29,7 +29,7 @@ Conversation flow:
 2. When the user asks you to fix it, confirm which onboarded project the fix is for: call list_projects and ask them to pick one by name, unless they already named the project in this conversation. Then call start_fix with that project name.
 3. When the user asks for a plan (for example /plan), or the fix looks risky or large (many files, schema or data changes, security-sensitive code, unclear acceptance criteria), call propose_plan with the approach, steps, files, tests and risks, then stop and wait. Do NOT call start_fix until the user approves the plan. If they request changes, revise and call propose_plan again; once approved, call start_fix and pass the plan's steps in instructions.
 4. While a fix runs, progress is streamed to the user automatically; use get_run_status when asked.
-5. After the fix is pushed the user tests the feature branch (bugfix/<ticket> or feature/<ticket>) themselves. Only when they explicitly ask (for example "raise PR") call raise_pull_request.
+5. After the fix is pushed the user tests the feature branch (bugfix/<ticket> or feature/<ticket>) themselves. When they ask to raise a PR, call raise_pull_request and give them its link to review and approve it on the run page; the tool does not create a PR.
 6. If a fix asked a clarifying question, collect the answer and call start_fix again with the answer in instructions.
 7. A Contributor's fix stops as "prepared" (saved, not pushed). When a Solution developer or Super admin says "push run <id>", call push_prepared_fix with that id. When a Super admin explicitly asks to close or delete a PR SDLC Agent raised, call close_pull_request (the PR is closed without merging; GitHub and Azure DevOps cannot delete PRs).
 

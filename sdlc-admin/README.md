@@ -217,7 +217,7 @@ All routes except sign-in, invite lookup, webhooks and health need `Authorizatio
 | `POST /runs` | Member | Start a fix (the chat agent uses the same operation) |
 | `POST /runs/:id/cancel` | Member (contributors: own runs) | Cancel a run in progress |
 | `POST /runs/:id/push` | Super admin, Solution developer | Push a contributor's **prepared** fix without running the AI again |
-| `POST /runs/:id/pull-request` | Super admin | Raise the PR into the base branch |
+| `POST /runs/:id/pull-request` | Super admin | Raise the PR into the base branch (the run page calls this after the user confirms) |
 | `POST /runs/:id/close-pull-request` | Super admin | Close / abandon a PR SDLC Agent raised, without merging (branch kept) |
 
 ### Notifications, usage, MCP servers and operations
@@ -245,7 +245,7 @@ All routes except sign-in, invite lookup, webhooks and health need `Authorizatio
 | Fix runs | `propose_plan` | Member | Show a plan card and wait for approval |
 | Fix runs | `start_fix`, `get_run_status`, `list_my_runs`, `cancel_fix` | Member | Start, follow and cancel fixes |
 | Fix runs | `push_prepared_fix` | Super admin, Solution developer | "push run &lt;id&gt;": push a contributor's prepared fix |
-| Fix runs | `raise_pull_request`, `close_pull_request` | Super admin | Raise the PR; close a PR SDLC Agent raised |
+| Fix runs | `raise_pull_request`, `close_pull_request` | Super admin | Link to the run page to confirm and raise the PR (the tool never creates it); close a PR SDLC Agent raised |
 | Notifications | `list_notification_channels` | Member | List channels |
 | Notifications | `add_notification_channel`, `test_notification_channel` | Super admin | Add and test channels |
 
@@ -376,7 +376,7 @@ Rules: the URL must be **https** (plain `http` only for `localhost` in developme
 | `verifying` | Independent checks: change limits, protected paths, secret scan, fresh-sandbox install / build / lint / test, regression test. Failures go back to the agent (up to `run.max_attempts`) |
 | `prepared` | Contributors only: the checked fix is saved (patch + summary) and nothing is pushed; push it with `POST /runs/:id/push` |
 | `pushing` | The patch is saved first (so a failed push can be retried without the AI), then committed as `<TICKET>: <short title>` and pushed |
-| `ready_for_test` | Ticket comment, chat message with test steps, emails / channels notified |
+| `ready_for_test` | Chat message with test steps, emails / channels notified (ticket comments are not posted automatically) |
 | `pr_raised` → `merged` / `closed` | After a Super admin raises the PR; merge and close come back through webhooks, or `close-pull-request` |
 | `failed` / `cancelled` | With a clear reason in the run log and chat; a later run for the same ticket reuses a saved, checked fix |
 
