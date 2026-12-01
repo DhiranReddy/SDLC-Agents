@@ -64,6 +64,7 @@ interface WorkspaceData {
   user: CurrentUser;
   projects: Project[];
   runs: Run[];
+  workspaceReady: boolean;
   refresh: () => Promise<void>;
 }
 
@@ -108,12 +109,14 @@ export function WorkspaceShell({ children, defaultOpen = true }: { children: Rea
   const [user, setUser] = useState<CurrentUser | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [runs, setRuns] = useState<Run[]>([]);
+  const [workspaceReady, setWorkspaceReady] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
 
   const refresh = useCallback(async () => {
     const [projectResult, runResult] = await Promise.all([api.projects(), api.runs()]);
     setProjects(projectResult.items);
     setRuns(runResult.items);
+    setWorkspaceReady(true);
   }, []);
 
   useEffect(() => {
@@ -155,7 +158,7 @@ export function WorkspaceShell({ children, defaultOpen = true }: { children: Rea
     router.replace("/login");
   }, [router]);
 
-  const context = useMemo(() => (user ? { user, projects, runs, refresh } : null), [user, projects, runs, refresh]);
+  const context = useMemo(() => (user ? { user, projects, runs, workspaceReady, refresh } : null), [user, projects, runs, workspaceReady, refresh]);
 
   if (!context || !user) {
     return (

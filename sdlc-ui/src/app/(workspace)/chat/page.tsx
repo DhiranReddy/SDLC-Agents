@@ -40,6 +40,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { attachmentProblem, MAX_ATTACHMENTS, SentAttachments, type PendingAttachment } from "../../components/chat/attachments";
 import { Composer, ComposerHint, type ComposerMenu } from "../../components/chat/composer";
 import { Markdown } from "../../components/chat/markdown";
+import { OnboardingChecklist } from "../../components/chat/onboarding-checklist";
 import { PlanCard } from "../../components/chat/plan-card";
 import { parseInput, SLASH_COMMANDS, type SlashAction } from "../../components/chat/slash-commands";
 import { stepsFromCalls, ToolSteps, type ToolStep } from "../../components/chat/tool-steps";
@@ -77,9 +78,10 @@ function upsertStep(steps: ToolStep[], event: ChatToolEvent): ToolStep[] {
 }
 
 export default function ChatPage() {
-  const { user, projects, refresh } = useWorkspace();
+  const { user, projects, runs, workspaceReady, refresh } = useWorkspace();
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [sessionsLoading, setSessionsLoading] = useState(true);
+  const [sessionsError, setSessionsError] = useState("");
   const [search, setSearch] = useState("");
   const [session, setSession] = useState<ChatSession | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -105,6 +107,7 @@ export default function ChatPage() {
   const projectDirty = useRef(false);
   const sessionRef = useRef<ChatSession | null>(null);
   const replyAbort = useRef<AbortController | null>(null);
+  const sessionsRequest = useRef(0);
   sessionRef.current = session;
   const attachmentsRef = useRef<PendingAttachment[]>([]);
   attachmentsRef.current = attachments;
@@ -140,16 +143,25 @@ export default function ChatPage() {
   }, []);
 
   const loadSessions = useCallback(async (query = "") => {
+    const request = ++sessionsRequest.current;
+    setSessionsLoading(true);
+    setSessionsError("");
     try {
-      setSessions((await api.chatSessions(query)).items);
+      const result = await api.chatSessions(query);
+      if (request === sessionsRequest.current) setSessions(result.items);
+    } catch (reason) {
+      if (request === sessionsRequest.current) setSessionsError(errorText(reason));
     } finally {
-      setSessionsLoading(false);
+      if (request === sessionsRequest.current) setSessionsLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => void loadSessions(search).catch(() => undefined), search ? 250 : 0);
-    return () => window.clearTimeout(timer);
+    const timer = window.setTimeout(() => void loadSessions(search), search ? 250 : 0);
+    return () => {
+      window.clearTimeout(timer);
+      sessionsRequest.current += 1;
+    };
   }, [search, loadSessions]);
 
   const openSession = useCallback(async (next: ChatSession) => {
@@ -508,7 +520,13 @@ export default function ChatPage() {
                 </div>
               );
             })}
-            {!sessionsLoading && !sessions.length && (
+            {sessionsError && (
+              <div role="alert" className="space-y-2 px-3 py-4 text-xs text-muted-foreground">
+                <p>Could not load conversations: {sessionsError}</p>
+                <Button variant="outline" size="sm" onClick={() => void loadSessions(search)}>Try again</Button>
+              </div>
+            )}
+            {!sessionsLoading && !sessionsError && !sessions.length && (
               <p className="px-3 py-6 text-center text-xs text-muted-foreground">{search ? `No conversations match “${search}”.` : "Your conversations will appear here."}</p>
             )}
           </nav>
@@ -623,6 +641,7 @@ export default function ChatPage() {
                   </Button>
                 ))}
               </div>
+              {workspaceReady && <OnboardingChecklist projects={projects} hasRun={runs.length > 0} />}
             </div>
           </div>
         )}

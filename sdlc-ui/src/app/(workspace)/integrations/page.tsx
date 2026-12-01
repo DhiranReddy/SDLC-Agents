@@ -74,7 +74,7 @@ import { useWorkspace } from "../../components/workspace-shell";
 const accountProviders: Array<{ id: ConnectionProvider; detail: string; icon: LucideIcon | "github" }> = [
   { id: "github", detail: "Pick from your public and private repositories and push fix branches.", icon: "github" },
   { id: "azure_devops", detail: "Azure Repos for code and Azure Boards for work items.", icon: Cloud },
-  { id: "atlassian", detail: "Read Jira issues and post progress back to the ticket.", icon: Ticket },
+  { id: "atlassian", detail: "Read Jira issues and acceptance criteria.", icon: Ticket },
 ];
 
 const channelTypes: Array<{ id: ChannelKind; name: string; icon: LucideIcon; target: string; placeholder: string }> = [

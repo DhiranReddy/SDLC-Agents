@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { LucideIcon } from "lucide-react";
 import {
@@ -29,7 +29,7 @@ import {
   Zap,
 } from "lucide-react";
 import { toast } from "sonner";
-import { api, type ChatProgress, type Run } from "@/lib/api";
+import { allRunEvents, api, type ChatProgress, type Run } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
@@ -49,6 +49,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { RunDetailSkeleton } from "../../../components/page-skeletons";
+import { RetryRunDialog } from "../../../components/retry-run-dialog";
 import { Eyebrow, IconTile, isActiveRun, Page, RunBadge, runStatusLabel } from "../../../components/ui";
 import { useWorkspace } from "../../../components/workspace-shell";
 
@@ -84,7 +85,12 @@ function DetailRow({ icon: Icon, label, children }: { icon: LucideIcon; label: s
 
 export default function RunDetailPage() {
   const { id } = useParams<{ id: string }>();
-  const { refresh } = useWorkspace();
+  return <RunDetail key={id} id={id} />;
+}
+
+function RunDetail({ id }: { id: string }) {
+  const router = useRouter();
+  const { refresh, user } = useWorkspace();
   const [run, setRun] = useState<Run | null>(null);
   const [events, setEvents] = useState<ChatProgress[]>([]);
   const [loading, setLoading] = useState(true);
@@ -93,6 +99,7 @@ export default function RunDetailPage() {
   const [copied, setCopied] = useState(false);
   const [announcement, setAnnouncement] = useState("");
   const announcedStatus = useRef<string | null>(null);
+  const loadingRef = useRef(false);
   const status = run?.status;
 
   // Tell screen reader users when the polled status moves on (not on the first load).
@@ -104,14 +111,18 @@ export default function RunDetailPage() {
     announcedStatus.current = status;
   }, [status]);
   const load = useCallback(async () => {
+    if (loadingRef.current) return;
+    loadingRef.current = true;
     try {
-      const [detail, timeline] = await Promise.all([api.run(id), api.runEvents(id)]);
+      const detail = await api.run(id);
+      const timeline = await allRunEvents(id);
       setRun(detail);
-      setEvents(timeline.items);
+      setEvents(timeline);
       setError("");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
+      loadingRef.current = false;
       setLoading(false);
     }
   }, [id]);
@@ -121,10 +132,10 @@ export default function RunDetailPage() {
   }, [load]);
 
   useEffect(() => {
-    if (!run || !isActiveRun(run.status)) return;
+    if (!status || !isActiveRun(status)) return;
     const timer = window.setInterval(() => void load(), 5000);
     return () => window.clearInterval(timer);
-  }, [run, load]);
+  }, [status, load]);
 
   async function act(action: "cancel" | "pr") {
     setBusy(true);
@@ -162,6 +173,7 @@ export default function RunDetailPage() {
           <AlertTitle>Run unavailable</AlertTitle>
           <AlertDescription>{error || "This run could not be found."}</AlertDescription>
         </Alert>
+        <Button variant="outline" size="sm" onClick={() => void load()}>Try again</Button>
         <Button asChild variant="ghost" size="sm" className="w-fit"><Link href="/runs"><ArrowLeft data-icon="inline-start" /> Back to fix runs</Link></Button>
       </Page>
     );
@@ -195,6 +207,18 @@ export default function RunDetailPage() {
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {run.status === "failed" && ["org_admin", "project_admin", "developer"].includes(user.role) && (
+            <RetryRunDialog
+              key={run.id}
+              ticketId={run.ticket.id}
+              instructions={run.instructions}
+              onRetry={async (instructions) => {
+                const started = await api.startRun({ project_id: run.project_id, ticket_id: run.ticket.id, instructions });
+                router.push(`/runs/${started.run_id}`);
+                void refresh().catch(() => toast.error("Run started, but the workspace could not be refreshed."));
+              }}
+            />
+          )}
           {canCancel && (
             <AlertDialog>
               <AlertDialogTrigger asChild>
@@ -215,10 +239,26 @@ export default function RunDetailPage() {
           {run.chat_session_id && (
             <Button asChild variant="outline"><Link href={`/chat?c=${run.chat_session_id}`}><MessageSquareText data-icon="inline-start" /> Open conversation</Link></Button>
           )}
-          {run.status === "ready_for_test" && (
-            <Button disabled={busy} onClick={() => void act("pr")}>
-              {busy ? <Spinner data-icon="inline-start" /> : <GitPullRequest data-icon="inline-start" />} Raise pull request
-            </Button>
+          {run.status === "ready_for_test" && ["org_admin", "project_admin", "developer"].includes(user.role) && (
+            <AlertDialog>
+              <AlertDialogTrigger asChild>
+                <Button disabled={busy}>
+                  {busy ? <Spinner data-icon="inline-start" /> : <GitPullRequest data-icon="inline-start" />} Raise pull request
+                </Button>
+              </AlertDialogTrigger>
+              <AlertDialogContent>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>Raise this pull request?</AlertDialogTitle>
+                  <AlertDialogDescription>
+                    This will create a pull request from {run.branch} into {run.base_branch}. Confirm after testing the branch.
+                  </AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                  <AlertDialogCancel>Go back</AlertDialogCancel>
+                  <AlertDialogAction onClick={() => void act("pr")}>Confirm and raise PR</AlertDialogAction>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
           )}
           {run.pr_url && (
             <Button asChild><a href={run.pr_url} target="_blank" rel="noreferrer"><GitPullRequest data-icon="inline-start" /> Open pull request</a></Button>
@@ -230,6 +270,7 @@ export default function RunDetailPage() {
         <Alert variant="destructive">
           <CircleAlert />
           <AlertDescription>{error}</AlertDescription>
+          <Button variant="outline" size="sm" className="mt-2 w-fit" onClick={() => void load()}>Refresh run</Button>
         </Alert>
       )}
       {run.status === "failed" && run.error && (

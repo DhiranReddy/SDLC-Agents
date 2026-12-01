@@ -1,6 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { safeRedirectPath } from "../../auth/google.js";
+import { settings } from "../../config.js";
 import { connectionProviders } from "../../connections/providers.js";
 import { listAccessibleRepositories } from "../../connections/repositories.js";
 import { listConnections, startConnection } from "../../connections/service.js";
@@ -12,7 +13,7 @@ import { channelKinds } from "../../notifications/senders.js";
 import { createChannel, listChannels, testChannel } from "../../notifications/service.js";
 import { connectTicketSystem, findProjectByName, getProjectSummary, listProjects, onboardProject } from "../../projects.js";
 import { activeStatuses } from "../../runs/events.js";
-import { cancelRun, getRun, listRuns, raisePullRequest, startFix } from "../../runs/service.js";
+import { cancelRun, getRun, listRuns, startFix } from "../../runs/service.js";
 import { providers } from "../../scm/repository-url.js";
 import { ticketProviders } from "../../tickets/common.js";
 import { fetchTicket, getStoredTicket, ticketBrief } from "../../tickets/service.js";
@@ -254,13 +255,15 @@ export function platformServer(context: ChatContext): McpServer {
   }));
 
   server.registerTool("raise_pull_request", {
-    description: "Raises the pull request from the fix branch into the project's base branch. Only call when the user explicitly asks to raise the PR after testing.",
+    description: "Returns a link to review and explicitly approve raising a pull request; this tool does not create one.",
     inputSchema: { run_id: z.string().uuid().optional() },
   }, guarded(async ({ run_id }: { run_id?: string }) => {
     requireRole(user, developerRoles);
     const id = await latestRunId(context, run_id);
     if (!id) return fail("No fix has been started yet");
-    return okJson(await raisePullRequest(user, id));
+    const run = await getRun(user.org_id, id);
+    if (run.status !== "ready_for_test" || !run.branch) return fail(`A pull request can only be raised for a fix that is ready for test (this run is ${run.status})`);
+    return ok(`Review the run and approve the pull request at ${new URL(`/runs/${run.id}`, settings.APP_FRONTEND_URL).toString()}. No pull request has been created.`);
   }));
 
   server.registerTool("cancel_fix", {

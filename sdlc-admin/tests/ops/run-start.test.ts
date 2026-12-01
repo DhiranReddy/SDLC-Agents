@@ -1,0 +1,111 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { after, before, test } from "node:test";
+import { seedE2E, type SeedResult } from "../../scripts/e2e-seed.js";
+import { platformServer } from "../../src/agent/servers/platform.js";
+import { McpToolbox } from "../../src/agent/toolbox.js";
+import { pool } from "../../src/db.js";
+import type { AuthenticatedUser } from "../../src/models.js";
+import { raisePullRequest, startFix } from "../../src/runs/service.js";
+import { encryptSecret } from "../../src/secrets.js";
+
+const tag = randomUUID().replaceAll("-", "");
+const functionName = `test_enqueue_failure_${tag}`;
+const triggerName = `test_enqueue_failure_${tag}`;
+const originalFetch = globalThis.fetch;
+let fixture: SeedResult;
+let user: AuthenticatedUser;
+const writes: string[] = [];
+
+before(async () => {
+  fixture = await seedE2E({ E2E_EMAIL: `run-start-${tag}@example.test`, E2E_PROJECT: `Run start ${tag}`, E2E_BOARDS_URL: "https://boards.test" });
+  user = { id: fixture.user_id, org_id: fixture.org_id, email: fixture.email, name: null, role: "org_admin", session_id: randomUUID() };
+  await pool.query(
+    "INSERT INTO notification_channels (org_id, kind, name, target_ciphertext, events) VALUES ($1, 'slack', 'test', $2, ARRAY['fix_started'])",
+    [fixture.org_id, encryptSecret("https://example.test/hook")],
+  );
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : input.toString());
+    if ((init?.method ?? "GET") !== "GET") writes.push(`${init?.method} ${url.hostname}${url.pathname}`);
+    if (url.hostname === "api.github.com") return Response.json({ html_url: "https://github.com/e2e-org/e2e-repo/pull/42", number: 42 });
+    if (url.hostname !== "boards.test") throw new Error(`Unexpected request: ${url.hostname}`);
+    return Response.json(url.pathname.toLowerCase().endsWith("/comments")
+      ? { comments: [] }
+      : { id: 42, fields: { "System.TeamProject": "E2E", "System.Title": "A test ticket", "System.State": "Active" }, relations: [] });
+  };
+});
+
+after(async () => {
+  globalThis.fetch = originalFetch;
+  await pool.query(`DROP TRIGGER IF EXISTS ${triggerName} ON jobs`);
+  await pool.query(`DROP FUNCTION IF EXISTS ${functionName}()`);
+  if (fixture) {
+    await pool.query(
+      `DELETE FROM jobs WHERE payload->>'run_id' IN (SELECT id::text FROM agent_runs WHERE org_id = $1)
+       OR payload->>'notification_id' IN (SELECT n.id::text FROM notifications n JOIN notification_channels c ON c.id = n.channel_id WHERE c.org_id = $1)`,
+      [fixture.org_id],
+    );
+    await pool.query("DELETE FROM audit_log WHERE org_id = $1", [fixture.org_id]);
+    await pool.query("DELETE FROM orgs WHERE id = $1", [fixture.org_id]);
+  }
+  await pool.end();
+});
+
+test("run, job, initial event, audit and notifications commit together", async () => {
+  const failJob = async (kind: "fix_run" | "notify") => {
+    await pool.query(`CREATE OR REPLACE FUNCTION ${functionName}() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF NEW.kind = '${kind}' AND (
+          EXISTS (SELECT 1 FROM agent_runs WHERE id::text = NEW.payload->>'run_id' AND org_id = '${fixture.org_id}')
+          OR EXISTS (SELECT 1 FROM notifications n JOIN notification_channels c ON c.id = n.channel_id
+                     WHERE n.id::text = NEW.payload->>'notification_id' AND c.org_id = '${fixture.org_id}')
+        ) THEN RAISE EXCEPTION 'injected enqueue failure'; END IF;
+        RETURN NEW;
+      END $$`);
+    await pool.query(`DROP TRIGGER IF EXISTS ${triggerName} ON jobs`);
+    await pool.query(`CREATE TRIGGER ${triggerName} BEFORE INSERT ON jobs FOR EACH ROW EXECUTE FUNCTION ${functionName}()`);
+  };
+  const input = { project_id: fixture.project_id, ticket_id: "42" };
+  for (const kind of ["fix_run", "notify"] as const) {
+    await failJob(kind);
+    await assert.rejects(startFix(user, input), /injected enqueue failure/);
+    const rows = await pool.query<{ runs: string; notifications: string; audits: string }>(
+      `SELECT (SELECT count(*) FROM agent_runs WHERE org_id = $1) AS runs,
+              (SELECT count(*) FROM notifications n JOIN notification_channels c ON c.id = n.channel_id WHERE c.org_id = $1) AS notifications,
+              (SELECT count(*) FROM audit_log WHERE org_id = $1 AND action = 'run.start') AS audits`,
+      [fixture.org_id],
+    );
+    assert.deepEqual(rows.rows[0], { runs: "0", notifications: "0", audits: "0" });
+  }
+  await pool.query(`DROP TRIGGER ${triggerName} ON jobs`);
+  const started = await startFix(user, input);
+  const saved = await pool.query<{ fix_jobs: string; events: string; audits: string; notification_jobs: string }>(
+    `SELECT (SELECT count(*) FROM jobs WHERE kind = 'fix_run' AND payload->>'run_id' = $1) AS fix_jobs,
+            (SELECT count(*) FROM run_events WHERE run_id = $1::uuid AND step = 'queued') AS events,
+            (SELECT count(*) FROM audit_log WHERE org_id = $2 AND action = 'run.start') AS audits,
+            (SELECT count(*) FROM jobs j JOIN notifications n ON j.payload->>'notification_id' = n.id::text
+             WHERE j.kind = 'notify' AND n.run_id = $1::uuid) AS notification_jobs`,
+    [started.run_id, fixture.org_id],
+  );
+  assert.deepEqual(saved.rows[0], { fix_jobs: "1", events: "1", audits: "1", notification_jobs: "1" });
+});
+
+test("raising a pull request does not automatically write a ticket comment", async () => {
+  await pool.query("UPDATE agent_runs SET status = 'failed' WHERE org_id = $1 AND status = 'queued'", [fixture.org_id]);
+  const { run_id: runId } = await startFix(user, { project_id: fixture.project_id, ticket_id: "42" });
+  await pool.query("UPDATE agent_runs SET status = 'ready_for_test', branch = 'ai-fix/test' WHERE id = $1", [runId]);
+  writes.length = 0;
+  const toolbox = await McpToolbox.connect([platformServer({ user, session_id: null })]);
+  try {
+    const approval = await toolbox.call("raise_pull_request", { run_id: runId });
+    assert.equal(approval.is_error, false, approval.text);
+    assert.match(approval.text, /No pull request has been created/);
+    assert.ok(approval.text.includes(`/runs/${runId}`));
+    assert.deepEqual(writes, []);
+  } finally {
+    await toolbox.close();
+  }
+  const result = await raisePullRequest(user, runId);
+  assert.equal(result.pr_number, 42);
+  assert.deepEqual(writes, ["POST api.github.com/repos/e2e-org/e2e-repo/pulls"]);
+});

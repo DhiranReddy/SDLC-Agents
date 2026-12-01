@@ -386,7 +386,7 @@ export default function OnboardingPage() {
                       <CircleCheck className="size-4 shrink-0 text-success" aria-hidden="true" />
                       <span className="min-w-0 flex-1">
                         <span className="block truncate text-sm font-medium text-foreground">Connected as {providerConnection.account_name ?? "your account"}</span>
-                        <span className="block text-xs text-muted-foreground">{provider === "github" ? "Private repositories are included." : "Repositories from all your organizations."}</span>
+                        <span className="block text-xs text-muted-foreground">{provider === "github" ? "Public and private repositories are shown where access is granted." : "Repositories from accessible organizations."}</span>
                       </span>
                       <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => void connectAccount(provider)}>Switch account</Button>
                     </div>
@@ -495,7 +495,7 @@ export default function OnboardingPage() {
 
           {step === 2 && (
             <form onSubmit={connectTickets}>
-              <StepHeading icon={Ticket} title="Link a ticket system" description="Let the agent read bug reports and acceptance criteria, and post progress back to the ticket." />
+              <StepHeading icon={Ticket} title="Link a ticket system" description="Let the agent read bug reports and acceptance criteria from your tickets." />
               <CardContent className="flex flex-col gap-5 px-5 pb-6 sm:px-6">
                 <ErrorAlert error={error} />
                 {project && (

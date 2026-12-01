@@ -6,7 +6,7 @@ import { enqueueJob } from "../jobs/queue.js";
 import type { AuthenticatedUser } from "../models.js";
 import { notifyRun } from "../notifications/service.js";
 import { observeRunStarted } from "../observability/runs.js";
-import { loadProject, scmClientFor, ticketClientFor } from "../projects.js";
+import { loadProject, scmClientFor } from "../projects.js";
 import type { TicketDetails } from "../tickets/common.js";
 import { fetchTicket } from "../tickets/service.js";
 import { assertWithinBudget } from "../usage/service.js";
@@ -58,13 +58,14 @@ export async function startFix(user: AuthenticatedUser, input: StartFixInput) {
       [user.org_id, project.id, ticket.id, input.chat_session_id ?? null, user.id, JSON.stringify(ticket.details),
         input.instructions?.trim() || null, project.default_branch],
     );
-    return run.rows[0].id;
+    const id = run.rows[0].id;
+    await enqueueJob("fix_run", { run_id: id }, {}, client);
+    await emitRunEvent(id, "queued", `Fix for ${ticket.details.ticket_id} queued on ${project.name} (base branch ${project.default_branch}).`, {}, client);
+    await audit(user.org_id, user.email, "run.start", { run_id: id, project_id: project.id, ticket: ticket.details.ticket_id }, client);
+    await notifyRun(id, "fix_started", {}, client);
+    return id;
   });
-  await enqueueJob("fix_run", { run_id: runId });
   observeRunStarted();
-  await emitRunEvent(runId, "queued", `Fix for ${ticket.details.ticket_id} queued on ${project.name} (base branch ${project.default_branch}).`);
-  await audit(user.org_id, user.email, "run.start", { run_id: runId, project_id: project.id, ticket: ticket.details.ticket_id });
-  await notifyRun(runId, "fix_started");
   return { run_id: runId, project: project.name, ticket_id: ticket.details.ticket_id, ticket_title: ticket.details.title, base_branch: project.default_branch };
 }
 
@@ -187,7 +188,7 @@ export async function raisePullRequest(user: AuthenticatedUser, runId: string) {
   const run = await getRun(user.org_id, runId);
   if (run.status === "pr_raised" && run.pr_url) return { pr_url: run.pr_url, pr_number: run.pr_number, already_raised: true };
   if (run.status !== "ready_for_test" || !run.branch) throw conflict(`A pull request can only be raised for a fix that is ready for test (this run is ${run.status})`);
-  const { repository, integration } = await loadProject(run.project_id);
+  const { repository } = await loadProject(run.project_id);
   const ticketRow = await pool.query<{ ticket_snapshot: TicketDetails }>("SELECT ticket_snapshot FROM agent_runs WHERE id = $1", [runId]);
   const ticket = ticketRow.rows[0].ticket_snapshot;
   const { client } = await scmClientFor(repository);
@@ -200,11 +201,6 @@ export async function raisePullRequest(user: AuthenticatedUser, runId: string) {
   await setRunStatus(runId, "pr_raised", { pr_url: pull.url, pr_number: pull.number });
   await emitRunEvent(runId, "pull_request", `Pull request raised: ${pull.url}`);
   await audit(user.org_id, user.email, "run.pull_request", { run_id: runId, pr_url: pull.url });
-  if (integration) {
-    await ticketClientFor(integration)
-      .then((tickets) => tickets.addComment(ticket.ticket_id, `SDLC Agent: pull request raised by ${user.email} from ${run.branch} into ${run.base_branch}.\n\n${pull.url}`))
-      .catch((error: unknown) => emitRunEvent(runId, "pull_request", `Could not comment on the ticket: ${error instanceof Error ? error.message : String(error)}`, { level: "warning" }));
-  }
   await notifyRun(runId, "pr_raised");
   await postAssistantMessage(run.chat_session_id, `Pull request raised for ${ticket.ticket_id}: ${pull.url}\nIt merges \`${run.branch}\` into \`${run.base_branch}\`; your team's review and CI apply as usual.`, runId);
   return { pr_url: pull.url, pr_number: pull.number, already_raised: false };

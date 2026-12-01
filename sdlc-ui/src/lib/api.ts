@@ -665,6 +665,8 @@ export const api = {
     ),
   runs: () => request<{ items: Run[] }>("/runs?limit=100"),
   run: (id: string) => request<Run>(`/runs/${id}`),
+  startRun: (body: { project_id: string; ticket_id: string; instructions?: string }) =>
+    request<{ run_id: string; project: string; ticket_id: string; ticket_title: string; base_branch: string }>("/runs", json(body)),
   runEvents: (id: string, afterId = 0) =>
     request<{ items: ChatProgress[] }>(
       `/runs/${id}/events?after_id=${afterId}`,
@@ -677,6 +679,18 @@ export const api = {
       json({}),
     ),
 };
+
+/** Fetch every page of the run timeline; the server returns at most 500 events per request. */
+export async function allRunEvents(id: string): Promise<ChatProgress[]> {
+  const events: ChatProgress[] = [];
+  let afterId = 0;
+  for (;;) {
+    const page = await api.runEvents(id, afterId);
+    events.push(...page.items);
+    if (page.items.length < 500) return events;
+    afterId = page.items[page.items.length - 1].id;
+  }
+}
 
 export function googleLoginUrl(redirectTo: string): string {
   return `${API_URL}/auth/google/login?redirect_to=${encodeURIComponent(redirectTo)}`;

@@ -293,15 +293,6 @@ async function executeRun(runId: string): Promise<void> {
 
     const checksLine = verification.checks.map((check) => `${check.name} ${check.status}`).join(" | ");
     const criteria = submitted.acceptance_criteria.map((item, index) => `${index + 1}. ${item.criterion} — ${item.how_met}`).join("\n");
-    if (ticketClient) {
-      await ticketClient.addComment(ticket.ticket_id, [
-        `SDLC Agent prepared a fix on branch ${branch} (from ${run.base_branch}).`,
-        `Root cause: ${submitted.root_cause}`,
-        `Change: ${submitted.summary}`,
-        `Checks: ${checksLine}`,
-        `How to test:\n${instructions}`,
-      ].join("\n\n")).catch((error: unknown) => emitRunEvent(runId, "ready_for_test", `Could not comment on the ticket: ${error instanceof Error ? error.message : String(error)}`, { level: "warning" }));
-    }
     await postAssistantMessage(run.chat_session_id, [
       `✅ Fix ready for ${ticket.ticket_id}: ${ticket.title}`,
       "",
@@ -321,7 +312,7 @@ async function executeRun(runId: string): Promise<void> {
       instructions,
       "```",
       "",
-      "When you're happy with it, tell me **raise PR** and I'll open a pull request into " + `\`${run.base_branch}\`.`,
+      "When you're happy with it, open the run page to review and approve a pull request into " + `\`${run.base_branch}\`.`,
     ].join("\n"), runId);
     await notifyRun(runId, "fix_ready");
   } catch (error) {
@@ -332,7 +323,7 @@ async function executeRun(runId: string): Promise<void> {
     const message = error instanceof Error ? error.message : String(error);
     await setRunStatus(runId, "failed", { error: message.slice(0, 4000), input_tokens: usage.input_tokens, output_tokens: usage.output_tokens });
     await emitRunEvent(runId, "failed", message, { level: "error" });
-    await postAssistantMessage(run.chat_session_id, `❌ I couldn't complete the fix for ${ticket.ticket_id}.\n\n${message}\n\nNothing was pushed. You can give me more details and ask me to try again.`, runId);
+    await postAssistantMessage(run.chat_session_id, `❌ I couldn't complete the fix for ${ticket.ticket_id}.\n\n${message}\n\nCheck the repository for a branch before retrying; changes may already have been pushed.`, runId);
     await notifyRun(runId, "fix_failed");
   } finally {
     await toolbox?.close();

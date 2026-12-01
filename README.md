@@ -316,9 +316,10 @@ Shared-key and managed-identity auth for Azure Blob are future work.
      up to 5 MB each and 5 per message (`POST /chat/sessions/{id}/attachments`, `GET /chat/attachments/{id}`).
 6. **Fix run** (background job): clone into a temp folder, fix with Claude in a Docker sandbox using the
    project's own commands, re-verify independently (change limits, secret scan, install, build, lint, tests,
-   regression test), push `ai-fix/<ticket>-<summary>` from the base branch, comment on the ticket and
-   notify Slack / Teams / Outlook / Gmail. The clone is deleted afterwards.
-7. **Raise the PR** after testing ("raise PR" in chat, or `POST /runs/{id}/pull-request`). PR merged/closed
+   regression test), push `ai-fix/<ticket>-<summary>` from the base branch and
+   notify configured Slack / Teams / Outlook / Gmail channels. The clone is deleted afterwards.
+   Ticket comments are not posted automatically; approval-based ticket sync is not yet available.
+7. **Raise the PR** after testing by confirming on the run page (chat provides a link, or a client can call `POST /runs/{id}/pull-request`). PR merged/closed
    events arrive through `/webhooks/github` and `/webhooks/azure-devops`.
 
 Swagger is served at `http://localhost:8000/docs` outside production. In development,
