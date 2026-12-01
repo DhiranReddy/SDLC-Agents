@@ -15,6 +15,8 @@ export interface ScmClient {
   /** Every file path in the repository at a commit (used to detect the toolchain). */
   listFiles(commitSha: string): Promise<string[]>;
   createPullRequest(input: PullRequestInput): Promise<{ url: string; number: number }>;
+  /** Closes (GitHub) or abandons (Azure DevOps) a pull request without merging it; the branch is kept. */
+  closePullRequest(number: number): Promise<void>;
 }
 
 /** HTTP header that authenticates git over HTTPS; passed through the environment, never the URL. */
@@ -72,6 +74,15 @@ class GitHubClient implements ScmClient {
     });
     return { url: pull.html_url, number: pull.number };
   }
+
+  async closePullRequest(number: number) {
+    await requestJson("GitHub", "close the pull request", `${this.base}/pulls/${number}`, {
+      method: "PATCH",
+      headers: this.headers,
+      json: { state: "closed" },
+      fetchImpl: this.fetchImpl,
+    });
+  }
 }
 
 class AzureReposClient implements ScmClient {
@@ -126,6 +137,15 @@ class AzureReposClient implements ScmClient {
         fetchImpl: this.fetchImpl,
       });
     return { url: `${this.ref.url}/pullrequest/${pull.pullRequestId}`, number: pull.pullRequestId };
+  }
+
+  async closePullRequest(number: number) {
+    await requestJson("Azure DevOps", "abandon the pull request", `${this.base}/pullrequests/${number}?api-version=7.1`, {
+      method: "PATCH",
+      headers: this.headers,
+      json: { status: "abandoned" },
+      fetchImpl: this.fetchImpl,
+    });
   }
 }
 

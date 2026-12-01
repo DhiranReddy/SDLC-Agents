@@ -36,8 +36,9 @@ interface MemberRow {
   created_at: Date;
 }
 
-const memberColumns = `id, name, email, role, picture_url, google_sub IS NOT NULL AS has_google, github_id IS NOT NULL AS has_github,
-  password_hash IS NOT NULL AS has_password, last_login_at, is_active, created_at`;
+const memberColumns = `u.id, u.name, u.email, m.role, u.picture_url, u.google_sub IS NOT NULL AND u.google_sub NOT LIKE 'dev:%' AS has_google,
+  u.github_id IS NOT NULL AS has_github, u.password_hash IS NOT NULL AS has_password, u.last_login_at, m.is_active, m.created_at`;
+const memberFrom = "team_memberships m JOIN users u ON u.id = m.user_id";
 
 function toMember(row: MemberRow): Member {
   const methods: SignInMethod[] = [];
@@ -59,7 +60,7 @@ function toMember(row: MemberRow): Member {
 
 export async function listMembers(orgId: string, db: Queryable = pool): Promise<Member[]> {
   const result = await db.query<MemberRow>(
-    `SELECT ${memberColumns} FROM users WHERE org_id = $1 ORDER BY is_active DESC, lower(COALESCE(name, email))`,
+    `SELECT ${memberColumns} FROM ${memberFrom} WHERE m.org_id = $1 ORDER BY m.is_active DESC, lower(COALESCE(u.name, u.email))`,
     [orgId],
   );
   return result.rows.map(toMember);
@@ -67,7 +68,7 @@ export async function listMembers(orgId: string, db: Queryable = pool): Promise<
 
 /**
  * Why a role/status change is not allowed, or null when it is.
- * Admins cannot demote or deactivate themselves, and the org must keep at least one active org_admin.
+ * Super admins cannot demote or deactivate themselves, and the team must keep at least one active super admin.
  */
 export function memberChangeProblem(
   actorId: string,
@@ -78,51 +79,45 @@ export function memberChangeProblem(
   const nextRole = change.role ?? target.role;
   const nextActive = change.is_active ?? target.is_active;
   if (target.id === actorId) {
-    if (!nextActive) return "You cannot deactivate your own account";
-    if (nextRole !== target.role) return "You cannot change your own role; ask another admin";
+    if (!nextActive) return "You cannot deactivate yourself";
+    if (nextRole !== target.role) return "You cannot change your own role; ask another super admin";
   }
-  const wasActiveAdmin = target.role === "org_admin" && target.is_active;
-  const staysActiveAdmin = nextRole === "org_admin" && nextActive;
+  const wasActiveAdmin = target.role === "super_admin" && target.is_active;
+  const staysActiveAdmin = nextRole === "super_admin" && nextActive;
   if (wasActiveAdmin && !staysActiveAdmin && activeAdmins <= 1) {
-    return "The workspace must keep at least one active org admin";
+    return "The team must keep at least one active super admin";
   }
   return null;
 }
 
+/** Changes a member's role or status in the actor's current team (deactivation applies to this team only). */
 export async function updateMember(actor: AuthenticatedUser, memberId: string, change: MemberChange): Promise<Member> {
   if (change.role === undefined && change.is_active === undefined) throw badRequest("Nothing to change");
   return inTransaction(async (client) => {
-    // Locking every member of the org serialises concurrent changes, so the last-admin check cannot race.
+    // Locking every membership of the team serialises concurrent changes, so the last-admin check cannot race.
     const members = await client.query<{ id: string; role: UserRole; is_active: boolean }>(
-      "SELECT id, role, is_active FROM users WHERE org_id = $1 ORDER BY id FOR UPDATE",
+      "SELECT user_id AS id, role, is_active FROM team_memberships WHERE org_id = $1 ORDER BY user_id FOR UPDATE",
       [actor.org_id],
     );
     const target = members.rows.find((row) => row.id === memberId);
     if (!target) throw notFound("Member not found");
-    const activeAdmins = members.rows.filter((row) => row.role === "org_admin" && row.is_active).length;
+    const activeAdmins = members.rows.filter((row) => row.role === "super_admin" && row.is_active).length;
     const problem = memberChangeProblem(actor.id, target, change, activeAdmins);
     if (problem) throw conflict(problem);
 
-    const updated = await client.query<MemberRow>(
-      `UPDATE users SET role = COALESCE($2, role), is_active = COALESCE($3, is_active)
-       WHERE id = $1 RETURNING ${memberColumns}`,
-      [memberId, change.role ?? null, change.is_active ?? null],
+    await client.query(
+      "UPDATE team_memberships SET role = COALESCE($3, role), is_active = COALESCE($4, is_active) WHERE org_id = $1 AND user_id = $2",
+      [actor.org_id, memberId, change.role ?? null, change.is_active ?? null],
     );
+    // Keep the role mirror in sync when this is the member's current team.
+    await client.query("UPDATE users SET role = COALESCE($3, role) WHERE id = $1 AND org_id = $2", [memberId, actor.org_id, change.role ?? null]);
+    const updated = await client.query<MemberRow>(`SELECT ${memberColumns} FROM ${memberFrom} WHERE m.org_id = $1 AND m.user_id = $2`, [actor.org_id, memberId]);
     const row = updated.rows[0];
-    let revokedSessions = 0;
-    if (target.is_active && change.is_active === false) {
-      const revoked = await client.query(
-        "UPDATE auth_sessions SET revoked_at = now(), revoked_reason = 'deactivated' WHERE user_id = $1 AND revoked_at IS NULL",
-        [memberId],
-      );
-      revokedSessions = revoked.rowCount ?? 0;
-    }
     if (change.role !== undefined && change.role !== target.role) {
       await audit(actor.org_id, actor.email, "team.member_role_change", { user_id: memberId, email: row.email, from: target.role, to: change.role }, client);
     }
     if (change.is_active !== undefined && change.is_active !== target.is_active) {
-      await audit(actor.org_id, actor.email, change.is_active ? "team.member_reactivate" : "team.member_deactivate",
-        { user_id: memberId, email: row.email, ...(change.is_active ? {} : { revoked_sessions: revokedSessions }) }, client);
+      await audit(actor.org_id, actor.email, change.is_active ? "team.member_reactivate" : "team.member_deactivate", { user_id: memberId, email: row.email }, client);
     }
     return toMember(row);
   });

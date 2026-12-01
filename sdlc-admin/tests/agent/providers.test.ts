@@ -5,6 +5,8 @@ import { z } from "zod";
 import { runAgent } from "../../src/agent/loop.js";
 import { AnthropicProvider, AzureOpenAIProvider, parseModelId, selectProvider, type FetchLike, type MessageParam } from "../../src/agent/providers/index.js";
 import { azureDeployments, readCompletionStream, toChatMessages, toChatTools } from "../../src/agent/providers/azure-openai.js";
+import { OpenAICompatibleProvider, openAICompatibleModels } from "../../src/agent/providers/openai-compatible.js";
+import { chatModels, modelLabel } from "../../src/chat/options.js";
 import { McpToolbox, ok } from "../../src/agent/toolbox.js";
 import { loadSettings, secretsToEnv } from "../../src/config.js";
 import { AppError } from "../../src/errors.js";
@@ -173,4 +175,40 @@ test("runAgent drives an Azure OpenAI deployment through tool calls with streami
   } finally {
     await toolbox.close();
   }
+});
+
+test("oc:<model> ids select the OpenAI-compatible provider, offered only when base_url, key and models are set", () => {
+  assert.deepEqual(parseModelId("oc:nvidia/nemotron-x"), { provider: "openai_compatible", model: "nvidia/nemotron-x" });
+  assert.ok(selectProvider("oc:nvidia/nemotron-x").provider instanceof OpenAICompatibleProvider);
+  const base = { OPENAI_COMPATIBLE_BASE_URL: "https://integrate.api.nvidia.com/v1", OPENAI_COMPATIBLE_API_KEY: "nvapi-x", OPENAI_COMPATIBLE_MODELS: "nvidia/nemotron-x" };
+  assert.deepEqual(openAICompatibleModels(loadSettings(base)), ["nvidia/nemotron-x"]);
+  assert.deepEqual(openAICompatibleModels(loadSettings({ ...base, OPENAI_COMPATIBLE_API_KEY: undefined })), []);
+  assert.equal(modelLabel("oc:nvidia/nemotron-x", "NVIDIA"), "nemotron-x (NVIDIA)");
+  const models = chatModels("oc:nvidia/nemotron-x", ["oc:sneaky"], [], ["nvidia/nemotron-x"]);
+  assert.deepEqual(models.map(({ id, is_default, provider }) => [id, is_default, provider]), [["oc:nvidia/nemotron-x", true, "openai_compatible"]]);
+});
+
+test("the OpenAI-compatible provider sends the configured sampling settings with a bearer key and retries rate limits", async () => {
+  const requests: Array<{ url: string; body: Record<string, unknown>; headers: Record<string, string> }> = [];
+  const waits: number[] = [];
+  const provider = new OpenAICompatibleProvider(
+    { name: "NVIDIA", baseUrl: "https://integrate.api.nvidia.com/v1/", apiKey: "nvapi-key", temperature: 1, topP: 0.95 },
+    fakeFetch([
+      () => new Response("slow down", { status: 429, headers: { "retry-after": "3" } }),
+      () => new Response(sse([{ choices: [{ index: 0, delta: { content: "Hi" }, finish_reason: "stop" }] }]), { status: 200 }),
+    ], requests),
+    async (ms) => { waits.push(ms); },
+  );
+  const response = await provider.stream({ model: "nvidia/nemotron-x", system: "sys", messages: [{ role: "user", content: "hello" }], tools: [], maxTokens: 50 });
+
+  assert.deepEqual(response.content, [{ type: "text", text: "Hi" }]);
+  assert.deepEqual(waits, [3000]);
+  assert.equal(requests.length, 2);
+  assert.equal(requests[0].url, "https://integrate.api.nvidia.com/v1/chat/completions");
+  assert.equal(requests[0].headers.authorization, "Bearer nvapi-key");
+  assert.deepEqual([requests[0].body.model, requests[0].body.temperature, requests[0].body.top_p, requests[0].body.max_tokens], ["nvidia/nemotron-x", 1, 0.95, 50]);
+
+  const unauthorized = new OpenAICompatibleProvider({ name: "NVIDIA", baseUrl: "https://x/v1", apiKey: "bad" }, async () => new Response("{}", { status: 401 }));
+  await assert.rejects(unauthorized.stream({ model: "m", system: "s", messages: [], tools: [], maxTokens: 10 }), /NVIDIA rejected the API key.*openai_compatible.api_key/);
+  await assert.rejects(new OpenAICompatibleProvider(null).stream({ model: "m", system: "s", messages: [], tools: [], maxTokens: 10 }), /openai_compatible.* not configured/);
 });

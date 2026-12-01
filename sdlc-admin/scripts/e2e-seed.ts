@@ -47,7 +47,7 @@ export async function seedE2E(env: NodeJS.ProcessEnv = process.env): Promise<See
     user = (await pool.query<{ id: string; org_id: string }>("SELECT id, org_id FROM users WHERE id = $1", [created.id])).rows[0];
   }
   // A known password, a verified address and admin rights, whatever earlier runs left behind.
-  await pool.query("UPDATE users SET password_hash = $2, email_verified = true, is_active = true, role = 'org_admin' WHERE id = $1", [
+  await pool.query("UPDATE users SET password_hash = $2, email_verified = true, is_active = true, role = 'super_admin' WHERE id = $1", [
     user.id,
     await hashPassword(password),
   ]);

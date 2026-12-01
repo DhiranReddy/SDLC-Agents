@@ -114,7 +114,11 @@ function parseArguments(raw: string): unknown {
 }
 
 /** Builds the response from a Chat Completions SSE stream, joining tool-call argument chunks by index. */
-export async function readCompletionStream(body: ReadableStream<Uint8Array>, turn: Pick<ModelTurn, "onTextDelta" | "onTextBlock">): Promise<ModelResponse> {
+export async function readCompletionStream(
+  body: ReadableStream<Uint8Array>,
+  turn: Pick<ModelTurn, "onTextDelta" | "onTextBlock">,
+  providerName = "Azure OpenAI",
+): Promise<ModelResponse> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
@@ -135,7 +139,7 @@ export async function readCompletionStream(body: ReadableStream<Uint8Array>, tur
     } catch {
       return;
     }
-    if (chunk.error) throw new AppError(502, `Azure OpenAI stream failed: ${chunk.error.message ?? "unknown error"}`);
+    if (chunk.error) throw new AppError(502, `${providerName} stream failed: ${chunk.error.message ?? "unknown error"}`);
     if (chunk.usage) {
       usage.input_tokens = chunk.usage.prompt_tokens ?? 0;
       usage.output_tokens = chunk.usage.completion_tokens ?? 0;
@@ -180,7 +184,7 @@ export async function readCompletionStream(body: ReadableStream<Uint8Array>, tur
   await reader.cancel().catch(() => undefined);
 
   const content: ModelResponse["content"] = [];
-  if (finish === "content_filter") text += `${text ? "\n\n" : ""}(The response was blocked by the Azure OpenAI content filter.)`;
+  if (finish === "content_filter") text += `${text ? "\n\n" : ""}(The response was blocked by the ${providerName} content filter.)`;
   if (text) content.push({ type: "text", text });
   for (const [index, call] of [...calls.entries()].sort(([a], [b]) => a - b)) {
     content.push({ type: "tool_use", id: call.id || `call_${index}`, name: call.name, input: parseArguments(call.arguments) });
@@ -189,7 +193,7 @@ export async function readCompletionStream(body: ReadableStream<Uint8Array>, tur
   return { content, stop_reason: stop, usage };
 }
 
-async function errorMessage(response: Response): Promise<string> {
+export async function errorMessage(response: Response): Promise<string> {
   const body = await response.text().catch(() => "");
   try {
     const parsed = JSON.parse(body) as { error?: { message?: string } };

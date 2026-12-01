@@ -2,12 +2,12 @@ import type { FastifyInstance } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
 import { authenticate, currentUser, requireRole } from "../auth/middleware.js";
-import { developerRoles } from "../models.js";
-import { cancelRun, getRun, listRunEvents, listRuns, raisePullRequest, startFix } from "../runs/service.js";
+import { memberRoles, pullRequestRoles, pushRoles } from "../models.js";
+import { cancelRun, closePullRequest, getRun, listRunEvents, listRuns, pushPreparedRun, raisePullRequest, startFix } from "../runs/service.js";
 import { bearer, errorResponse } from "./auth.js";
 
 const TAG = "Fix runs";
-const runStatuses = ["queued", "cloning", "preparing", "fixing", "verifying", "pushing", "needs_input", "ready_for_test", "failed", "cancelled", "pr_raised", "merged", "closed"] as const;
+const runStatuses = ["queued", "cloning", "preparing", "fixing", "verifying", "pushing", "needs_input", "prepared", "ready_for_test", "failed", "cancelled", "pr_raised", "merged", "closed"] as const;
 const runParams = z.object({ run_id: z.string().uuid() });
 
 const checkOut = z.object({
@@ -39,6 +39,12 @@ const runOut = z.object({
   error: z.string().nullable(),
   usage: z.object({ input_tokens: z.number(), output_tokens: z.number() }),
   chat_session_id: z.string().uuid().nullable(),
+  requested_by_id: z.string().uuid().nullable(),
+  requested_by: z.object({ email: z.string(), name: z.string().nullable() }).nullable(),
+  pushed_by_email: z.string().nullable(),
+  pr_raised_by_email: z.string().nullable(),
+  pr_closed_by_email: z.string().nullable(),
+  has_saved_fix: z.boolean(),
   created_at: z.string(),
   started_at: z.string().nullable(),
   finished_at: z.string().nullable(),
@@ -69,10 +75,11 @@ export async function runRoutes(fastify: FastifyInstance): Promise<void> {
   });
 
   app.post("/runs", {
-    preHandler: requireRole(developerRoles),
+    preHandler: requireRole(memberRoles),
     schema: {
       tags: [TAG],
       summary: "Start a fix directly (the chat agent uses the same operation)",
+      description: "Any team member. Contributors' fixes stop at status `prepared` (checked and saved, not pushed); a Solution developer or Super admin pushes them with POST /runs/{id}/push.",
       security: bearer,
       body: z.object({
         project_id: z.string().uuid(),
@@ -111,18 +118,43 @@ export async function runRoutes(fastify: FastifyInstance): Promise<void> {
   }, async (request) => ({ items: await listRunEvents(currentUser(request).org_id, request.params.run_id, request.query.after_id) }));
 
   app.post("/runs/:run_id/cancel", {
-    preHandler: requireRole(developerRoles),
-    schema: { tags: [TAG], summary: "Cancel a run in progress", security: bearer, params: runParams, response: { 200: runOut, 404: errorResponse, 409: errorResponse } },
+    preHandler: requireRole(memberRoles),
+    schema: { tags: [TAG], summary: "Cancel a run in progress", description: "Contributors can cancel only their own runs.", security: bearer, params: runParams, response: { 200: runOut, 403: errorResponse, 404: errorResponse, 409: errorResponse } },
   }, async (request) => cancelRun(currentUser(request), request.params.run_id));
 
+  app.post("/runs/:run_id/push", {
+    preHandler: requireRole(pushRoles),
+    schema: {
+      tags: [TAG],
+      summary: "Push a fix a contributor prepared (by run id)",
+      description: "Solution developer or Super admin. Re-applies the saved, checked change to a fresh clone and pushes the feature branch; the AI does not run again.",
+      security: bearer,
+      params: runParams,
+      response: { 200: runOut, 403: errorResponse, 404: errorResponse, 409: errorResponse },
+    },
+  }, async (request) => pushPreparedRun(currentUser(request), request.params.run_id));
+
   app.post("/runs/:run_id/pull-request", {
-    preHandler: requireRole(developerRoles),
+    preHandler: requireRole(pullRequestRoles),
     schema: {
       tags: [TAG],
       summary: "Raise the pull request into the base branch (one click, after testing)",
+      description: "Super admin only.",
       security: bearer,
       params: runParams,
       response: { 200: z.object({ pr_url: z.string(), pr_number: z.number().nullable(), already_raised: z.boolean() }), 404: errorResponse, 409: errorResponse },
     },
   }, async (request) => raisePullRequest(currentUser(request), request.params.run_id));
+
+  app.post("/runs/:run_id/close-pull-request", {
+    preHandler: requireRole(pullRequestRoles),
+    schema: {
+      tags: [TAG],
+      summary: "Close (abandon) a pull request SDLC Agent raised, without merging",
+      description: "Super admin only, and only for pull requests raised by SDLC Agent for this team. The branch is kept.",
+      security: bearer,
+      params: runParams,
+      response: { 200: runOut, 403: errorResponse, 404: errorResponse, 409: errorResponse },
+    },
+  }, async (request) => closePullRequest(currentUser(request), request.params.run_id));
 }

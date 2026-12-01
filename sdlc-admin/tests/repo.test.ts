@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { execFile as execFileCallback } from "node:child_process";
-import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import test from "node:test";
-import { cloneRepository, createBranch, diffStats, pushBranch, PushRefused, stageAndCommit, workingTreeChanges } from "../src/repo.js";
+import { applyPatch, cloneRepository, createBranch, diffStats, discardChanges, exportPatch, pushBranch, PushRefused, stageAndCommit, workingTreeChanges } from "../src/repo.js";
 
 const execFile = promisify(execFileCallback);
 const root = (origin: string) => path.dirname(origin);
@@ -55,4 +55,24 @@ test("feature branches are pushed from the base branch; protected branches and l
     pushBranch(checkout, origin, "ai-fix/BUG-2-key", { base: "dev" }),
     (error: unknown) => error instanceof PushRefused && error.message.includes("secret scan") && !error.message.includes("AKIAIOSFODNN7EXAMPLE"),
   );
+});
+
+test("a saved fix patch re-applies edits, new files and deletions to a fresh checkout, and refuses a conflicting tree", async () => {
+  const { checkout } = await fixture();
+  await writeFile(path.join(checkout, "app.py"), "def add(a, b):\n    return a + b\n");
+  await writeFile(path.join(checkout, "test_app.py"), "from app import add\n\ndef test_add():\n    assert add(1, 2) == 3\n");
+  const patch = await exportPatch(checkout);
+  await discardChanges(checkout);
+  assert.deepEqual(await workingTreeChanges(checkout), []);
+
+  const scratch = path.join(root(checkout), "resume.patch");
+  assert.equal(await applyPatch(checkout, patch, scratch), true);
+  assert.equal((await readFile(path.join(checkout, "app.py"), "utf8")).replace(/\r\n/g, "\n"), "def add(a, b):\n    return a + b\n");
+  assert.match(await readFile(path.join(checkout, "test_app.py"), "utf8"), /def test_add/);
+
+  await discardChanges(checkout);
+  await writeFile(path.join(checkout, "app.py"), "something else entirely\n");
+  assert.equal(await applyPatch(checkout, patch, scratch), false);
+  assert.equal(await readFile(path.join(checkout, "app.py"), "utf8"), "something else entirely\n");
+  await rm(scratch, { force: true });
 });

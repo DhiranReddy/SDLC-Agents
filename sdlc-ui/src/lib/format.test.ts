@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatStatus, relativeTime, shortAge } from "./format";
+import { formatMinutes, formatStatus, relativeTime, shortAge } from "./format";
 
 const now = Date.parse("2026-06-15T12:00:00Z");
 const ago = (seconds: number) => new Date(now - seconds * 1000).toISOString();
@@ -26,5 +26,16 @@ describe("format helpers", () => {
     expect(shortAge(ago(3 * 3600), now)).toBe("3h ago");
     expect(shortAge(ago(4 * 86_400), now)).toBe("4d ago");
     expect(shortAge(ago(15 * 86_400), now)).toBe("2w ago");
+  });
+
+  it("formatMinutes shows minutes, hours and days and a dash for missing values", () => {
+    expect(formatMinutes(null)).toBe("—");
+    expect(formatMinutes(-1)).toBe("—");
+    expect(formatMinutes(0)).toBe("0m");
+    expect(formatMinutes(44.6)).toBe("45m");
+    expect(formatMinutes(60)).toBe("1h");
+    expect(formatMinutes(125)).toBe("2h 5m");
+    expect(formatMinutes(1440)).toBe("1d");
+    expect(formatMinutes(1440 + 4 * 60 + 30)).toBe("1d 4h");
   });
 });

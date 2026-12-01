@@ -1,6 +1,6 @@
 import { settings } from "../config.js";
 import { badRequest } from "../errors.js";
-import { AZURE_PREFIX, azureDeployments, parseModelId, type ProviderId } from "../agent/providers/index.js";
+import { AZURE_PREFIX, azureDeployments, OPENAI_COMPATIBLE_PREFIX, openAICompatibleModels, parseModelId, type ProviderId } from "../agent/providers/index.js";
 
 export interface ToolGroup {
   id: string;
@@ -13,7 +13,7 @@ export interface ToolGroup {
 /** Capabilities of the built-in sdlc-platform MCP server, grouped so users can switch them on and off per chat. */
 export const TOOL_GROUPS: ToolGroup[] = [
   { id: "tickets", label: "Tickets", description: "Read Jira and Azure Boards tickets", tools: ["get_ticket"] },
-  { id: "fixes", label: "Fix runs", description: "Start, track and cancel fixes; raise pull requests", tools: ["propose_plan", "start_fix", "get_run_status", "list_my_runs", "raise_pull_request", "cancel_fix"] },
+  { id: "fixes", label: "Fix runs", description: "Start, track and cancel fixes; push prepared fixes; prepare pull request approval; close pull requests", tools: ["propose_plan", "start_fix", "get_run_status", "list_my_runs", "push_prepared_fix", "raise_pull_request", "close_pull_request", "cancel_fix"] },
   { id: "projects", label: "Projects", description: "List projects, browse repositories and onboard new ones", tools: ["list_projects", "get_project", "list_repositories", "onboard_project", "connect_ticket_system"] },
   { id: "accounts", label: "Accounts", description: "Check and connect GitHub, Azure DevOps and Atlassian", tools: ["list_connections", "connect_account"] },
   { id: "notifications", label: "Notifications", description: "Manage Slack, Teams and email updates", tools: ["list_notification_channels", "add_notification_channel", "test_notification_channel"] },
@@ -59,25 +59,37 @@ function deploymentLabel(deployment: string): string {
   return words.join(" ");
 }
 
-/** "claude-opus-5" -> "Claude Opus 5", "claude-sonnet-4-5" -> "Claude Sonnet 4.5", "azure:gpt-4o" -> "GPT-4o (Azure)" */
-export function modelLabel(id: string): string {
+/** "nvidia/nemotron-3.5-super-vl-120b-a12b" -> "nemotron-3.5-super-vl-120b-a12b": the id after the vendor prefix. */
+function catalogLabel(model: string): string {
+  return model.slice(model.lastIndexOf("/") + 1);
+}
+
+/**
+ * "claude-opus-5" -> "Claude Opus 5", "claude-sonnet-4-5" -> "Claude Sonnet 4.5", "azure:gpt-4o" -> "GPT-4o (Azure)",
+ * "oc:nvidia/nemotron-x" -> "nemotron-x (NVIDIA)" with openai_compatible.name = NVIDIA
+ */
+export function modelLabel(id: string, compatibleName = settings.OPENAI_COMPATIBLE_NAME): string {
   const { provider, model } = parseModelId(id);
+  if (provider === "openai_compatible") return `${catalogLabel(model)} (${compatibleName})`;
   return provider === "azure_openai" ? `${deploymentLabel(model)} (Azure)` : anthropicLabel(model);
 }
 
 /**
- * Models offered in chat: ANTHROPIC_MODEL (the default) and ANTHROPIC_CHAT_MODELS, listed even without an API key,
- * then each Azure OpenAI deployment as `azure:<deployment>` when Azure OpenAI is fully configured.
+ * Models offered in chat: the default (AGENT_CHAT_MODEL, else ANTHROPIC_MODEL) and ANTHROPIC_CHAT_MODELS, listed even
+ * without an API key, then each Azure OpenAI deployment as `azure:<deployment>` when Azure OpenAI is fully configured and
+ * each OpenAI-compatible model as `oc:<model>` when that provider is fully configured.
  */
 export function chatModels(
-  defaultModel = settings.ANTHROPIC_MODEL,
+  defaultModel = settings.AGENT_CHAT_MODEL ?? settings.ANTHROPIC_MODEL,
   extra: string[] = settings.ANTHROPIC_CHAT_MODELS,
   deployments: string[] = azureDeployments(),
+  compatible: string[] = openAICompatibleModels(),
 ): ChatModel[] {
   const ids = [
     defaultModel,
-    ...extra.map((item) => item.trim()).filter((item) => item && !item.startsWith(AZURE_PREFIX)),
+    ...extra.map((item) => item.trim()).filter((item) => item && !item.startsWith(AZURE_PREFIX) && !item.startsWith(OPENAI_COMPATIBLE_PREFIX)),
     ...deployments.map((item) => item.trim()).filter(Boolean).map((item) => `${AZURE_PREFIX}${item}`),
+    ...compatible.map((item) => item.trim()).filter(Boolean).map((item) => `${OPENAI_COMPATIBLE_PREFIX}${item}`),
   ];
   return [...new Set(ids)].map((id) => ({ id, label: modelLabel(id), is_default: id === defaultModel, provider: parseModelId(id).provider }));
 }

@@ -3,7 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useLayoutEffect, useRef } from "react";
 import { useTheme } from "next-themes";
-import { Cable, FolderGit2, FolderKanban, FolderPlus, LayoutDashboard, LogOut, MessageSquareText, Moon, Settings, Sun, Workflow } from "lucide-react";
+import { Activity, Cable, FolderGit2, FolderKanban, FolderPlus, LayoutDashboard, LogOut, MessageSquareText, Moon, Settings, Sun, Workflow } from "lucide-react";
 import type { Project, Run } from "@/lib/api";
 import {
   Command,
@@ -24,15 +24,18 @@ const pages = [
   { label: "Projects", icon: FolderKanban, href: "/projects" },
   { label: "Integrations", icon: Cable, href: "/integrations" },
   { label: "Fix runs", icon: Workflow, href: "/runs" },
+  { label: "Activity", icon: Activity, href: "/activity" },
   { label: "Settings", icon: Settings, href: "/settings" },
 ];
 
-export function CommandPalette({ open, onOpenChange, projects, runs, onSignOut }: {
+export function CommandPalette({ open, onOpenChange, projects, runs, onSignOut, canOnboard = false, canViewActivity = false }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   projects: Project[];
   runs: Run[];
   onSignOut: () => void;
+  canOnboard?: boolean;
+  canViewActivity?: boolean;
 }) {
   const router = useRouter();
   const { resolvedTheme, setTheme } = useTheme();
@@ -62,7 +65,7 @@ export function CommandPalette({ open, onOpenChange, projects, runs, onSignOut }
       <CommandList className="max-h-[420px]">
         <CommandEmpty>No results found.</CommandEmpty>
         <CommandGroup heading="Go to">
-          {pages.map((page) => (
+          {pages.filter((page) => canViewActivity || page.href !== "/activity").map((page) => (
             <CommandItem key={page.href} value={`page ${page.label}`} onSelect={() => run(() => router.push(page.href))}>
               <page.icon /> {page.label}
             </CommandItem>
@@ -98,7 +101,7 @@ export function CommandPalette({ open, onOpenChange, projects, runs, onSignOut }
         )}
         <CommandSeparator />
         <CommandGroup heading="Actions">
-          <CommandItem value="action connect repository" onSelect={() => run(() => router.push("/onboarding"))}><FolderPlus /> Connect a repository</CommandItem>
+          {canOnboard && <CommandItem value="action onboard projects connect repository" onSelect={() => run(() => router.push("/onboarding?step=1"))}><FolderPlus /> Onboard projects</CommandItem>}
           <CommandItem value="action toggle theme dark light" onSelect={() => run(() => setTheme(resolvedTheme === "dark" ? "light" : "dark"))}>
             {resolvedTheme === "dark" ? <Sun /> : <Moon />} Switch to {resolvedTheme === "dark" ? "light" : "dark"} theme
           </CommandItem>

@@ -13,20 +13,21 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { EmptyBlock, IconTile, isActiveRun, Page, PageHeader, RunBadge, runTone } from "../../components/ui";
 import { useWorkspace } from "../../components/workspace-shell";
 
-type Filter = "all" | "active" | "attention" | "needs_input" | "ready_for_test" | "done" | "failed";
+type Filter = "all" | "active" | "attention" | "needs_input" | "prepared" | "ready_for_test" | "done" | "failed";
 
 const filters: Array<{ id: Filter; label: string; match: (run: Run) => boolean }> = [
   { id: "all", label: "All", match: () => true },
   { id: "active", label: "In progress", match: (run) => isActiveRun(run.status) },
   { id: "attention", label: "Waiting on you", match: (run) => run.status === "needs_input" || run.status === "ready_for_test" },
   { id: "needs_input", label: "Needs input", match: (run) => run.status === "needs_input" },
+  { id: "prepared", label: "Waiting for push", match: (run) => run.status === "prepared" },
   { id: "ready_for_test", label: "Ready to test", match: (run) => run.status === "ready_for_test" },
   { id: "done", label: "PR raised", match: (run) => run.status === "pr_raised" || run.status === "merged" },
   { id: "failed", label: "Failed", match: (run) => run.status === "failed" },
 ];
 
 export default function RunsPage() {
-  const { runs } = useWorkspace();
+  const { user, runs } = useWorkspace();
   const [filter, setFilter] = useState<Filter>("all");
   const [query, setQuery] = useState("");
 
@@ -43,7 +44,7 @@ export default function RunsPage() {
   const visible = useMemo(() => {
     const match = filters.find((item) => item.id === filter)?.match ?? (() => true);
     const needle = query.trim().toLowerCase();
-    return runs.filter((run) => match(run) && (!needle || `${run.ticket.id} ${run.ticket.title} ${run.project_name} ${run.branch ?? ""}`.toLowerCase().includes(needle)));
+    return runs.filter((run) => match(run) && (!needle || `${run.id} ${run.ticket.id} ${run.ticket.title} ${run.project_name} ${run.branch ?? ""} ${run.requested_by?.name ?? ""} ${run.requested_by?.email ?? ""}`.toLowerCase().includes(needle)));
   }, [runs, filter, query]);
 
   return (
@@ -80,7 +81,7 @@ export default function RunsPage() {
             </Tabs>
             <InputGroup className="h-9 bg-card xl:max-w-72">
               <InputGroupAddon><Search /></InputGroupAddon>
-              <InputGroupInput value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search ticket, project or branch" aria-label="Search runs" />
+              <InputGroupInput value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search ticket, project, branch, person or run ID" aria-label="Search runs" />
             </InputGroup>
           </div>
 
@@ -95,7 +96,10 @@ export default function RunsPage() {
                       <IconTile icon={Ticket} tone={runTone(run.status)} />
                       <span className="min-w-0 flex-1">
                         <span className="block truncate text-sm font-medium">{run.ticket.id} · {run.ticket.title}</span>
-                        <span className="block truncate text-xs text-muted-foreground">{run.project_name} · <span className="font-mono">{run.branch ?? `from ${run.base_branch}`}</span></span>
+                        <span className="block truncate text-xs text-muted-foreground">
+                          {run.project_name} · <span className="font-mono">{run.branch ?? `from ${run.base_branch}`}</span>
+                          {run.requested_by && <> · by {run.requested_by_id === user.id ? "you" : run.requested_by.name ?? run.requested_by.email}</>}
+                        </span>
                       </span>
                       <RunBadge status={run.status} className="hidden sm:inline-flex" />
                       <Tooltip>

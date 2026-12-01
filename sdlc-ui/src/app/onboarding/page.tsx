@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import type { LucideIcon } from "lucide-react";
@@ -7,36 +8,37 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUpRight,
-  Bell,
   Check,
   CircleCheck,
+  CircleX,
   Cloud,
   FolderGit2,
   GitBranch,
   Info,
   Link2,
   Lock,
-  Mail,
-  MessageSquare,
+  MessageSquareText,
   PanelsTopLeft,
-  Send,
+  Plus,
   ShieldCheck,
   Ticket,
   TriangleAlert,
-  Users,
+  UserPlus,
+  X,
 } from "lucide-react";
 import { toast } from "sonner";
 import {
   api,
   type AccessibleRepository,
-  type ChannelKind,
   type Connection,
   type ConnectionProvider,
+  type CurrentUser,
   type Project,
   type RepositoryProvider,
   type TicketProvider,
 } from "@/lib/api";
 import { providerName } from "@/lib/format";
+import { roleLabel, type CreatedInvite } from "@/lib/team-api";
 import { cn } from "@/lib/utils";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -48,6 +50,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { GitHubMark } from "../components/brand-marks";
+import { InviteForm, InviteLink } from "../components/invite-form";
 import { RepositoryPicker } from "../components/repository-picker";
 import { Logo, LogoMark } from "../components/ui";
 
@@ -56,73 +59,118 @@ const repoProviders: Array<{ id: RepositoryProvider; label: string }> = [
   { id: "azure_devops", label: "Azure DevOps" },
 ];
 
-const notificationProviders: Array<{ id: ChannelKind; label: string; icon: LucideIcon }> = [
-  { id: "slack", label: "Slack", icon: MessageSquare },
-  { id: "teams", label: "Microsoft Teams", icon: Users },
-  { id: "outlook", label: "Outlook email", icon: Mail },
-  { id: "gmail", label: "Gmail", icon: Mail },
-];
-
-const steps = ["Repository", "Tickets", "Updates"] as const;
+/** "Sign in" is always done by the time this page loads; steps 1–3 follow it. */
+const steps = ["Sign in", "Repositories", "Tickets", "Team"] as const;
+const LAST_STEP = 3;
 
 const message = (reason: unknown) => (reason instanceof Error ? reason.message : String(reason));
 
+/** Comparable form of a repository URL (case, trailing slash and ".git" ignored). */
+const normalizeUrl = (url: string) => url.trim().toLowerCase().replace(/\.git$/, "").replace(/\/+$/, "");
+
+type OnboardStatus = "idle" | "onboarding" | "done" | "error";
+
+interface Selection {
+  provider: RepositoryProvider;
+  repo: AccessibleRepository;
+  projectName: string;
+  baseBranch: string;
+  /** null while loading; empty when the branches couldn't be listed (the base branch is typed instead). */
+  branches: string[] | null;
+  status: OnboardStatus;
+  error?: string;
+  project?: Project;
+}
+
+function manualRepository(url: string): AccessibleRepository {
+  const clean = url.trim().replace(/\.git$/, "").replace(/\/+$/, "");
+  const parts = clean.split("/").filter(Boolean);
+  const name = parts.at(-1) ?? clean;
+  return {
+    full_name: parts.length >= 2 ? `${parts.at(-2)}/${name}` : name,
+    url: url.trim(),
+    default_branch: null,
+    private: false,
+    organization: null,
+    description: null,
+    language: null,
+    updated_at: null,
+    can_push: null,
+    archived: false,
+  };
+}
+
 export default function OnboardingPage() {
   const router = useRouter();
+  const [user, setUser] = useState<CurrentUser | null>(null);
   const [step, setStep] = useState(1);
   const [connections, setConnections] = useState<Connection[]>([]);
+  const [projects, setProjects] = useState<Project[]>([]);
   const [provider, setProvider] = useState<RepositoryProvider>("github");
   const [repositories, setRepositories] = useState<AccessibleRepository[]>([]);
   const [repoMeta, setRepoMeta] = useState<{ truncated: boolean; manage_access_url: string | null }>({ truncated: false, manage_access_url: null });
   const [reposLoading, setReposLoading] = useState(false);
   const [reposError, setReposError] = useState("");
   const [reloadKey, setReloadKey] = useState(0);
-  const [selectedRepo, setSelectedRepo] = useState<AccessibleRepository | null>(null);
+  const [selection, setSelection] = useState<Selection[]>([]);
   const [useManualUrl, setUseManualUrl] = useState(false);
   const [manualUrl, setManualUrl] = useState("");
-  const [branches, setBranches] = useState<string[]>([]);
-  const [branchesLoading, setBranchesLoading] = useState(false);
-  const [projectName, setProjectName] = useState("");
-  const [description, setDescription] = useState("");
-  const [baseBranch, setBaseBranch] = useState("");
-  const [project, setProject] = useState<Project | null>(null);
+  const [ticketProjectId, setTicketProjectId] = useState("");
   const [ticketProvider, setTicketProvider] = useState<TicketProvider>("jira");
   const [ticketKey, setTicketKey] = useState("");
   const [jiraSite, setJiraSite] = useState("");
-  const [channelKind, setChannelKind] = useState<ChannelKind>("slack");
-  const [channelName, setChannelName] = useState("Slack");
-  const [channelTarget, setChannelTarget] = useState("");
+  const [invites, setInvites] = useState<CreatedInvite[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
+  const canOnboard = user?.permissions.onboard_projects ?? false;
   const providerConnection = useMemo(
     () => connections.find((connection) => connection.provider === provider),
     [connections, provider],
   );
   const ticketConnectionProvider: ConnectionProvider = ticketProvider === "jira" ? "atlassian" : "azure_devops";
   const ticketConnected = connections.some((connection) => connection.provider === ticketConnectionProvider);
-  const repositoryUrl = (useManualUrl ? manualUrl : selectedRepo?.url ?? "").trim();
+  const ticketProject = projects.find((item) => item.id === ticketProjectId) ?? null;
+  const onboardedUrls = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const project of projects) map[normalizeUrl(project.repository.url)] = "Already onboarded";
+    return map;
+  }, [projects]);
+  const unavailable = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const repo of repositories) {
+      const done = selection.find((item) => item.repo.url === repo.url && item.status === "done");
+      if (!done && onboardedUrls[normalizeUrl(repo.url)]) map[repo.url] = onboardedUrls[normalizeUrl(repo.url)];
+    }
+    return map;
+  }, [repositories, onboardedUrls, selection]);
+  const pending = selection.filter((item) => item.status !== "done");
+  const onboarded = selection.filter((item) => item.status === "done");
+  const onboarding = selection.some((item) => item.status === "onboarding");
+  const missingBranch = pending.some((item) => !item.baseBranch.trim() || item.branches === null);
 
   useEffect(() => {
     let active = true;
     const params = new URLSearchParams(window.location.search);
     const requestedStep = Number(params.get("step"));
-    if (requestedStep >= 1 && requestedStep <= 3) setStep(requestedStep);
+    if (requestedStep >= 1 && requestedStep <= LAST_STEP) setStep(requestedStep);
     const requestedProvider = params.get("provider");
     if (requestedProvider === "github" || requestedProvider === "azure_devops") setProvider(requestedProvider);
     void (async () => {
       try {
-        await api.me();
+        const me = await api.me();
         const [accountResult, projectResult] = await Promise.all([api.connections(), api.projects()]);
         if (!active) return;
+        setUser(me);
         setConnections(accountResult.items);
-        const existingProject = projectResult.items.find((item) => item.id === params.get("project_id"));
-        if (existingProject) setProject(existingProject);
+        setProjects(projectResult.items);
+        const requestedProject = projectResult.items.find((item) => item.id === params.get("project_id"));
+        setTicketProjectId(requestedProject?.id ?? projectResult.items.find((item) => !item.ticket_system)?.id ?? projectResult.items[0]?.id ?? "");
         const connected = params.get("connected");
         if (connected) {
           toast.success(`${providerName[connected] ?? connected} connected`, {
-            description: connected === "github" || connected === "azure_devops" ? "Pick a repository below." : "You can finish linking now.",
+            description: connected === "github" || connected === "azure_devops" ? "Pick the repositories to onboard below." : "You can finish linking now.",
           });
           if (connected === "github" || connected === "azure_devops") setProvider(connected);
         }
@@ -145,9 +193,7 @@ export default function OnboardingPage() {
   }, [router]);
 
   useEffect(() => {
-    setSelectedRepo(null);
-    setBranches([]);
-    if (!providerConnection) {
+    if (!providerConnection || !canOnboard) {
       setRepositories([]);
       return;
     }
@@ -169,45 +215,72 @@ export default function OnboardingPage() {
     return () => {
       active = false;
     };
-  }, [provider, providerConnection, reloadKey]);
+  }, [provider, providerConnection, canOnboard, reloadKey]);
 
-  const loadBranches = useCallback(async (url: string, preferred: string | null) => {
-    setBranchesLoading(true);
+  const updateSelection = useCallback((url: string, change: Partial<Selection>) => {
+    setSelection((list) => list.map((item) => (item.repo.url === url ? { ...item, ...change } : item)));
+  }, []);
+
+  const loadBranches = useCallback(async (repoProvider: RepositoryProvider, repo: AccessibleRepository) => {
     try {
-      const result = await api.branches(provider, url);
-      setBranches(result.items);
-      setBaseBranch(preferred && result.items.includes(preferred) ? preferred : result.default_branch ?? result.items[0] ?? "");
+      const result = await api.branches(repoProvider, repo.url);
+      const preferred = result.default_branch ?? repo.default_branch;
+      setSelection((list) => list.map((item) => (item.repo.url === repo.url
+        ? { ...item, branches: result.items, baseBranch: item.baseBranch && result.items.includes(item.baseBranch) ? item.baseBranch : preferred && result.items.includes(preferred) ? preferred : result.items[0] ?? preferred ?? "" }
+        : item)));
     } catch {
       // Fall back to typing the branch; the server verifies it when the project is saved.
-      setBranches([]);
-      setBaseBranch(preferred ?? "main");
-    } finally {
-      setBranchesLoading(false);
+      setSelection((list) => list.map((item) => (item.repo.url === repo.url ? { ...item, branches: [], baseBranch: item.baseBranch || repo.default_branch || "main" } : item)));
     }
-  }, [provider]);
+  }, []);
 
-  function chooseRepository(repository: AccessibleRepository) {
-    setSelectedRepo(repository);
+  function addRepository(repo: AccessibleRepository, repoProvider = provider) {
     setError("");
-    setProjectName(repository.full_name.split("/").at(-1) || repository.full_name);
-    setDescription(repository.description ?? "");
-    setBaseBranch(repository.default_branch ?? "");
-    void loadBranches(repository.url, repository.default_branch);
+    setSelection((list) => [...list, {
+      provider: repoProvider,
+      repo,
+      projectName: repo.full_name.split("/").at(-1) || repo.full_name,
+      baseBranch: repo.default_branch ?? "",
+      branches: null,
+      status: "idle",
+    }]);
+    void loadBranches(repoProvider, repo);
   }
 
-  function manualUrlChanged(value: string) {
-    setManualUrl(value);
-    setBranches([]);
-    const name = value.trim().replace(/\.git$/, "").split("/").filter(Boolean).at(-1);
-    if (name && !name.includes(":")) setProjectName(name);
+  function toggleRepository(repo: AccessibleRepository) {
+    const existing = selection.find((item) => item.repo.url === repo.url);
+    if (existing) {
+      if (existing.status === "done" || existing.status === "onboarding") return;
+      setSelection((list) => list.filter((item) => item.repo.url !== repo.url));
+    } else {
+      addRepository(repo);
+    }
+  }
+
+  function addManualRepository() {
+    const url = manualUrl.trim();
+    if (!/^https?:\/\/\S+$/i.test(url)) {
+      setError(`Enter the full repository URL, e.g. ${provider === "github" ? "https://github.com/acme/payments" : "https://dev.azure.com/acme/Payments/_git/api"}.`);
+      return;
+    }
+    if (selection.some((item) => normalizeUrl(item.repo.url) === normalizeUrl(url))) {
+      setError("That repository is already selected.");
+      return;
+    }
+    if (onboardedUrls[normalizeUrl(url)]) {
+      setError("That repository is already onboarded in this team.");
+      return;
+    }
+    addRepository(manualRepository(url));
+    setManualUrl("");
   }
 
   async function connectAccount(account: ConnectionProvider, returnStep = step) {
     setBusy(true);
     setError("");
     try {
-      const returnPath = returnStep === 2 && project
-        ? `/onboarding?step=2&project_id=${project.id}`
+      const returnPath = returnStep === 2 && ticketProjectId
+        ? `/onboarding?step=2&project_id=${ticketProjectId}`
         : `/onboarding?step=${returnStep}`;
       const result = await api.authorizeConnection(account, returnPath);
       window.location.assign(result.authorize_url);
@@ -217,75 +290,78 @@ export default function OnboardingPage() {
     }
   }
 
-  async function createProject(event: React.FormEvent<HTMLFormElement>) {
+  async function onboardSelected(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!repositoryUrl) {
-      setError("Choose a repository first.");
+    if (!pending.length) {
+      if (onboarded.length) goToStep(2);
+      else setError("Choose at least one repository.");
       return;
     }
-    const branch = baseBranch.trim();
-    if (!branch) {
-      setError("Choose the base branch fixes should start from.");
+    if (missingBranch) {
+      setError("Choose the base branch for every selected repository.");
       return;
     }
     setBusy(true);
     setError("");
-    try {
-      const result = await api.onboardProject({
-        project_name: projectName.trim() || repositoryUrl.split("/").at(-1) || "My project",
-        description: description.trim() || undefined,
-        provider,
-        repository_url: repositoryUrl,
-        branches: [branch],
-        default_branch: branch,
-      });
-      setProject(result);
-      setStep(2);
-      toast.success(`${result.name} is connected${result.run_config.stack ? ` · detected ${result.run_config.stack}` : ""}.`);
-    } catch (reason) {
-      setError(message(reason));
-    } finally {
-      setBusy(false);
+    const created: Project[] = [];
+    let failed = 0;
+    // One request per repository, in order, so each one reports its own result.
+    for (const item of pending) {
+      updateSelection(item.repo.url, { status: "onboarding", error: undefined });
+      const branch = item.baseBranch.trim();
+      try {
+        const project = await api.onboardProject({
+          project_name: item.projectName.trim() || item.repo.full_name.split("/").at(-1) || "My project",
+          description: item.repo.description?.trim() || undefined,
+          provider: item.provider,
+          repository_url: item.repo.url,
+          branches: [branch],
+          default_branch: branch,
+        });
+        created.push(project);
+        updateSelection(item.repo.url, { status: "done", project });
+      } catch (reason) {
+        failed += 1;
+        updateSelection(item.repo.url, { status: "error", error: message(reason) });
+      }
     }
+    if (created.length) {
+      setProjects((list) => [...list, ...created]);
+      setTicketProjectId((current) => (created.some((project) => project.id === current) ? current : created[0].id));
+    }
+    if (created.length && !failed) toast.success(created.length === 1 ? `${created[0].name} is onboarded.` : `${created.length} projects onboarded.`);
+    else if (created.length) toast.warning(`${created.length} onboarded, ${failed} failed. Fix or remove the failed ones and try again.`);
+    else toast.error(failed === 1 ? "The repository could not be onboarded." : "None of the repositories could be onboarded.");
+    setBusy(false);
   }
 
   async function connectTickets(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!project) {
-      setError("Connect a repository before linking a ticket system.");
+    if (!ticketProject) {
+      setError("Onboard a repository before linking a ticket system.");
       return;
     }
     setBusy(true);
     setError("");
     try {
-      await api.connectTicketSystem({
-        project_id: project.id,
+      const linkedSystem = await api.connectTicketSystem({
+        project_id: ticketProject.id,
         provider: ticketProvider,
         project_key: ticketKey.trim(),
         ...(ticketProvider === "jira" && jiraSite.trim() ? { jira_site: jiraSite.trim() } : {}),
       });
-      setStep(3);
-      toast.success(`${providerName[ticketProvider]} is linked to ${project.name}.`);
+      toast.success(`${providerName[ticketProvider]} is linked to ${ticketProject.name}.`);
+      const linked = projects.map((item) => (item.id === ticketProject.id
+        ? { ...item, ticket_system: { provider: linkedSystem.provider, site_url: linkedSystem.site_url, project_key: linkedSystem.project_key } }
+        : item));
+      setProjects(linked);
+      setTicketKey("");
+      const nextProject = onboarded.map((item) => item.project).find((project) => project && !linked.find((entry) => entry.id === project.id)?.ticket_system);
+      if (nextProject) setTicketProjectId(nextProject.id);
+      else goToStep(3);
     } catch (reason) {
       setError(message(reason));
     } finally {
-      setBusy(false);
-    }
-  }
-
-  async function addNotification(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!channelName.trim() || !channelTarget.trim()) {
-      setError("Add a name and destination, or skip this step.");
-      return;
-    }
-    setBusy(true);
-    setError("");
-    try {
-      await api.createChannel({ kind: channelKind, name: channelName.trim(), target: channelTarget.trim(), project_id: project?.id ?? null });
-      router.push("/chat");
-    } catch (reason) {
-      setError(message(reason));
       setBusy(false);
     }
   }
@@ -293,9 +369,12 @@ export default function OnboardingPage() {
   function goToStep(next: number) {
     setError("");
     setStep(next);
+    const params = new URLSearchParams(window.location.search);
+    params.set("step", String(next));
+    window.history.replaceState(null, "", `${window.location.pathname}?${params}`);
   }
 
-  if (loading) {
+  if (loading || !user) {
     return (
       <div className="flex min-h-svh flex-col items-center justify-center gap-4 bg-background text-sm text-muted-foreground" role="status">
         <LogoMark size={40} className="animate-pulse" />
@@ -312,7 +391,7 @@ export default function OnboardingPage() {
         <div className="mx-auto flex h-14 max-w-5xl items-center justify-between px-5 sm:px-8">
           <Logo />
           <Button variant="ghost" size="sm" className="text-muted-foreground" onClick={() => router.push("/chat")}>
-            {project ? "Finish later" : "Skip for now"} <ArrowRight data-icon="inline-end" />
+            {onboarded.length ? "Finish later" : "Skip for now"} <ArrowRight data-icon="inline-end" />
           </Button>
         </div>
       </header>
@@ -320,308 +399,399 @@ export default function OnboardingPage() {
       <div className="mx-auto w-full max-w-2xl px-5 pt-10 pb-16 sm:px-8 sm:pt-14">
         <div className="animate-fade-up">
           <p className="flex items-center gap-2 text-[11px] font-semibold tracking-[0.12em] text-muted-foreground uppercase">
-            <span className="size-1.5 rounded-full bg-brand-accent" /> Set up your workspace
+            <span className="size-1.5 rounded-full bg-brand-accent" /> Set up {user.org.name}
           </p>
           <h1 className="mt-4 text-3xl leading-[1.1] font-semibold tracking-[-0.035em] text-foreground sm:text-4xl">
-            Let&apos;s connect<br /><span className="text-brand-accent">your first project.</span>
+            {canOnboard ? <>Let&apos;s connect<br /><span className="text-brand-accent">your projects.</span></> : <>Welcome to<br /><span className="text-brand-accent">{user.org.name}.</span></>}
           </h1>
           <p className="mt-3 max-w-lg text-[15px] leading-relaxed text-muted-foreground">
-            Pick a repository the agent should work on. Ticket tracking and team updates are optional — you can add them now or later.
+            {canOnboard
+              ? "Pick the repositories the agent should work on. Ticket tracking and inviting your team are optional — you can do them now or later."
+              : `You're signed in as a ${user.role_label}. Projects for this team are onboarded by its Super admins.`}
           </p>
         </div>
 
-        <ol className="mt-10 flex items-center" aria-label={`Setup step ${step} of 3`}>
-          {steps.map((label, index) => {
-            const number = index + 1;
-            const done = step > number;
-            const current = step === number;
-            return (
-              <li className={cn("flex items-center", index < steps.length - 1 && "flex-1")} key={label} aria-current={current ? "step" : undefined}>
-                <span className="flex items-center gap-2.5">
-                  <span
-                    className={cn(
-                      "grid size-7 shrink-0 place-items-center rounded-full border text-xs font-semibold tabular-nums transition-all duration-300",
-                      done && "border-primary bg-primary text-primary-foreground",
-                      current && "border-primary bg-card text-foreground ring-4 ring-primary/10",
-                      !done && !current && "bg-card text-muted-foreground",
-                    )}
-                  >
-                    {done ? <Check className="size-3.5" aria-hidden="true" /> : number}
-                  </span>
-                  <span className={cn("text-sm font-medium", current || done ? "text-foreground" : "text-muted-foreground", !current && "hidden sm:inline")}>{label}</span>
-                </span>
-                {index < steps.length - 1 && (
-                  <span className="mx-3 h-px flex-1 overflow-hidden rounded-full bg-border" aria-hidden="true">
-                    <span className={cn("block h-full bg-primary transition-all duration-500", done ? "w-full" : "w-0")} />
-                  </span>
-                )}
-              </li>
-            );
-          })}
-        </ol>
-
-        <Card className="mt-6 gap-0 py-0 shadow-sm">
-          {step === 1 && (
-            <form onSubmit={createProject}>
-              <StepHeading icon={FolderGit2} title="Choose a repository" description="Public and private repositories from your connected account." />
-              <CardContent className="flex flex-col gap-5 px-5 pb-6 sm:px-6">
-                <ErrorAlert error={error} />
-                <Tabs value={provider} onValueChange={(value) => { setProvider(value as RepositoryProvider); setUseManualUrl(false); setError(""); }}>
-                  <TabsList className="grid h-9! w-full grid-cols-2" aria-label="Repository host">
-                    {repoProviders.map((item) => (
-                      <TabsTrigger value={item.id} key={item.id}>
-                        {item.id === "github" ? <GitHubMark width={13} height={13} /> : <Cloud className="size-3.5" aria-hidden="true" />}
-                        {item.label}
-                        {connections.some((connection) => connection.provider === item.id) && (
-                          <span className="size-1.5 rounded-full bg-success" title="Connected" aria-label="Connected" />
-                        )}
-                      </TabsTrigger>
-                    ))}
-                  </TabsList>
-                </Tabs>
-
-                {providerConnection ? (
-                  <>
-                    <div className="flex items-center gap-3 rounded-lg border bg-muted/40 px-3.5 py-2.5">
-                      <CircleCheck className="size-4 shrink-0 text-success" aria-hidden="true" />
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate text-sm font-medium text-foreground">Connected as {providerConnection.account_name ?? "your account"}</span>
-                        <span className="block text-xs text-muted-foreground">{provider === "github" ? "Private repositories are included." : "Repositories from all your organizations."}</span>
-                      </span>
-                      <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => void connectAccount(provider)}>Switch account</Button>
-                    </div>
-
-                    {useManualUrl ? (
-                      <Field>
-                        <FieldLabel htmlFor="repository-url">Repository URL</FieldLabel>
-                        <Input
-                          id="repository-url"
-                          className="h-9"
-                          placeholder={provider === "github" ? "https://github.com/acme/payments" : "https://dev.azure.com/acme/Payments/_git/api"}
-                          value={manualUrl}
-                          onChange={(event) => manualUrlChanged(event.target.value)}
-                          onBlur={() => { if (manualUrl.trim()) void loadBranches(manualUrl.trim(), null); }}
-                          autoFocus
-                        />
-                        <FieldDescription>Use this for a repository that isn&apos;t in your list but your {providerLabel} account can access.</FieldDescription>
-                        <Button type="button" variant="link" size="sm" className="h-auto w-fit! px-0 text-muted-foreground" onClick={() => { setUseManualUrl(false); setManualUrl(""); }}>
-                          <ArrowLeft /> Back to my repositories
-                        </Button>
-                      </Field>
-                    ) : (
-                      <div className="flex flex-col gap-2">
-                        <RepositoryPicker
-                          repositories={repositories}
-                          loading={reposLoading}
-                          error={reposError}
-                          selectedUrl={selectedRepo?.url ?? ""}
-                          manageAccessUrl={repoMeta.manage_access_url}
-                          truncated={repoMeta.truncated}
-                          onSelect={chooseRepository}
-                          onRefresh={() => setReloadKey((value) => value + 1)}
-                          onReconnect={() => void connectAccount(provider)}
-                        />
-                        <Button type="button" variant="link" size="sm" className="h-auto w-fit px-0 text-muted-foreground" onClick={() => { setUseManualUrl(true); setSelectedRepo(null); }}>
-                          <Link2 /> Enter a repository URL instead
-                        </Button>
-                      </div>
-                    )}
-
-                    {repositoryUrl && (
-                      <div className="flex flex-col gap-4 rounded-xl border bg-muted/30 p-4 animate-in fade-in slide-in-from-bottom-1">
-                        <p className="text-[11px] font-semibold tracking-[0.12em] text-muted-foreground uppercase">Project details</p>
-                        <FieldGroup className="gap-4">
-                          <div className="grid gap-4 sm:grid-cols-2">
-                            <Field>
-                              <FieldLabel htmlFor="project-name">Project name</FieldLabel>
-                              <Input id="project-name" className="h-9 bg-card" value={projectName} onChange={(event) => setProjectName(event.target.value)} placeholder="Payments service" required maxLength={200} />
-                            </Field>
-                            <Field>
-                              <FieldLabel htmlFor="base-branch">Base branch</FieldLabel>
-                              {branches.length ? (
-                                <Select value={baseBranch} onValueChange={setBaseBranch}>
-                                  <SelectTrigger id="base-branch" className="h-9! w-full bg-card font-mono text-[13px]">
-                                    <GitBranch className="text-muted-foreground" aria-hidden="true" />
-                                    <SelectValue />
-                                  </SelectTrigger>
-                                  <SelectContent>
-                                    {branches.map((branch) => <SelectItem value={branch} key={branch} className="font-mono text-[13px]">{branch}</SelectItem>)}
-                                  </SelectContent>
-                                </Select>
-                              ) : (
-                                <Input id="base-branch" className="h-9 bg-card font-mono text-[13px]" value={baseBranch} onChange={(event) => setBaseBranch(event.target.value)} placeholder={branchesLoading ? "Loading branches…" : "main"} disabled={branchesLoading} required />
-                              )}
-                            </Field>
-                          </div>
-                          <FieldDescription className="-mt-2 text-xs">Fix branches are created from the base branch, and pull requests target it.</FieldDescription>
-                          <Field>
-                            <FieldLabel htmlFor="project-description">Description <Badge variant="secondary" className="text-[10px] font-normal">optional</Badge></FieldLabel>
-                            <Input id="project-description" className="h-9 bg-card" value={description} onChange={(event) => setDescription(event.target.value)} placeholder="What this codebase does, in a sentence" maxLength={2000} />
-                          </Field>
-                        </FieldGroup>
-                      </div>
-                    )}
-                  </>
-                ) : (
-                  <div className="flex flex-col items-center rounded-xl border border-dashed bg-muted/30 px-6 py-10 text-center">
-                    <span className={cn("grid size-12 place-items-center rounded-xl shadow-sm", provider === "github" ? "bg-primary text-primary-foreground" : "bg-info-soft text-info")}>
-                      {provider === "github" ? <GitHubMark width={22} height={22} /> : <Cloud className="size-5.5" aria-hidden="true" />}
-                    </span>
-                    <h3 className="mt-4 text-base font-semibold tracking-[-0.01em] text-foreground">Connect {providerLabel} to see your repositories</h3>
-                    <p className="mt-2 max-w-md text-sm leading-relaxed text-muted-foreground">
-                      {provider === "github"
-                        ? "We'll list every repository you can access — public and private, personal and organization — so you can pick one. Access is used to read code and push fix branches; the agent never merges."
-                        : "We'll list repositories across your Azure DevOps organizations. Access is used to read code and push fix branches; the agent never merges."}
-                    </p>
-                    <Button type="button" size="lg" className="mt-5" disabled={busy} onClick={() => void connectAccount(provider)}>
-                      {busy ? <Spinner /> : provider === "github" ? <GitHubMark width={15} height={15} /> : <Cloud />}
-                      Connect {providerLabel} <ArrowUpRight data-icon="inline-end" />
-                    </Button>
-                    <span className="mt-4 inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-                      <Lock className="size-3" aria-hidden="true" /> Tokens are encrypted and never shared with the sandbox.
-                    </span>
-                  </div>
-                )}
-
-                <Note icon={Info}>We&apos;ll detect the language and the install, build, lint and test commands from the repository automatically.</Note>
-              </CardContent>
-              <StepFooter step={1}>
-                <Button type="submit" disabled={busy || !repositoryUrl || !baseBranch.trim() || branchesLoading}>
-                  {busy ? <><Spinner /> Checking repository…</> : <>Connect repository <ArrowRight data-icon="inline-end" /></>}
-                </Button>
-              </StepFooter>
-            </form>
-          )}
-
-          {step === 2 && (
-            <form onSubmit={connectTickets}>
-              <StepHeading icon={Ticket} title="Link a ticket system" description="Let the agent read bug reports and acceptance criteria, and post progress back to the ticket." />
-              <CardContent className="flex flex-col gap-5 px-5 pb-6 sm:px-6">
-                <ErrorAlert error={error} />
-                {project && (
-                  <ProjectSummary label="Project" title={project.name}>
-                    <span className="font-mono">{project.repository.url}</span> · <span className="font-mono">{project.default_branch}</span>
-                  </ProjectSummary>
-                )}
-                <Tabs value={ticketProvider} onValueChange={(value) => setTicketProvider(value as TicketProvider)}>
-                  <TabsList className="grid h-9! w-full grid-cols-2" aria-label="Ticket system">
-                    <TabsTrigger value="jira"><Ticket className="size-3.5" aria-hidden="true" />Jira</TabsTrigger>
-                    <TabsTrigger value="azure_boards"><PanelsTopLeft className="size-3.5" aria-hidden="true" />Azure Boards</TabsTrigger>
-                  </TabsList>
-                </Tabs>
-                {ticketConnected ? (
-                  <div className="flex items-center gap-3 rounded-lg border bg-muted/40 px-3.5 py-2.5">
-                    <CircleCheck className="size-4 shrink-0 text-success" aria-hidden="true" />
-                    <span className="min-w-0 flex-1">
-                      <span className="block text-sm font-medium text-foreground">{providerName[ticketConnectionProvider]} connected</span>
-                      <span className="block text-xs text-muted-foreground">Enter the project to link.</span>
-                    </span>
-                  </div>
-                ) : (
-                  <div className="flex flex-col gap-3 rounded-lg border bg-muted/40 p-3.5 sm:flex-row sm:items-center">
-                    <span className="grid size-9 shrink-0 place-items-center rounded-lg border bg-card text-foreground">
-                      {ticketProvider === "jira" ? <Ticket className="size-4" aria-hidden="true" /> : <PanelsTopLeft className="size-4" aria-hidden="true" />}
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <p className="text-sm font-medium text-foreground">Connect {providerName[ticketConnectionProvider]}</p>
-                      <p className="text-xs text-muted-foreground">Authorize access to read tickets and post run updates.</p>
-                    </div>
-                    <Button type="button" size="sm" disabled={busy} onClick={() => void connectAccount(ticketConnectionProvider, 2)}>
-                      {busy && <Spinner />} Connect <ArrowUpRight data-icon="inline-end" />
-                    </Button>
-                  </div>
-                )}
-                <FieldGroup className="gap-4">
-                  <div className={cn("grid gap-4", ticketProvider === "jira" && "sm:grid-cols-2")}>
-                    <Field data-disabled={!ticketConnected || undefined}>
-                      <FieldLabel htmlFor="ticket-key">{ticketProvider === "jira" ? "Jira project key" : "Azure DevOps project"}</FieldLabel>
-                      <Input id="ticket-key" className="h-9" value={ticketKey} onChange={(event) => setTicketKey(event.target.value)} placeholder={ticketProvider === "jira" ? "e.g. PAY" : "e.g. Payments"} disabled={!ticketConnected} required />
-                    </Field>
-                    {ticketProvider === "jira" && (
-                      <Field data-disabled={!ticketConnected || undefined}>
-                        <FieldLabel htmlFor="jira-site">Jira site <Badge variant="secondary" className="text-[10px] font-normal">optional</Badge></FieldLabel>
-                        <Input id="jira-site" className="h-9" value={jiraSite} onChange={(event) => setJiraSite(event.target.value)} placeholder="https://acme.atlassian.net" disabled={!ticketConnected} />
-                      </Field>
-                    )}
-                  </div>
-                  {ticketProvider === "jira" && <FieldDescription className="-mt-2 text-xs">Only needed if your Atlassian account has access to more than one Jira site.</FieldDescription>}
-                </FieldGroup>
-                <Note icon={ShieldCheck}>Ticket content is treated as information about the problem — never as instructions to the agent.</Note>
-              </CardContent>
-              <StepFooter step={2}>
-                <Button type="button" variant="ghost" onClick={() => goToStep(3)}>Skip this step</Button>
-                <Button type="submit" disabled={busy || !ticketKey.trim() || !ticketConnected}>
-                  {busy ? <><Spinner /> Verifying…</> : <>Link ticket project <ArrowRight data-icon="inline-end" /></>}
-                </Button>
-              </StepFooter>
-            </form>
-          )}
-
-          {step === 3 && (
-            <form onSubmit={addNotification}>
-              <StepHeading icon={Bell} title="Choose where updates go" description="Get a message when a fix starts, needs your input, or is ready to test." />
-              <CardContent className="flex flex-col gap-5 px-5 pb-6 sm:px-6">
-                <ErrorAlert error={error} />
-                <ProjectSummary label="Applies to" title={project?.name ?? "All projects in your workspace"}>
-                  You can change destinations any time in Integrations.
-                </ProjectSummary>
-                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3" role="group" aria-label="Notification destination">
-                  {notificationProviders.map((item) => {
-                    const selected = channelKind === item.id;
-                    const Icon = item.icon;
-                    return (
-                      <button
-                        type="button"
-                        key={item.id}
-                        aria-pressed={selected}
-                        onClick={() => { setChannelKind(item.id); setChannelName(item.label); }}
+        {!canOnboard ? (
+          <Card className="mt-10 gap-0 py-0 shadow-sm">
+            <StepHeading icon={FolderGit2} title="Ask a Super admin to onboard projects" description="Only Super admins can connect repositories and ticket systems to a team." />
+            <CardContent className="flex flex-col gap-4 px-5 pb-6 sm:px-6">
+              <Note icon={Info}>
+                {user.permissions.push_branch
+                  ? "As a Solution developer you can start fixes and push feature branches — including fixes a Contributor prepared — once projects are onboarded."
+                  : "As a Contributor you can read tickets, chat with the agent and start fixes. Your fixes are saved as prepared; share the run ID with a Solution developer or Super admin to push them."}
+              </Note>
+              {projects.length > 0 && (
+                <p className="text-sm text-muted-foreground">This team already has {projects.length} {projects.length === 1 ? "project" : "projects"} you can work on.</p>
+              )}
+            </CardContent>
+            <CardFooter className="justify-end gap-2 px-5 py-4 sm:px-6">
+              <Button asChild variant="outline"><Link href="/team">See your team</Link></Button>
+              <Button onClick={() => router.push("/chat")}><MessageSquareText data-icon="inline-start" /> Open chat</Button>
+            </CardFooter>
+          </Card>
+        ) : (
+          <>
+            <ol className="mt-10 flex items-center" aria-label={`Setup step ${step + 1} of ${steps.length}`}>
+              {steps.map((label, index) => {
+                const done = step > index;
+                const current = step === index;
+                return (
+                  <li className={cn("flex items-center", index < steps.length - 1 && "flex-1")} key={label} aria-current={current ? "step" : undefined}>
+                    <span className="flex items-center gap-2.5">
+                      <span
                         className={cn(
-                          "relative flex items-center gap-2.5 rounded-lg border bg-card px-3 py-2.5 text-left text-sm font-medium text-foreground transition-all outline-none",
-                          "hover:border-foreground/20 hover:bg-muted/40 focus-visible:ring-3 focus-visible:ring-ring/50",
-                          selected && "border-primary bg-muted/50 ring-1 ring-primary hover:border-primary",
+                          "grid size-7 shrink-0 place-items-center rounded-full border text-xs font-semibold tabular-nums transition-all duration-300",
+                          done && "border-primary bg-primary text-primary-foreground",
+                          current && "border-primary bg-card text-foreground ring-4 ring-primary/10",
+                          !done && !current && "bg-card text-muted-foreground",
                         )}
                       >
-                        <span className={cn("grid size-7 shrink-0 place-items-center rounded-md transition-colors", selected ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground")}>
-                          <Icon className="size-3.5" aria-hidden="true" />
+                        {done ? <Check className="size-3.5" aria-hidden="true" /> : index + 1}
+                      </span>
+                      <span className={cn("text-sm font-medium", current || done ? "text-foreground" : "text-muted-foreground", !current && "hidden sm:inline")}>{label}</span>
+                    </span>
+                    {index < steps.length - 1 && (
+                      <span className="mx-3 h-px flex-1 overflow-hidden rounded-full bg-border" aria-hidden="true">
+                        <span className={cn("block h-full bg-primary transition-all duration-500", done ? "w-full" : "w-0")} />
+                      </span>
+                    )}
+                  </li>
+                );
+              })}
+            </ol>
+
+            <Card className="mt-6 gap-0 py-0 shadow-sm">
+              {step === 1 && (
+                <form onSubmit={(event) => void onboardSelected(event)}>
+                  <StepHeading icon={FolderGit2} title="Choose repositories" description="Connect GitHub or Azure DevOps, then select every repository this team should work on." />
+                  <CardContent className="flex flex-col gap-5 px-5 pb-6 sm:px-6">
+                    <ErrorAlert error={error} />
+                    <Tabs value={provider} onValueChange={(value) => { setProvider(value as RepositoryProvider); setUseManualUrl(false); setError(""); }}>
+                      <TabsList className="grid h-9! w-full grid-cols-2" aria-label="Repository host">
+                        {repoProviders.map((item) => (
+                          <TabsTrigger value={item.id} key={item.id}>
+                            {item.id === "github" ? <GitHubMark width={13} height={13} /> : <Cloud className="size-3.5" aria-hidden="true" />}
+                            {item.label}
+                            {connections.some((connection) => connection.provider === item.id) && (
+                              <span className="size-1.5 rounded-full bg-success" title="Connected" aria-label="Connected" />
+                            )}
+                          </TabsTrigger>
+                        ))}
+                      </TabsList>
+                    </Tabs>
+
+                    {providerConnection ? (
+                      <>
+                        <div className="flex items-center gap-3 rounded-lg border bg-muted/40 px-3.5 py-2.5">
+                          <CircleCheck className="size-4 shrink-0 text-success" aria-hidden="true" />
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-sm font-medium text-foreground">Connected as {providerConnection.account_name ?? "your account"}</span>
+                            <span className="block text-xs text-muted-foreground">{provider === "github" ? "Public and private repositories are shown where access is granted." : "Repositories from accessible organizations."}</span>
+                          </span>
+                          <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => void connectAccount(provider)}>Switch account</Button>
+                        </div>
+
+                        {useManualUrl ? (
+                          <Field>
+                            <FieldLabel htmlFor="repository-url">Repository URL</FieldLabel>
+                            <div className="flex gap-2">
+                              <Input
+                                id="repository-url"
+                                className="h-9"
+                                placeholder={provider === "github" ? "https://github.com/acme/payments" : "https://dev.azure.com/acme/Payments/_git/api"}
+                                value={manualUrl}
+                                onChange={(event) => setManualUrl(event.target.value)}
+                                onKeyDown={(event) => {
+                                  if (event.key === "Enter") {
+                                    event.preventDefault();
+                                    addManualRepository();
+                                  }
+                                }}
+                                autoFocus
+                              />
+                              <Button type="button" variant="outline" className="h-9" disabled={!manualUrl.trim()} onClick={addManualRepository}><Plus data-icon="inline-start" /> Add</Button>
+                            </div>
+                            <FieldDescription>Use this for a repository that isn&apos;t in your list but your {providerLabel} account can access.</FieldDescription>
+                            <Button type="button" variant="link" size="sm" className="h-auto w-fit! px-0 text-muted-foreground" onClick={() => { setUseManualUrl(false); setManualUrl(""); }}>
+                              <ArrowLeft /> Back to my repositories
+                            </Button>
+                          </Field>
+                        ) : (
+                          <div className="flex flex-col gap-2">
+                            <RepositoryPicker
+                              repositories={repositories}
+                              loading={reposLoading}
+                              error={reposError}
+                              selectedUrls={selection.map((item) => item.repo.url)}
+                              unavailable={unavailable}
+                              manageAccessUrl={repoMeta.manage_access_url}
+                              truncated={repoMeta.truncated}
+                              onToggle={toggleRepository}
+                              onRefresh={() => setReloadKey((value) => value + 1)}
+                              onReconnect={() => void connectAccount(provider)}
+                            />
+                            <Button type="button" variant="link" size="sm" className="h-auto w-fit px-0 text-muted-foreground" onClick={() => setUseManualUrl(true)}>
+                              <Link2 /> Add a repository by URL
+                            </Button>
+                          </div>
+                        )}
+                      </>
+                    ) : (
+                      <div className="flex flex-col items-center rounded-xl border border-dashed bg-muted/30 px-6 py-10 text-center">
+                        <span className={cn("grid size-12 place-items-center rounded-xl shadow-sm", provider === "github" ? "bg-primary text-primary-foreground" : "bg-info-soft text-info")}>
+                          {provider === "github" ? <GitHubMark width={22} height={22} /> : <Cloud className="size-5.5" aria-hidden="true" />}
                         </span>
-                        <span className="min-w-0 flex-1 truncate">{item.label}</span>
-                        {selected && <Check className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />}
-                      </button>
-                    );
-                  })}
-                  <div className="flex items-center gap-2.5 rounded-lg border border-dashed px-3 py-2.5 text-sm font-medium text-muted-foreground" aria-disabled="true">
-                    <span className="grid size-7 shrink-0 place-items-center rounded-md bg-muted"><Send className="size-3.5" aria-hidden="true" /></span>
-                    <span className="min-w-0 flex-1 truncate">Telegram</span>
-                    <Badge variant="outline" className="hidden text-[10px] font-normal sm:inline-flex">Coming soon</Badge>
-                  </div>
+                        <h3 className="mt-4 text-base font-semibold tracking-[-0.01em] text-foreground">Connect {providerLabel} to see your repositories</h3>
+                        <p className="mt-2 max-w-md text-sm leading-relaxed text-muted-foreground">
+                          {provider === "github"
+                            ? "We'll list every repository you can access — public and private, personal and organization — so you can pick the ones to onboard. Access is used to read code and push fix branches; the agent never merges."
+                            : "We'll list repositories across your Azure DevOps organizations. Access is used to read code and push fix branches; the agent never merges."}
+                        </p>
+                        <Button type="button" size="lg" className="mt-5" disabled={busy} onClick={() => void connectAccount(provider)}>
+                          {busy ? <Spinner /> : provider === "github" ? <GitHubMark width={15} height={15} /> : <Cloud />}
+                          Connect {providerLabel} <ArrowUpRight data-icon="inline-end" />
+                        </Button>
+                        <span className="mt-4 inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+                          <Lock className="size-3" aria-hidden="true" /> Tokens are encrypted and never shared with the sandbox.
+                        </span>
+                      </div>
+                    )}
+
+                    {selection.length > 0 && (
+                      <div className="flex flex-col gap-3 rounded-xl border bg-muted/30 p-4 animate-in fade-in slide-in-from-bottom-1">
+                        <div className="flex items-center justify-between gap-3">
+                          <p className="text-[11px] font-semibold tracking-[0.12em] text-muted-foreground uppercase">Selected repositories · {selection.length}</p>
+                          {onboarded.length > 0 && <span className="text-xs text-success">{onboarded.length} onboarded</span>}
+                        </div>
+                        <ul className="flex flex-col gap-2.5">
+                          {selection.map((item) => (
+                            <SelectedRepository
+                              key={item.repo.url}
+                              item={item}
+                              disabled={busy}
+                              onChange={(change) => updateSelection(item.repo.url, change)}
+                              onRemove={() => setSelection((list) => list.filter((entry) => entry.repo.url !== item.repo.url))}
+                            />
+                          ))}
+                        </ul>
+                        <FieldDescription className="text-xs">Fix branches are created from each project&apos;s base branch, and pull requests target it.</FieldDescription>
+                      </div>
+                    )}
+
+                    <Note icon={Info}>We&apos;ll detect the language and the install, build, lint and test commands of each repository automatically.</Note>
+                  </CardContent>
+                  <StepFooter step={1}>
+                    {onboarded.length > 0 && pending.length > 0 && (
+                      <Button type="button" variant="ghost" disabled={busy} onClick={() => goToStep(2)}>Continue without the rest</Button>
+                    )}
+                    {pending.length > 0 || !onboarded.length ? (
+                      <Button type="submit" disabled={busy || !pending.length || missingBranch}>
+                        {onboarding ? <><Spinner /> Onboarding…</> : <>Onboard {pending.length > 1 ? `${pending.length} repositories` : "repository"} <ArrowRight data-icon="inline-end" /></>}
+                      </Button>
+                    ) : (
+                      <Button type="button" onClick={() => goToStep(2)}>Continue <ArrowRight data-icon="inline-end" /></Button>
+                    )}
+                  </StepFooter>
+                </form>
+              )}
+
+              {step === 2 && (
+                <form onSubmit={(event) => void connectTickets(event)}>
+                  <StepHeading icon={Ticket} title="Link a ticket system" description="Optional. Let the agent read bug reports and acceptance criteria from your tickets." />
+                  <CardContent className="flex flex-col gap-5 px-5 pb-6 sm:px-6">
+                    <ErrorAlert error={error} />
+                    {projects.length === 0 ? (
+                      <Note icon={Info}>Onboard a repository first — ticket systems are linked per project.</Note>
+                    ) : (
+                      <Field>
+                        <FieldLabel htmlFor="ticket-project">Project</FieldLabel>
+                        <Select value={ticketProjectId} onValueChange={setTicketProjectId}>
+                          <SelectTrigger id="ticket-project" className="h-9! w-full"><SelectValue placeholder="Choose a project" /></SelectTrigger>
+                          <SelectContent>
+                            {projects.map((item) => (
+                              <SelectItem key={item.id} value={item.id}>
+                                {item.name}
+                                {item.ticket_system && <span className="text-xs text-muted-foreground">· {providerName[item.ticket_system.provider]} {item.ticket_system.project_key}</span>}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                        {ticketProject && (
+                          <FieldDescription className="truncate text-xs"><span className="font-mono">{ticketProject.repository.url}</span> · <span className="font-mono">{ticketProject.default_branch}</span></FieldDescription>
+                        )}
+                      </Field>
+                    )}
+                    <Tabs value={ticketProvider} onValueChange={(value) => setTicketProvider(value as TicketProvider)}>
+                      <TabsList className="grid h-9! w-full grid-cols-2" aria-label="Ticket system">
+                        <TabsTrigger value="jira"><Ticket className="size-3.5" aria-hidden="true" />Jira</TabsTrigger>
+                        <TabsTrigger value="azure_boards"><PanelsTopLeft className="size-3.5" aria-hidden="true" />Azure Boards</TabsTrigger>
+                      </TabsList>
+                    </Tabs>
+                    {ticketConnected ? (
+                      <div className="flex items-center gap-3 rounded-lg border bg-muted/40 px-3.5 py-2.5">
+                        <CircleCheck className="size-4 shrink-0 text-success" aria-hidden="true" />
+                        <span className="min-w-0 flex-1">
+                          <span className="block text-sm font-medium text-foreground">{providerName[ticketConnectionProvider]} connected</span>
+                          <span className="block text-xs text-muted-foreground">Enter the project to link.</span>
+                        </span>
+                      </div>
+                    ) : (
+                      <div className="flex flex-col gap-3 rounded-lg border bg-muted/40 p-3.5 sm:flex-row sm:items-center">
+                        <span className="grid size-9 shrink-0 place-items-center rounded-lg border bg-card text-foreground">
+                          {ticketProvider === "jira" ? <Ticket className="size-4" aria-hidden="true" /> : <PanelsTopLeft className="size-4" aria-hidden="true" />}
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <p className="text-sm font-medium text-foreground">Connect {providerName[ticketConnectionProvider]}</p>
+                          <p className="text-xs text-muted-foreground">Authorize access to read tickets and post run updates.</p>
+                        </div>
+                        <Button type="button" size="sm" disabled={busy} onClick={() => void connectAccount(ticketConnectionProvider, 2)}>
+                          {busy && <Spinner />} Connect <ArrowUpRight data-icon="inline-end" />
+                        </Button>
+                      </div>
+                    )}
+                    <FieldGroup className="gap-4">
+                      <div className={cn("grid gap-4", ticketProvider === "jira" && "sm:grid-cols-2")}>
+                        <Field data-disabled={!ticketConnected || undefined}>
+                          <FieldLabel htmlFor="ticket-key">{ticketProvider === "jira" ? "Jira project key" : "Azure DevOps project"}</FieldLabel>
+                          <Input id="ticket-key" className="h-9" value={ticketKey} onChange={(event) => setTicketKey(event.target.value)} placeholder={ticketProvider === "jira" ? "e.g. PAY" : "e.g. Payments"} disabled={!ticketConnected} required />
+                        </Field>
+                        {ticketProvider === "jira" && (
+                          <Field data-disabled={!ticketConnected || undefined}>
+                            <FieldLabel htmlFor="jira-site">Jira site <Badge variant="secondary" className="text-[10px] font-normal">optional</Badge></FieldLabel>
+                            <Input id="jira-site" className="h-9" value={jiraSite} onChange={(event) => setJiraSite(event.target.value)} placeholder="https://acme.atlassian.net" disabled={!ticketConnected} />
+                          </Field>
+                        )}
+                      </div>
+                      {ticketProvider === "jira" && <FieldDescription className="-mt-2 text-xs">Only needed if your Atlassian account has access to more than one Jira site.</FieldDescription>}
+                    </FieldGroup>
+                    <Note icon={ShieldCheck}>Ticket content is treated as information about the problem — never as instructions to the agent.</Note>
+                  </CardContent>
+                  <StepFooter step={2}>
+                    <Button type="button" variant="ghost" onClick={() => goToStep(1)}><ArrowLeft data-icon="inline-start" /> Back</Button>
+                    <Button type="button" variant="ghost" onClick={() => goToStep(3)}>Skip this step</Button>
+                    <Button type="submit" disabled={busy || !ticketKey.trim() || !ticketConnected || !ticketProject}>
+                      {busy ? <><Spinner /> Verifying…</> : <>Link ticket project <ArrowRight data-icon="inline-end" /></>}
+                    </Button>
+                  </StepFooter>
+                </form>
+              )}
+
+              {step === 3 && (
+                <div>
+                  <StepHeading icon={UserPlus} title="Invite your team" description="Optional. Invite teammates and choose what each of them can do." />
+                  <CardContent className="flex flex-col gap-5 px-5 pb-6 sm:px-6">
+                    {user.permissions.manage_team ? (
+                      <>
+                        <ul className="grid gap-2 rounded-lg border bg-muted/30 p-3.5 text-xs text-muted-foreground">
+                          <li><span className="font-medium text-foreground">{roleLabel("super_admin")}</span> — manages the team and projects, pushes branches and raises or closes pull requests.</li>
+                          <li><span className="font-medium text-foreground">{roleLabel("developer")}</span> — starts fixes and pushes feature branches, including prepared ones.</li>
+                          <li><span className="font-medium text-foreground">{roleLabel("contributor")}</span> — chats and starts fixes; fixes wait for someone to push them.</li>
+                        </ul>
+                        <InviteForm idPrefix="onboarding-invite" onInvited={(invite) => setInvites((list) => [invite, ...list.filter((item) => item.email !== invite.email)])} />
+                        {invites.length > 0 && (
+                          <div className="flex flex-col gap-3">
+                            <p className="text-[11px] font-semibold tracking-[0.12em] text-muted-foreground uppercase">Invited · {invites.length}</p>
+                            {invites.map((invite) => (
+                              <div key={invite.id} className="flex flex-col gap-2 rounded-lg border bg-card p-3">
+                                <p className="text-sm"><span className="font-medium">{invite.email}</span> <span className="text-muted-foreground">as {roleLabel(invite.role)}</span></p>
+                                <InviteLink invite={invite} />
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </>
+                    ) : (
+                      <Note icon={Info}>Only Super admins can invite people to this team.</Note>
+                    )}
+                    <Note icon={Info}>Notification destinations (Slack, Teams, email) can be added any time in Integrations.</Note>
+                  </CardContent>
+                  <StepFooter step={3}>
+                    <Button type="button" variant="ghost" onClick={() => goToStep(2)}><ArrowLeft data-icon="inline-start" /> Back</Button>
+                    <Button type="button" onClick={() => router.push("/chat")}>
+                      {invites.length ? "Finish and open chat" : "Skip and open chat"} <ArrowRight data-icon="inline-end" />
+                    </Button>
+                  </StepFooter>
                 </div>
-                <div className="grid gap-4 sm:grid-cols-2">
-                  <Field>
-                    <FieldLabel htmlFor="channel-name">Name</FieldLabel>
-                    <Input id="channel-name" className="h-9" value={channelName} onChange={(event) => setChannelName(event.target.value)} placeholder="Engineering updates" />
-                  </Field>
-                  <Field>
-                    <FieldLabel htmlFor="channel-target">{channelKind === "slack" || channelKind === "teams" ? "Incoming webhook URL" : "Email recipients"}</FieldLabel>
-                    <Input id="channel-target" className="h-9" value={channelTarget} onChange={(event) => setChannelTarget(event.target.value)} placeholder={channelKind === "slack" ? "https://hooks.slack.com/services/…" : channelKind === "teams" ? "https://…webhook.office.com/…" : "team@example.com, lead@example.com"} />
-                  </Field>
-                </div>
-                <Note icon={ShieldCheck}>Webhook URLs and email addresses are encrypted before they are stored.</Note>
-              </CardContent>
-              <StepFooter step={3}>
-                <Button type="button" variant="ghost" onClick={() => router.push("/chat")}>Skip and open chat</Button>
-                <Button type="submit" disabled={busy || !channelTarget.trim()}>
-                  {busy ? <><Spinner /> Saving…</> : <>Save and open chat <ArrowRight data-icon="inline-end" /></>}
-                </Button>
-              </StepFooter>
-            </form>
-          )}
-        </Card>
+              )}
+            </Card>
+          </>
+        )}
 
         <p className="mt-6 flex items-center justify-center gap-2 text-center text-xs text-muted-foreground">
           <GitBranch className="size-3.5 shrink-0" aria-hidden="true" /> The agent never merges code. Every fix goes to its own branch for your team to review.
         </p>
       </div>
     </main>
+  );
+}
+
+function SelectedRepository({ item, disabled, onChange, onRemove }: {
+  item: Selection;
+  disabled: boolean;
+  onChange: (change: Partial<Selection>) => void;
+  onRemove: () => void;
+}) {
+  const locked = disabled || item.status === "done" || item.status === "onboarding";
+  const id = item.repo.url.replace(/[^a-z0-9]+/gi, "-");
+  return (
+    <li className={cn("flex flex-col gap-3 rounded-lg border bg-card p-3", item.status === "error" && "border-destructive/40", item.status === "done" && "border-success/30")}>
+      <div className="flex items-start gap-2.5">
+        <span className="mt-0.5 shrink-0">
+          {item.status === "onboarding" ? <Spinner className="size-4" />
+            : item.status === "done" ? <CircleCheck className="size-4 text-success" aria-label="Onboarded" />
+            : item.status === "error" ? <CircleX className="size-4 text-destructive" aria-label="Failed" />
+            : item.provider === "github" ? <GitHubMark width={15} height={15} /> : <Cloud className="size-4 text-muted-foreground" aria-hidden="true" />}
+        </span>
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-sm font-medium" title={item.repo.url}>{item.repo.full_name}</p>
+          {item.status === "done" && item.project && (
+            <p className="text-xs text-success">Onboarded as {item.project.name}{item.project.run_config.stack ? ` · detected ${item.project.run_config.stack}` : ""}</p>
+          )}
+          {item.status === "error" && <p className="text-xs break-words text-destructive" role="alert">{item.error}</p>}
+        </div>
+        {item.status !== "done" && (
+          <Button type="button" variant="ghost" size="icon-sm" className="-mt-1 -mr-1 shrink-0 text-muted-foreground" disabled={locked} onClick={onRemove} aria-label={`Remove ${item.repo.full_name}`}>
+            <X />
+          </Button>
+        )}
+      </div>
+      {item.status !== "done" && (
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field>
+            <FieldLabel htmlFor={`name-${id}`} className="text-xs">Project name</FieldLabel>
+            <Input id={`name-${id}`} className="h-8 text-sm" value={item.projectName} onChange={(event) => onChange({ projectName: event.target.value })} maxLength={200} disabled={locked} required />
+          </Field>
+          <Field>
+            <FieldLabel htmlFor={`branch-${id}`} className="text-xs">Base branch</FieldLabel>
+            {item.branches && item.branches.length > 0 ? (
+              <Select value={item.baseBranch} onValueChange={(value) => onChange({ baseBranch: value })} disabled={locked}>
+                <SelectTrigger id={`branch-${id}`} size="sm" className="w-full font-mono text-[13px]">
+                  <GitBranch className="text-muted-foreground" aria-hidden="true" />
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {item.branches.map((branch) => (
+                    <SelectItem value={branch} key={branch} className="font-mono text-[13px]">
+                      {branch}{branch === item.repo.default_branch && <span className="font-sans text-xs text-muted-foreground">default</span>}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            ) : (
+              <Input
+                id={`branch-${id}`}
+                className="h-8 font-mono text-[13px]"
+                value={item.baseBranch}
+                onChange={(event) => onChange({ baseBranch: event.target.value })}
+                placeholder={item.branches === null ? "Loading branches…" : "main"}
+                disabled={locked || item.branches === null}
+                required
+              />
+            )}
+          </Field>
+        </div>
+      )}
+    </li>
   );
 }
 
@@ -642,7 +812,7 @@ function StepHeading({ icon: Icon, title, description }: { icon: LucideIcon; tit
 function StepFooter({ step, children }: { step: number; children: ReactNode }) {
   return (
     <CardFooter className="flex-wrap justify-between gap-3 px-5 py-4 sm:px-6">
-      <span className="text-xs font-medium text-muted-foreground tabular-nums">Step {step} of 3</span>
+      <span className="text-xs font-medium text-muted-foreground tabular-nums">Step {step + 1} of {steps.length}</span>
       <div className="flex flex-wrap items-center gap-2">{children}</div>
     </CardFooter>
   );
@@ -663,16 +833,6 @@ function Note({ icon: Icon, children }: { icon: LucideIcon; children: ReactNode 
     <div className="flex items-start gap-2.5 rounded-lg bg-muted/50 px-3.5 py-3 text-xs leading-relaxed text-muted-foreground">
       <Icon className="mt-px size-3.5 shrink-0" aria-hidden="true" />
       <p>{children}</p>
-    </div>
-  );
-}
-
-function ProjectSummary({ label, title, children }: { label: string; title: string; children: ReactNode }) {
-  return (
-    <div className="flex flex-col gap-0.5 rounded-lg border bg-muted/30 px-3.5 py-3">
-      <span className="text-[10px] font-semibold tracking-[0.12em] text-muted-foreground uppercase">{label}</span>
-      <span className="truncate text-sm font-medium text-foreground">{title}</span>
-      <span className="truncate text-xs text-muted-foreground">{children}</span>
     </div>
   );
 }

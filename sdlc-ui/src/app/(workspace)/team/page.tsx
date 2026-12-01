@@ -2,31 +2,22 @@
 
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import {
-  Check,
   CircleAlert,
-  Copy,
   History,
   Mail,
   MoreHorizontal,
-  ShieldCheck,
+  Pencil,
+  Trash2,
+  TriangleAlert,
   UserCheck,
+  UserMinus,
   UserPlus,
   UserX,
   Users,
 } from "lucide-react";
 import { toast } from "sonner";
 import { relativeTime } from "@/lib/format";
-import {
-  actionCategories,
-  actionLabel,
-  roleLabel,
-  roles,
-  teamApi,
-  type AuditEntry,
-  type Invite,
-  type Member,
-  type Role,
-} from "@/lib/team-api";
+import { roleLabel, teamApi, type CreatedInvite, type Invite, type Member, type Role } from "@/lib/team-api";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import {
   AlertDialog,
@@ -52,64 +43,42 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { Item, ItemActions, ItemContent, ItemDescription, ItemMedia, ItemTitle } from "@/components/ui/item";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { EmptyBlock, IconTile, Page, PageHeader, StatusBadge } from "../../components/ui";
-import { UserAvatar, useWorkspace } from "../../components/workspace-shell";
+import { AuditLog } from "../../components/audit-log";
+import { InviteForm, InviteLink } from "../../components/invite-form";
+import { RoleSelect } from "../../components/role-select";
+import { TimeAgo } from "../../components/time-ago";
+import { IconTile, Page, PageHeader, RoleBadge, StatusBadge } from "../../components/ui";
+import { openCurrentTeam, UserAvatar, useWorkspace } from "../../components/workspace-shell";
 
 const errorText = (reason: unknown) => (reason instanceof Error ? reason.message : String(reason));
-const ALL_ACTIONS = "all";
 
 function untilText(value: string): string {
   const days = Math.ceil((new Date(value).getTime() - Date.now()) / 86_400_000);
   return days <= 1 ? "expires within a day" : `expires in ${days} days`;
 }
 
-function TimeAgo({ value, fallback = "Never" }: { value: string | null; fallback?: string }) {
-  if (!value) return <span className="text-muted-foreground">{fallback}</span>;
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <time dateTime={value} className="whitespace-nowrap text-muted-foreground tabular-nums">{relativeTime(value)}</time>
-      </TooltipTrigger>
-      <TooltipContent>{new Date(value).toLocaleString()}</TooltipContent>
-    </Tooltip>
-  );
-}
-
-function auditDetail(entry: AuditEntry): string {
-  const detail = entry.detail;
-  const text = (key: string) => (typeof detail[key] === "string" || typeof detail[key] === "number" ? String(detail[key]) : null);
-  const parts: string[] = [];
-  if (text("email")) parts.push(text("email")!);
-  if (entry.action === "team.member_role_change") parts.push(`${roleLabel(text("from") ?? "")} → ${roleLabel(text("to") ?? "")}`);
-  else if (entry.action === "usage.budget_update") {
-    const format = (value: unknown) => (typeof value === "number" ? `${value.toLocaleString()} tokens` : "no limit");
-    parts.push(`${format(detail.from)} → ${format(detail.to)}`);
-  } else if (text("role")) parts.push(roleLabel(text("role")!));
-  for (const key of ["method", "provider", "repository", "ticket", "kind", "pr_url"]) if (text(key)) parts.push(text(key)!);
-  return parts.join(" · ");
-}
+type Confirming = { kind: "toggle" | "remove"; member: Member } | null;
 
 export default function TeamPage() {
-  const { user } = useWorkspace();
-  const isAdmin = user.role === "org_admin";
+  const { user, reloadUser } = useWorkspace();
+  const isAdmin = user.permissions.manage_team;
   const [members, setMembers] = useState<Member[] | null>(null);
   const [invites, setInvites] = useState<Invite[]>([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState("");
-  const [confirming, setConfirming] = useState<Member | null>(null);
+  const [confirming, setConfirming] = useState<Confirming>(null);
   const [inviteOpen, setInviteOpen] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
   const [tab, setTab] = useState("members");
 
   const load = useCallback(async () => {
@@ -139,12 +108,14 @@ export default function TeamPage() {
     }
   }
 
+  const display = (member: Member) => member.name ?? member.email;
+
   function changeRole(member: Member, role: Role) {
     if (role === member.role) return;
     void run(`role-${member.id}`, async () => {
       const updated = await teamApi.updateMember(member.id, { role });
       setMembers((list) => list?.map((item) => (item.id === updated.id ? updated : item)) ?? null);
-      toast.success(`${member.name ?? member.email} is now ${roleLabel(role).toLowerCase()}.`);
+      toast.success(`${display(member)} is now ${roleLabel(role)}.`);
     });
   }
 
@@ -152,7 +123,15 @@ export default function TeamPage() {
     void run(`active-${member.id}`, async () => {
       const updated = await teamApi.updateMember(member.id, { is_active: !member.is_active });
       setMembers((list) => list?.map((item) => (item.id === updated.id ? updated : item)) ?? null);
-      toast.success(updated.is_active ? `${member.name ?? member.email} can sign in again.` : `${member.name ?? member.email} was deactivated and signed out.`);
+      toast.success(updated.is_active ? `${display(member)} can use this team again.` : `${display(member)} was deactivated in this team.`);
+    });
+  }
+
+  function removeMember(member: Member) {
+    void run(`remove-${member.id}`, async () => {
+      await teamApi.removeMember(member.id);
+      setMembers((list) => list?.filter((item) => item.id !== member.id) ?? null);
+      toast.success(`${display(member)} was removed from ${user.org.name}.`);
     });
   }
 
@@ -161,9 +140,11 @@ export default function TeamPage() {
   return (
     <Page>
       <PageHeader
-        eyebrow="Workspace"
-        title="Team"
-        description={isAdmin ? "Invite teammates, manage their roles and review what happened in your workspace." : "The people in your workspace. Ask an org admin to change roles or invite someone."}
+        eyebrow="Team"
+        title={isAdmin ? <TeamName name={user.org.name} onRenamed={reloadUser} /> : user.org.name}
+        description={isAdmin
+          ? "Invite teammates, manage their roles and review what happened in this team."
+          : <>The people in this team. You&apos;re a <span className="font-medium text-foreground">{user.role_label}</span> — ask a Super admin to change roles or invite someone.</>}
         actions={isAdmin && <Button onClick={() => setInviteOpen(true)}><UserPlus data-icon="inline-start" /> Invite member</Button>}
       />
       {error && (
@@ -198,7 +179,7 @@ export default function TeamPage() {
                     <TableHead className="pl-4">Member</TableHead>
                     <TableHead>Role</TableHead>
                     <TableHead className="hidden sm:table-cell">Status</TableHead>
-                    <TableHead className="hidden md:table-cell">Last active</TableHead>
+                    <TableHead className="hidden md:table-cell">Last sign-in</TableHead>
                     {isAdmin && <TableHead className="w-12 pr-4"><span className="sr-only">Actions</span></TableHead>}
                   </TableRow>
                 </TableHeader>
@@ -212,7 +193,7 @@ export default function TeamPage() {
                             <UserAvatar user={member} className="size-8" />
                             <div className="min-w-0">
                               <p className="truncate font-medium">
-                                {member.name ?? member.email}
+                                {display(member)}
                                 {isSelf && <span className="ml-1.5 text-xs font-normal text-muted-foreground">(you)</span>}
                               </p>
                               <p className="truncate text-xs text-muted-foreground">{member.email}</p>
@@ -221,17 +202,17 @@ export default function TeamPage() {
                         </TableCell>
                         <TableCell>
                           {isAdmin && !isSelf ? (
-                            <Select value={member.role} onValueChange={(value) => changeRole(member, value as Role)} disabled={Boolean(busy)}>
-                              <SelectTrigger size="sm" className="w-36" aria-label={`Role for ${member.name ?? member.email}`}>
-                                {busy === `role-${member.id}` ? <Spinner /> : null}
-                                <SelectValue />
-                              </SelectTrigger>
-                              <SelectContent>
-                                {roles.map((role) => <SelectItem key={role.id} value={role.id}>{role.label}</SelectItem>)}
-                              </SelectContent>
-                            </Select>
+                            <RoleSelect
+                              size="sm"
+                              className="w-44"
+                              value={member.role}
+                              onChange={(role) => changeRole(member, role)}
+                              disabled={Boolean(busy)}
+                              busy={busy === `role-${member.id}`}
+                              label={`Role for ${display(member)}`}
+                            />
                           ) : (
-                            <StatusBadge tone={member.role === "org_admin" ? "brand" : "neutral"} icon={member.role === "org_admin" ? ShieldCheck : undefined}>{roleLabel(member.role)}</StatusBadge>
+                            <RoleBadge role={member.role} />
                           )}
                         </TableCell>
                         <TableCell className="hidden sm:table-cell">
@@ -243,16 +224,18 @@ export default function TeamPage() {
                             {!isSelf && (
                               <DropdownMenu>
                                 <DropdownMenuTrigger asChild>
-                                  <Button variant="ghost" size="icon-sm" disabled={Boolean(busy)} aria-label={`More actions for ${member.name ?? member.email}`}>
-                                    {busy === `active-${member.id}` ? <Spinner /> : <MoreHorizontal />}
+                                  <Button variant="ghost" size="icon-sm" disabled={Boolean(busy)} aria-label={`More actions for ${display(member)}`}>
+                                    {busy === `active-${member.id}` || busy === `remove-${member.id}` ? <Spinner /> : <MoreHorizontal />}
                                   </Button>
                                 </DropdownMenuTrigger>
                                 <DropdownMenuContent align="end">
                                   {member.is_active ? (
-                                    <DropdownMenuItem variant="destructive" onSelect={() => setConfirming(member)}><UserX /> Deactivate</DropdownMenuItem>
+                                    <DropdownMenuItem onSelect={() => setConfirming({ kind: "toggle", member })}><UserX /> Deactivate</DropdownMenuItem>
                                   ) : (
-                                    <DropdownMenuItem onSelect={() => setConfirming(member)}><UserCheck /> Reactivate</DropdownMenuItem>
+                                    <DropdownMenuItem onSelect={() => setConfirming({ kind: "toggle", member })}><UserCheck /> Reactivate</DropdownMenuItem>
                                   )}
+                                  <DropdownMenuSeparator />
+                                  <DropdownMenuItem variant="destructive" onSelect={() => setConfirming({ kind: "remove", member })}><UserMinus /> Remove from team</DropdownMenuItem>
                                 </DropdownMenuContent>
                               </DropdownMenu>
                             )}
@@ -270,7 +253,7 @@ export default function TeamPage() {
             <Card className="gap-0 py-0">
               <CardHeader className="border-b py-4">
                 <CardTitle className="flex items-center gap-2"><Mail className="size-4 text-muted-foreground" aria-hidden="true" /> Pending invitations</CardTitle>
-                <CardDescription>Links are valid for 7 days. Inviting the same address again replaces its link.</CardDescription>
+                <CardDescription>Links are valid for 7 days. Inviting the same address again replaces its link. Accepting adds this team to the person&apos;s existing teams.</CardDescription>
               </CardHeader>
               {invites.length === 0 ? (
                 <p className="px-6 py-5 text-sm text-muted-foreground">No pending invitations.</p>
@@ -307,239 +290,243 @@ export default function TeamPage() {
               )}
             </Card>
           )}
+
+          {isAdmin && (
+            <Card className="gap-0 border-destructive/30 py-0">
+              <CardHeader className="border-b border-destructive/20 py-4">
+                <CardTitle className="flex items-center gap-2 text-destructive"><TriangleAlert className="size-4" aria-hidden="true" /> Danger zone</CardTitle>
+                <CardDescription>Actions here can&apos;t be undone.</CardDescription>
+              </CardHeader>
+              <CardContent className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between">
+                <div className="min-w-0">
+                  <p className="text-sm font-medium">Delete {user.org.name}</p>
+                  <p className="text-sm text-muted-foreground">Deletes the team&apos;s projects, chats, fix runs and notification channels. Members keep their accounts and other teams.</p>
+                </div>
+                <Button variant="destructive" className="shrink-0" onClick={() => setDeleteOpen(true)}><Trash2 data-icon="inline-start" /> Delete team</Button>
+              </CardContent>
+            </Card>
+          )}
         </TabsContent>
 
         {isAdmin && (
           <TabsContent value="audit">
-            <AuditLog active={tab === "audit"} />
+            <AuditLog active={tab === "audit"} members={members ?? []} />
           </TabsContent>
         )}
       </Tabs>
 
       <AlertDialog open={confirming !== null} onOpenChange={(open) => { if (!open) setConfirming(null); }}>
         <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{confirming?.is_active ? "Deactivate" : "Reactivate"} {confirming?.name ?? confirming?.email}?</AlertDialogTitle>
-            <AlertDialogDescription>
-              {confirming?.is_active
-                ? "They will be signed out of every device straight away and can't sign in until reactivated. Their chats, runs and projects stay in the workspace."
-                : "They will be able to sign in to this workspace again with their existing role."}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              variant={confirming?.is_active ? "destructive" : "default"}
-              onClick={() => { if (confirming) toggleActive(confirming); }}
-            >
-              {confirming?.is_active ? "Deactivate" : "Reactivate"}
-            </AlertDialogAction>
-          </AlertDialogFooter>
+          {confirming?.kind === "remove" ? (
+            <>
+              <AlertDialogHeader>
+                <AlertDialogTitle>Remove {display(confirming.member)} from {user.org.name}?</AlertDialogTitle>
+                <AlertDialogDescription>
+                  They lose access to this team&apos;s projects, chats and fix runs straight away. Their account and any other teams they belong to are not affected. You can invite them again later.
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel>Cancel</AlertDialogCancel>
+                <AlertDialogAction variant="destructive" onClick={() => removeMember(confirming.member)}>Remove from team</AlertDialogAction>
+              </AlertDialogFooter>
+            </>
+          ) : (
+            <>
+              <AlertDialogHeader>
+                <AlertDialogTitle>{confirming?.member.is_active ? "Deactivate" : "Reactivate"} {confirming ? display(confirming.member) : ""}?</AlertDialogTitle>
+                <AlertDialogDescription>
+                  {confirming?.member.is_active
+                    ? "They can't use this team until reactivated. Their chats, runs and projects stay in the team."
+                    : "They will be able to use this team again with their existing role."}
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel>Cancel</AlertDialogCancel>
+                <AlertDialogAction
+                  variant={confirming?.member.is_active ? "destructive" : "default"}
+                  onClick={() => { if (confirming) toggleActive(confirming.member); }}
+                >
+                  {confirming?.member.is_active ? "Deactivate" : "Reactivate"}
+                </AlertDialogAction>
+              </AlertDialogFooter>
+            </>
+          )}
         </AlertDialogContent>
       </AlertDialog>
 
       {isAdmin && <InviteDialog open={inviteOpen} onOpenChange={setInviteOpen} onInvited={load} />}
+      {isAdmin && <DeleteTeamDialog open={deleteOpen} onOpenChange={setDeleteOpen} teamName={user.org.name} />}
     </Page>
   );
 }
 
-function InviteDialog({ open, onOpenChange, onInvited }: { open: boolean; onOpenChange: (open: boolean) => void; onInvited: () => Promise<void> }) {
-  const [email, setEmail] = useState("");
-  const [role, setRole] = useState<Role>("developer");
+function TeamName({ name, onRenamed }: { name: string; onRenamed: () => Promise<void> }) {
+  const [editing, setEditing] = useState(false);
+  const [value, setValue] = useState(name);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [link, setLink] = useState("");
-  const [copied, setCopied] = useState(false);
 
-  useEffect(() => {
-    if (open) {
-      setEmail("");
-      setRole("developer");
-      setError("");
-      setLink("");
-      setCopied(false);
+  async function save() {
+    const clean = value.trim();
+    if (clean === name) {
+      setEditing(false);
+      return;
     }
-  }, [open]);
-
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+    if (clean.length < 2) {
+      toast.error("Team names need at least 2 characters.");
+      return;
+    }
     setBusy(true);
-    setError("");
     try {
-      const invite = await teamApi.invite({ email: email.trim(), role });
-      setLink(invite.invite_url);
-      toast.success(`Invitation created for ${invite.email}.`);
-      await onInvited();
+      const renamed = await teamApi.renameTeam(clean);
+      await onRenamed();
+      toast.success(`Team renamed to ${renamed.name}.`);
+      setEditing(false);
     } catch (reason) {
-      setError(errorText(reason));
+      toast.error(errorText(reason));
     } finally {
       setBusy(false);
     }
   }
 
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(link);
-      setCopied(true);
-      toast.success("Invite link copied.");
-    } catch {
-      toast.error("Couldn't copy automatically; select the link and copy it.");
-    }
+  if (!editing) {
+    return (
+      <span className="inline-flex items-center gap-2">
+        {name}
+        <Button variant="ghost" size="icon-sm" className="text-muted-foreground" onClick={() => { setValue(name); setEditing(true); }} aria-label="Rename team">
+          <Pencil />
+        </Button>
+      </span>
+    );
   }
 
   return (
+    <span className="flex flex-wrap items-center gap-2">
+      <Input
+        value={value}
+        onChange={(event) => setValue(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") setEditing(false);
+          if (event.key === "Enter") {
+            event.preventDefault();
+            void save();
+          }
+        }}
+        aria-label="Team name"
+        className="h-9 w-72 max-w-full text-base font-semibold"
+        minLength={2}
+        maxLength={100}
+        autoFocus
+        required
+      />
+      <Button type="button" size="sm" disabled={busy || value.trim().length < 2} onClick={() => void save()}>
+        {busy && <Spinner data-icon="inline-start" />} Save
+      </Button>
+      <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => setEditing(false)}>Cancel</Button>
+    </span>
+  );
+}
+
+function InviteDialog({ open, onOpenChange, onInvited }: { open: boolean; onOpenChange: (open: boolean) => void; onInvited: () => Promise<void> }) {
+  const [created, setCreated] = useState<CreatedInvite | null>(null);
+
+  useEffect(() => {
+    if (open) setCreated(null);
+  }, [open]);
+
+  return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>{link ? "Share the invite link" : "Invite a teammate"}</DialogTitle>
+          <DialogTitle>{created ? "Share the invite link" : "Invite a teammate"}</DialogTitle>
           <DialogDescription>
-            {link
-              ? `Send this link to ${email.trim()}. It works once, for that email address, within 7 days.`
-              : "They'll join this workspace with the role you choose after signing in with the invited email."}
+            {created
+              ? `The link works once, for ${created.email}, within 7 days. They join as ${roleLabel(created.role)} and keep any teams they already belong to.`
+              : "They'll join this team with the role you choose after signing in with the invited email."}
           </DialogDescription>
         </DialogHeader>
-        {link ? (
+        {created ? (
           <>
-            <InputGroup>
-              <InputGroupInput readOnly value={link} aria-label="Invite link" onFocus={(event) => event.currentTarget.select()} className="font-mono text-xs" />
-              <InputGroupAddon align="inline-end">
-                <InputGroupButton onClick={() => void copy()} aria-label="Copy invite link">
-                  {copied ? <Check /> : <Copy />} {copied ? "Copied" : "Copy"}
-                </InputGroupButton>
-              </InputGroupAddon>
-            </InputGroup>
+            <InviteLink invite={created} />
             <DialogFooter>
-              <Button variant="outline" onClick={() => { setLink(""); setEmail(""); setCopied(false); }}>Invite another</Button>
+              <Button variant="outline" onClick={() => setCreated(null)}>Invite another</Button>
               <Button onClick={() => onOpenChange(false)}>Done</Button>
             </DialogFooter>
           </>
         ) : (
-          <form onSubmit={(event) => void submit(event)}>
-            <FieldGroup>
-              {error && (
-                <Alert variant="destructive">
-                  <CircleAlert />
-                  <AlertDescription>{error}</AlertDescription>
-                </Alert>
-              )}
-              <Field>
-                <FieldLabel htmlFor="invite-email">Email</FieldLabel>
-                <Input id="invite-email" type="email" autoComplete="off" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="teammate@company.com" required autoFocus />
-              </Field>
-              <Field>
-                <FieldLabel htmlFor="invite-role">Role</FieldLabel>
-                <Select value={role} onValueChange={(value) => setRole(value as Role)}>
-                  <SelectTrigger id="invite-role" className="w-full"><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    {roles.map((item) => <SelectItem key={item.id} value={item.id}>{item.label}</SelectItem>)}
-                  </SelectContent>
-                </Select>
-                <FieldDescription>{roles.find((item) => item.id === role)?.description}</FieldDescription>
-              </Field>
-              <DialogFooter>
-                <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
-                <Button type="submit" disabled={busy || !email.trim()}>
-                  {busy && <Spinner data-icon="inline-start" />}
-                  {busy ? "Creating…" : "Create invite"}
-                </Button>
-              </DialogFooter>
-            </FieldGroup>
-          </form>
+          <InviteForm
+            idPrefix="team-invite"
+            onInvited={async (invite) => {
+              setCreated(invite);
+              await onInvited();
+            }}
+            actions={<Button type="button" variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>}
+          />
         )}
       </DialogContent>
     </Dialog>
   );
 }
 
-function AuditLog({ active }: { active: boolean }) {
-  const [entries, setEntries] = useState<AuditEntry[] | null>(null);
-  const [next, setNext] = useState<string | null>(null);
-  const [filter, setFilter] = useState(ALL_ACTIONS);
-  const [loadingMore, setLoadingMore] = useState(false);
+function DeleteTeamDialog({ open, onOpenChange, teamName }: { open: boolean; onOpenChange: (open: boolean) => void; teamName: string }) {
+  const [confirmName, setConfirmName] = useState("");
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const matches = confirmName.trim() === teamName.trim();
 
   useEffect(() => {
-    if (!active) return;
-    let current = true;
-    setEntries(null);
-    teamApi.audit({ limit: 25, action: filter === ALL_ACTIONS ? null : filter })
-      .then((page) => {
-        if (!current) return;
-        setEntries(page.items);
-        setNext(page.next_before);
-        setError("");
-      })
-      .catch((reason: unknown) => { if (current) setError(errorText(reason)); });
-    return () => { current = false; };
-  }, [active, filter]);
+    if (open) {
+      setConfirmName("");
+      setError("");
+    }
+  }, [open]);
 
-  async function loadMore() {
-    if (!next) return;
-    setLoadingMore(true);
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!matches) return;
+    setBusy(true);
+    setError("");
     try {
-      const page = await teamApi.audit({ limit: 25, before: next, action: filter === ALL_ACTIONS ? null : filter });
-      setEntries((list) => [...(list ?? []), ...page.items]);
-      setNext(page.next_before);
+      await teamApi.deleteTeam(confirmName.trim());
+      toast.success(`${teamName} was deleted.`);
+      openCurrentTeam();
     } catch (reason) {
-      toast.error(errorText(reason));
-    } finally {
-      setLoadingMore(false);
+      setError(errorText(reason));
+      setBusy(false);
     }
   }
 
   return (
-    <Card className="gap-0 py-0">
-      <CardHeader className="flex flex-wrap items-center justify-between gap-3 border-b py-4">
-        <div className="space-y-1">
-          <CardTitle className="flex items-center gap-2"><History className="size-4 text-muted-foreground" aria-hidden="true" /> Audit log</CardTitle>
-          <CardDescription>Security-relevant changes in this workspace, newest first.</CardDescription>
-        </div>
-        <Select value={filter} onValueChange={setFilter}>
-          <SelectTrigger size="sm" className="w-48" aria-label="Filter by action"><SelectValue /></SelectTrigger>
-          <SelectContent>
-            <SelectItem value={ALL_ACTIONS}>All activity</SelectItem>
-            {actionCategories.map((item) => <SelectItem key={item.id} value={item.id}>{item.label}</SelectItem>)}
-          </SelectContent>
-        </Select>
-      </CardHeader>
-      <CardContent className="p-0">
-        {error ? (
-          <p className="px-6 py-5 text-sm text-destructive" role="alert">{error}</p>
-        ) : entries === null ? (
-          <div className="flex flex-col gap-3 p-4">{[0, 1, 2, 3].map((key) => <Skeleton key={key} className="h-10 w-full" />)}</div>
-        ) : entries.length === 0 ? (
-          <EmptyBlock icon={History} title="No activity yet" className="m-4">Changes to members, invitations, projects and budgets show up here.</EmptyBlock>
-        ) : (
-          <>
-            <ul className="divide-y">
-              {entries.map((entry) => {
-                const detail = auditDetail(entry);
-                return (
-                  <li key={entry.id} className="flex items-start gap-3 px-4 py-3">
-                    <UserAvatar user={{ name: entry.actor_name, email: entry.actor, picture_url: entry.actor_picture_url }} className="mt-0.5 size-8" />
-                    <div className="min-w-0 flex-1">
-                      <p className="text-sm">
-                        <span className="font-medium">{entry.actor_name ?? entry.actor}</span>{" "}
-                        <span className="text-muted-foreground">{actionLabel(entry.action).replace(/^./, (first) => first.toLowerCase())}</span>
-                      </p>
-                      {detail && <p className="truncate text-xs text-muted-foreground">{detail}</p>}
-                    </div>
-                    <span className="shrink-0 pt-0.5 text-xs"><TimeAgo value={entry.created_at} /></span>
-                  </li>
-                );
-              })}
-            </ul>
-            {next && (
-              <div className="border-t p-3 text-center">
-                <Button variant="ghost" size="sm" disabled={loadingMore} onClick={() => void loadMore()}>
-                  {loadingMore && <Spinner data-icon="inline-start" />}
-                  {loadingMore ? "Loading…" : "Load more"}
-                </Button>
-              </div>
+    <Dialog open={open} onOpenChange={(next) => { if (!busy) onOpenChange(next); }}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>Delete {teamName}?</DialogTitle>
+          <DialogDescription>
+            This permanently deletes the team&apos;s projects, chats, fix runs and notification channels. Members keep their accounts, connections and other teams; you&apos;ll be moved to another of your teams.
+          </DialogDescription>
+        </DialogHeader>
+        <form onSubmit={(event) => void submit(event)}>
+          <FieldGroup>
+            {error && (
+              <Alert variant="destructive">
+                <CircleAlert />
+                <AlertDescription>{error}</AlertDescription>
+              </Alert>
             )}
-          </>
-        )}
-      </CardContent>
-    </Card>
+            <Field>
+              <FieldLabel htmlFor="confirm-team-name">Type <span className="font-mono">{teamName}</span> to confirm</FieldLabel>
+              <Input id="confirm-team-name" value={confirmName} onChange={(event) => setConfirmName(event.target.value)} autoComplete="off" autoFocus />
+              <FieldDescription>Pull requests and branches already pushed to your repositories are not affected.</FieldDescription>
+            </Field>
+            <DialogFooter>
+              <Button type="button" variant="outline" disabled={busy} onClick={() => onOpenChange(false)}>Cancel</Button>
+              <Button type="submit" variant="destructive" disabled={busy || !matches}>
+                {busy && <Spinner data-icon="inline-start" />}
+                {busy ? "Deleting…" : "Delete team"}
+              </Button>
+            </DialogFooter>
+          </FieldGroup>
+        </form>
+      </DialogContent>
+    </Dialog>
   );
 }

@@ -5,18 +5,23 @@ import { withSpan } from "../../observability/tracing.js";
 import { AnthropicProvider } from "./anthropic.js";
 import { AzureOpenAIProvider } from "./azure-openai.js";
 import { FAKE_PREFIX, FakeProvider } from "./fake.js";
+import { OpenAICompatibleProvider } from "./openai-compatible.js";
 import { AgentStopped, type FetchLike, type ModelProvider, type ProviderId } from "./types.js";
 
 export * from "./types.js";
 export { AnthropicProvider, anthropic } from "./anthropic.js";
 export { AzureOpenAIProvider, azureDeployments, azureOpenAIConfig } from "./azure-openai.js";
 export { FAKE_PREFIX, FakeProvider } from "./fake.js";
+export { OpenAICompatibleProvider, openAICompatibleConfig, openAICompatibleModels } from "./openai-compatible.js";
 
 export const AZURE_PREFIX = "azure:";
+export const OPENAI_COMPATIBLE_PREFIX = "oc:";
 
-/** Picker ids: Anthropic models keep their plain id, Azure OpenAI deployments are `azure:<deployment>`. */
+/** Picker ids: Anthropic models keep their plain id; Azure OpenAI deployments are `azure:<deployment>`, OpenAI-compatible models `oc:<model>`. */
 export function parseModelId(id: string): { provider: ProviderId; model: string } {
-  return id.startsWith(AZURE_PREFIX) ? { provider: "azure_openai", model: id.slice(AZURE_PREFIX.length) } : { provider: "anthropic", model: id };
+  if (id.startsWith(AZURE_PREFIX)) return { provider: "azure_openai", model: id.slice(AZURE_PREFIX.length) };
+  if (id.startsWith(OPENAI_COMPATIBLE_PREFIX)) return { provider: "openai_compatible", model: id.slice(OPENAI_COMPATIBLE_PREFIX.length) };
+  return { provider: "anthropic", model: id };
 }
 
 export interface ProviderOverrides {
@@ -41,6 +46,9 @@ export function selectProvider(id: string, overrides: ProviderOverrides = {}): {
     return { provider: new FakeProvider(), model: id.startsWith(FAKE_PREFIX) ? id.slice(FAKE_PREFIX.length) : id, maxTokens: settings.ANTHROPIC_MAX_OUTPUT_TOKENS };
   }
   const { provider, model } = parseModelId(id);
+  if (provider === "openai_compatible") {
+    return { provider: instrumented(new OpenAICompatibleProvider(undefined, overrides.fetch)), model, maxTokens: settings.OPENAI_COMPATIBLE_MAX_OUTPUT_TOKENS };
+  }
   return provider === "azure_openai"
     ? { provider: instrumented(new AzureOpenAIProvider(undefined, overrides.fetch)), model, maxTokens: settings.AZURE_OPENAI_MAX_OUTPUT_TOKENS }
     : { provider: instrumented(new AnthropicProvider(overrides.anthropicClient)), model, maxTokens: settings.ANTHROPIC_MAX_OUTPUT_TOKENS };
