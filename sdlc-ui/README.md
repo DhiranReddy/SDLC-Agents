@@ -1,0 +1,130 @@
+# SDLC Agent — Web app (`sdlc-ui`)
+
+*The chat console and team workspace for SDLC Agent*
+
+Team overview · December 2026
+
+## What is `sdlc-ui`?
+
+`sdlc-ui` is the browser application people use every day: sign in, pick a team, onboard repositories, talk to the agent in a chat console, follow fix runs live, manage the team's roles, and (for Super admins) monitor activity. It holds no secrets and no business rules of its own — every action is a call to the `sdlc-admin` API, which enforces roles on the server. The UI only shows or hides what the signed-in user's role allows.
+
+In one line: **sign in → choose team → onboard repos → chat "fix SCRUM-2" → watch the run → test the branch → raise the PR.**
+
+## How it's built
+
+| Concern | Choice |
+|---|---|
+| Framework | **Next.js 15** (App Router, client components), **React 19**, TypeScript |
+| Styling | **Tailwind CSS v4** + **shadcn/ui** components (`src/components/ui`), `lucide-react` icons, Geist fonts, light/dark theme |
+| API access | `src/lib/api.ts` — typed client with bearer access token, automatic refresh via the httpOnly refresh cookie, session-expiry handling; feature clients in `team-api.ts`, `activity-api.ts`, `account-api.ts`, `usage-api.ts`, `mcp-servers-api.ts` |
+| Streaming | Fetch-based Server-Sent Events for chat replies and live run progress (SSE needs the `Authorization` header, so `EventSource` is not used) |
+| Roles | `GET /auth/me` returns `role`, `role_label`, `permissions` and `teams`; `src/lib/roles.ts` holds the labels and descriptions |
+| Security | Strict Content-Security-Policy and security headers from `next.config.mjs`; `connect-src` limited to the API origin |
+| Tests | **Vitest** + Testing Library for units, **Playwright** for end-to-end |
+
+## Pages
+
+| Route | Who | What it does |
+|---|---|---|
+| `/login` | Public | Sign in or sign up with Google, GitHub or email + password; providers that are not configured are shown as such |
+| `/auth/callback` | Public | Finishes OAuth sign-in and opens chat (new users go to onboarding) |
+| `/verify-email`, `/forgot-password`, `/reset-password` | Public | Email verification and password reset |
+| `/invite?token=…` | Public / user | Accept a team invitation; the team is added to your teams and becomes current |
+| `/onboarding` | Super admin | Wizard: connect GitHub or Azure DevOps → tick repositories (search, multi-select, base branch per repo) → connect Jira / Azure Boards → invite members. Other roles see "Ask a Super admin to onboard projects" |
+| `/chat` | Member | Chat console: streamed replies, tool steps, plan cards, slash commands, model and tool pickers, project focus, attachments, live run progress |
+| `/runs`, `/runs/[id]` | Member | Run dashboard with status filters (incl. *Prepared (waiting for push)*); run detail with timeline, changes, checks, test steps and who requested / pushed / raised / closed |
+| `/projects` | Member | Onboarded projects; "Onboard projects" for Super admins |
+| `/integrations` | Member (manage: Super admin) | Connected accounts and notification channels (Slack, Teams, Outlook, Gmail) |
+| `/team` | Member (manage: Super admin) | Members and roles, invites, rename, audit log, danger zone (delete team) |
+| `/activity` | Super admin | Team health and monitoring: KPIs, failures, per-member table, sessions, prompts, actions |
+| `/usage` | Member (budget: Super admin) | Token usage, cost estimate, monthly budget |
+| `/workspace` | Member (manage: Super admin) | External MCP servers for the chat agent |
+| `/settings` | User | Profile, password, sign-in methods, sessions |
+
+## What each role sees
+
+| UI element | Super admin | Solution developer | Contributor |
+|---|:---:|:---:|:---:|
+| Team switcher (switch between own teams) | ✅ | ✅ | ✅ |
+| "Create team" in the switcher | ✅ | — | — |
+| Team page: invite, change role, deactivate, remove, rename, delete | ✅ | read-only | read-only |
+| Onboarding wizard, "Onboard projects…" in the projects dropdown | ✅ | — | — |
+| Start fixes from chat or runs | ✅ | ✅ | ✅ (fix is prepared) |
+| Run detail: **Push feature branch** (prepared runs) | ✅ | ✅ | share run ID box |
+| Run detail: **Raise pull request** | ✅ | disabled, tooltip | disabled, tooltip |
+| Run detail: **Close pull request** (confirm dialog; PRs raised by SDLC Agent only) | ✅ | — | — |
+| Activity page in the sidebar | ✅ | — | — |
+| Manage notification channels, MCP servers, budget | ✅ | — | — |
+
+## The flow in the UI
+
+1. **Sign in** at `/login`. The sidebar header shows the current team and your role; the switcher lists your other teams.
+2. **Onboard** (Super admin): `/onboarding` connects GitHub or Azure DevOps, lists the repositories you can access, and onboards only the ones you tick, each with its own base branch and result. Already-onboarded repositories are marked.
+3. **Chat**: type a ticket number. The agent summarises the ticket and acceptance criteria, asks for the project (or uses the focused one), may show a plan card for approval, and starts the fix. Progress streams into the conversation.
+4. **Run**: `/runs/[id]` shows each step live: cloning, fixing (every tool call, with the reason when one fails), verification checks, push. Edit-only runs are labelled *not verified*.
+5. **Hand-off**: a Contributor's run ends as *Prepared*; they copy the run ID for a Solution developer or Super admin, who clicks **Push feature branch** (or says *push run &lt;id&gt;* in chat).
+6. **PR**: after testing the branch a Super admin clicks **Raise pull request**; **Close pull request** abandons it without merging.
+
+## Local setup
+
+### Prerequisites
+
+Node.js 22+ and a running `sdlc-admin` API (see [sdlc-admin/README.md](../sdlc-admin/README.md)). Dependencies are installed once from the repository root with `npm install`.
+
+### Run
+
+```powershell
+cd SDLC-Agent
+npm run dev --workspace sdlc-ui        # http://localhost:3000
+```
+
+The API is expected at `http://localhost:8000`. In development the API accepts the UI from ports 3000–3009; if you run the UI on another port (`npx --workspace sdlc-ui next dev -p 3001`), also set `app.frontend_url` in `config/config.yaml` so sign-in returns to that port.
+
+The first visit to each page compiles it, which can take a few seconds on Windows.
+
+### Environment variables
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `NEXT_PUBLIC_API_URL` | `http://localhost:8000` | API base URL as seen from the browser. Inlined at build time, so it is a build argument for the Docker image |
+| `NEXT_PUBLIC_DEV_USER` | `dev@example.com` | Email used by the development-only "continue without a password" button |
+| `NEXT_DIST_DIR` | `.next` | Separate build folder, e.g. `.next-build`, so `next build` can run next to `next dev` |
+
+### Scripts
+
+| Script | What it does |
+|---|---|
+| `npm run dev` / `npm run build` / `npm start` | Develop on port 3000, production build (standalone output), serve the build |
+| `npm run typecheck` / `npm run lint` | `tsc --noEmit` / ESLint (Next.js, React hooks rules) |
+| `npm test` | Vitest unit tests (`src/**/*.test.ts(x)`) |
+| `npm run test:e2e` | Playwright end-to-end suite |
+
+## Project structure
+
+| Path | What lives there |
+|---|---|
+| `src/app/` | App Router pages; `(workspace)/` holds the signed-in area that shares the sidebar shell |
+| `src/app/components/` | App components: workspace shell and team switcher, chat composer / markdown / plan card / tool steps, repository picker, role select, invite form, audit log, run preview, status screens, command palette |
+| `src/components/ui/` | shadcn/ui primitives |
+| `src/lib/` | API clients and types, role labels, formatting (relative time, durations, browser names), redirects |
+| `e2e/` | Playwright specs, fake Azure Boards server, global setup |
+
+## End-to-end tests
+
+The Playwright suite covers sign-in with email and password → skipping onboarding → a chat message with a streamed reply → starting a fix run from chat → the run detail page. No model keys or trackers are needed:
+
+- **Fake model provider:** the test API runs with `AGENT_PROVIDER=fake`; it streams `Echo: <message>` and calls a tool when a message contains `[[tool:<name> {json input}]]`.
+- **Fake Azure Boards** (`e2e/fake-boards.mjs`, port 4010) answers work-item reads, so `start_fix` can snapshot a ticket; the run then fails at cloning, which is enough to check the run is created and rendered.
+- **Seed** (`npm run e2e:seed --workspace sdlc-admin`): creates or resets `e2e@example.com` / `E2e#Pass2026!`, the "E2E Project" and its integration; Playwright's global setup runs it unless `E2E_SKIP_SEED=1`.
+
+```powershell
+cd sdlc-ui
+npx playwright install chromium        # once
+$env:E2E_DATABASE_URL = "postgresql://postgres:postgres@localhost:5432/sdlc_agent_e2e"; npx playwright test
+```
+
+Playwright starts its own API on port 8100 and UI on port 3100 (`NEXT_DIST_DIR=.next-e2e`), so it runs next to your dev servers. Overrides: `E2E_API_URL`, `E2E_BASE_URL`, `E2E_BOARDS_URL`, `E2E_EMAIL`, `E2E_PASSWORD`, `E2E_PROJECT`, `E2E_UI_COMMAND`.
+
+## Deployment
+
+`sdlc-ui/Dockerfile` builds the Next.js standalone server (port 3000, non-root). Pass `NEXT_PUBLIC_API_URL` as a build argument with the public API URL, and add the UI's https origin to the API's `cors.origins`.
