@@ -13,9 +13,12 @@ export function anthropic(): Anthropic {
 
 export class AnthropicProvider implements ModelProvider {
   readonly id = "anthropic";
+  private readonly client?: Pick<Anthropic, "messages">;
 
   /** `client` overrides the shared SDK client (tests). */
-  constructor(private readonly client?: Pick<Anthropic, "messages">) {}
+  constructor(client?: Pick<Anthropic, "messages">, apiKey?: string) {
+    this.client = client ?? (apiKey ? new Anthropic({ apiKey, maxRetries: 4, timeout: 600_000 }) : undefined);
+  }
 
   async stream(turn: ModelTurn): Promise<ModelResponse> {
     const client = this.client ?? anthropic();

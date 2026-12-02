@@ -134,6 +134,12 @@ export default function ChatPage() {
 
   // Models and tools offered by the server, with the user's last choices restored.
   useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const connected = params.get("connected");
+    const connectionError = params.get("connection_error");
+    if (connected === "github") window.setTimeout(() => toast.success("GitHub connected. Loading your Copilot models."), 0);
+    if (connectionError) window.setTimeout(() => toast.error(connectionError), 0);
+    if (connected || connectionError) window.history.replaceState(null, "", window.location.pathname);
     void api.chatOptions().then((result) => {
       setOptions(result);
       const savedModel = window.localStorage.getItem(MODEL_KEY);
@@ -464,6 +470,16 @@ export default function ChatPage() {
   }
 
   const modelLabels = useMemo(() => new Map(options?.models.map((item) => [item.id, item.label]) ?? []), [options]);
+  const reloadChatOptions = useCallback(async () => {
+    const result = await api.chatOptions();
+    setOptions(result);
+    if (!result.models.some((item) => item.id === model)) {
+      const fallback = result.models.find((item) => item.is_default)?.id ?? result.models[0]?.id ?? "";
+      setModel(fallback);
+      window.localStorage.setItem(MODEL_KEY, fallback);
+    }
+    return result;
+  }, [model]);
   // A stopped reply stays on screen until its stored version arrives on the live stream.
   const liveReply = live && live.sessionId === session?.id
     && !(live.userId !== null && messages.some((message) => message.role === "assistant" && message.kind !== "plan" && message.id > live.userId!))
@@ -489,6 +505,24 @@ export default function ChatPage() {
       options={options}
       model={model}
       onModelChange={(id) => { setModel(id); window.localStorage.setItem(MODEL_KEY, id); }}
+      onConnectClaude={async (apiKey) => {
+        const result = await api.connectAnthropicModel(apiKey);
+        await reloadChatOptions();
+        toast.success(`Claude connected · ${result.model_count} models available.`);
+      }}
+      onDisconnectClaude={async () => {
+        await api.disconnectAnthropicModel();
+        await reloadChatOptions();
+        toast.success("Claude disconnected.");
+      }}
+      onConnectGitHubCopilot={async () => {
+        const { authorize_url } = await api.authorizeConnection("github", "/chat");
+        window.location.assign(authorize_url);
+      }}
+      onRefreshModels={async () => {
+        const result = await reloadChatOptions();
+        toast.success(`${result.model_connections.github_copilot.model_count} GitHub Copilot models available.`);
+      }}
       toolGroups={toolGroups}
       onToolGroupsChange={(ids) => { setToolGroups(ids); window.localStorage.setItem(TOOLS_KEY, JSON.stringify(ids)); }}
       mcpServers={mcpServers}
@@ -504,10 +538,10 @@ export default function ChatPage() {
   );
 
   return (
-    <div className="grid h-[calc(100svh-3.5rem)] min-h-[560px] grid-cols-1 md:grid-cols-[264px_minmax(0,1fr)]">
+    <div className="grid h-[calc(100svh-3.5rem)] min-h-[560px] grid-cols-1 md:grid-cols-[minmax(0,1fr)_264px]">
       <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">{announcement}</p>
       {/* Conversations */}
-      <aside className="hidden min-h-0 flex-col border-r bg-muted/30 md:flex">
+      <aside className="hidden min-h-0 flex-col border-l bg-muted/30 md:col-start-2 md:row-start-1 md:flex">
         <div className="space-y-3 p-3 pt-4">
           <Button className="w-full justify-start" onClick={newChat}><SquarePen /> New conversation</Button>
           <InputGroup className="h-8 bg-background">
@@ -565,7 +599,7 @@ export default function ChatPage() {
       </aside>
 
       {/* Conversation */}
-      <section className="flex min-h-0 min-w-0 flex-col bg-background">
+      <section className="flex min-h-0 min-w-0 flex-col bg-background md:col-start-1 md:row-start-1">
         {conversation ? (
           <>
             <div className="flex items-center justify-between gap-3 border-b px-5 py-3 md:px-8">

@@ -6,7 +6,15 @@ export type ToolDefinition = Anthropic.Messages.Tool;
 
 export class AgentStopped extends Error {}
 
-export type ProviderId = "anthropic" | "azure_openai" | "openai_compatible";
+export type ProviderId = "anthropic" | "azure_openai" | "openai_compatible" | "copilot";
+
+export type ToolResultContent = Exclude<Anthropic.Messages.ToolResultBlockParam["content"], string | undefined>;
+
+export interface ModelToolResult {
+  content: ToolResultContent;
+  is_error: boolean;
+  text: string;
+}
 
 export interface ModelTurn {
   /** Provider-specific model id (Anthropic model id or Azure deployment name). */
@@ -20,6 +28,12 @@ export interface ModelTurn {
   onTextDelta?: (text: string) => void;
   /** Called when a new text block starts while streaming. */
   onTextBlock?: () => void;
+  /** Tool execution is supplied by the host so each model uses the same restricted toolbox. */
+  callTool?: (name: string, input: unknown) => Promise<ModelToolResult>;
+  onToolStart?: (id: string, name: string, input: unknown) => Promise<void> | void;
+  onToolCall?: (name: string, input: unknown, result: ModelToolResult, id: string) => Promise<void> | void;
+  maxToolCalls?: number;
+  maxToolTurns?: number;
 }
 
 export type ResponseBlock =

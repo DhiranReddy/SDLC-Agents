@@ -6,12 +6,15 @@ import type Anthropic from "@anthropic-ai/sdk";
 import { audit } from "../audit.js";
 import { inTransaction, pool } from "../db.js";
 import { AppError, badRequest, conflict, notFound } from "../errors.js";
+import { getAccessToken, listConnections } from "../connections/service.js";
+import { parseModelId } from "../agent/providers/index.js";
+import { anthropicApiKey } from "../model-connections.js";
 import { roleLabels, type AuthenticatedUser } from "../models.js";
 import { attachmentBlocks, attachmentContent, attachmentNote, checkAttachmentCount, storeAttachmentContent, validateAttachment, type AttachmentUpload } from "./attachments.js";
 import { removeQueuedBlobs } from "../storage/deletions.js";
 import { chatTurns } from "../observability/metrics.js";
 import { tryLockChatSession } from "./lock.js";
-import { resolveChatOptions } from "./options.js";
+import { chatModelsForUser, resolveChatOptions } from "./options.js";
 import { nextPlanStatus, type PlanData, type PlanDecision } from "./plans.js";
 import { toolLabel, toolSummary } from "./tools.js";
 
@@ -258,7 +261,17 @@ export interface ChatTurn {
  */
 export async function startTurn(user: AuthenticatedUser, sessionId: string, content: string, options: SendOptions = {}): Promise<ChatTurn> {
   const session = await ownedSession(user, sessionId);
-  const chosen = resolveChatOptions(options);
+  const catalog = await chatModelsForUser(user.id);
+  const chosen = resolveChatOptions(options, catalog.models);
+  const provider = parseModelId(chosen.model).provider;
+  const anthropicKey = provider === "anthropic" ? await anthropicApiKey(user.id) : null;
+  let copilotToken: string | null = null;
+  if (provider === "copilot") {
+    const github = (await listConnections(user.id)).find((connection) => connection.provider === "github");
+    if (!github) throw new AppError(412, "Connect GitHub before selecting a Copilot model");
+    copilotToken = (await getAccessToken(github.id)).token;
+  }
+  const credentials = { anthropicApiKey: anthropicKey, copilotToken };
   if (options.mcp_servers) await checkChosenServers(user.org_id, options.mcp_servers);
   const mcpServers = options.mcp_servers ? [...new Set(options.mcp_servers)] : undefined;
   const attachmentIds = [...new Set(options.attachment_ids ?? [])];
@@ -282,7 +295,9 @@ export async function startTurn(user: AuthenticatedUser, sessionId: string, cont
       projectId = options.project_id;
       await pool.query("UPDATE chat_sessions SET project_id = $2 WHERE id = $1", [sessionId, projectId]);
     }
-    return { run: (hooks = {}) => runTurn(user, sessionId, content, attachmentIds, projectId, chosen, mcpServers, hooks).finally(release) };
+    return {
+      run: (hooks = {}) => runTurn(user, sessionId, content, attachmentIds, projectId, chosen, mcpServers, credentials, hooks).finally(release),
+    };
   } catch (error) {
     await release();
     throw error;
@@ -303,6 +318,7 @@ async function runTurn(
   projectId: string | null,
   chosen: ReturnType<typeof resolveChatOptions>,
   mcpServers: string[] | undefined,
+  credentials: { anthropicApiKey: string | null; copilotToken: string | null },
   hooks: TurnHooks,
 ): Promise<TurnResult> {
   const userId = await inTransaction(async (client) => {
@@ -341,6 +357,8 @@ async function runTurn(
     await runAgent({
       system,
       model: chosen.model,
+      anthropicApiKey: credentials.anthropicApiKey ?? undefined,
+      copilotToken: credentials.copilotToken ?? undefined,
       messages,
       toolbox,
       maxSteps: 12,

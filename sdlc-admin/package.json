@@ -24,6 +24,7 @@
     "@fastify/cors": "^10.0.2",
     "@fastify/swagger": "^9.9.5",
     "@fastify/swagger-ui": "^6.1.5",
+    "@microsoft/copilot-sdk": "^2.0.6",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "dockerode": "^4.0.2",
     "dotenv": "^16.4.7",

@@ -25,6 +25,8 @@ export interface AgentOptions {
   signal?: AbortSignal;
   /** Anthropic client override (tests). */
   client?: Pick<Anthropic, "messages">;
+  anthropicApiKey?: string;
+  copilotToken?: string;
   /** fetch override for HTTP-based providers such as Azure OpenAI (tests). */
   fetch?: FetchLike;
   /** Provider override (tests); `model` is then passed through unchanged. */
@@ -70,7 +72,12 @@ export async function runAgent(options: AgentOptions): Promise<AgentResult> {
   const modelId = options.model ?? settings.AGENT_FIX_MODEL ?? settings.ANTHROPIC_MODEL;
   const selected = options.provider
     ? { provider: options.provider, model: modelId, maxTokens: settings.ANTHROPIC_MAX_OUTPUT_TOKENS }
-    : selectProvider(modelId, { anthropicClient: options.client, fetch: options.fetch });
+    : selectProvider(modelId, {
+      anthropicClient: options.client,
+      anthropicApiKey: options.anthropicApiKey,
+      copilotToken: options.copilotToken,
+      fetch: options.fetch,
+    });
   let finalText = "";
   let streamedText = false;
   for (let step = 0; step < options.maxSteps; step++) {
@@ -92,6 +99,17 @@ export async function runAgent(options: AgentOptions): Promise<AgentResult> {
         tools: options.toolbox.tools,
         maxTokens: selected.maxTokens,
         signal: options.signal,
+        callTool: async (name, input) => {
+          if (options.maxToolCalls !== undefined && toolCalls.count >= options.maxToolCalls) {
+            return { content: [{ type: "text", text: "Tool call limit reached; not run." }], is_error: true, text: "Tool call limit reached; not run." };
+          }
+          toolCalls.count += 1;
+          return options.toolbox.call(name, input);
+        },
+        onToolStart: options.onToolStart,
+        onToolCall: options.onToolCall,
+        maxToolCalls: options.maxToolCalls === undefined ? undefined : options.maxToolCalls - toolCalls.count,
+        maxToolTurns: options.maxSteps,
         ...(onTextDelta
           ? {
             onTextBlock: () => {

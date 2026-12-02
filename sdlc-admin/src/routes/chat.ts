@@ -7,7 +7,7 @@ import {
   chatUpdates, createChatSession, decidePlan, deleteAttachment, deleteChatSession, getAttachment, listChatSessions, listMessages,
   sendMessage, setChatPinned, startTurn, uploadAttachment,
 } from "../chat/service.js";
-import { chatModels, PLATFORM_SERVER, TOOL_GROUPS } from "../chat/options.js";
+import { chatModelsForUser, PLATFORM_SERVER, TOOL_GROUPS } from "../chat/options.js";
 import { sseFrame } from "../chat/sse.js";
 import { settings } from "../config.js";
 import { AppError } from "../errors.js";
@@ -249,7 +249,16 @@ export async function chatRoutes(fastify: FastifyInstance): Promise<void> {
       security: bearer,
       response: {
         200: z.object({
-          models: z.array(z.object({ id: z.string(), label: z.string(), is_default: z.boolean(), provider: z.enum(["anthropic", "azure_openai", "openai_compatible"]) })),
+          models: z.array(z.object({ id: z.string(), label: z.string(), is_default: z.boolean(), provider: z.enum(["anthropic", "azure_openai", "openai_compatible", "copilot"]) })),
+          model_connections: z.object({
+            anthropic: z.object({ connected: z.boolean(), model_count: z.number().int() }),
+            github_copilot: z.object({
+              connected: z.boolean(),
+              account_name: z.string().nullable(),
+              model_count: z.number().int(),
+              error: z.string().nullable(),
+            }),
+          }),
           mcp_servers: z.array(z.object({
             id: z.string(),
             label: z.string(),
@@ -262,21 +271,29 @@ export async function chatRoutes(fastify: FastifyInstance): Promise<void> {
         }),
       },
     },
-  }, async (request) => ({
-    models: chatModels(),
-    mcp_servers: [
-      { ...PLATFORM_SERVER, external: false, tool_groups: TOOL_GROUPS },
-      ...(await listMcpServers(currentUser(request).org_id, true)).map((server) => ({
-        id: server.id,
-        label: server.name,
-        description: `External MCP server · ${server.host}`,
-        external: true,
-        tools: server.tools,
-        tool_groups: [{ id: `mcp:${server.id}`, label: server.name, description: `Tools from ${server.host}`, tools: server.tools }],
-      })),
-    ],
-    external_mcp_url: `${settings.APP_PUBLIC_URL}/mcp`,
-  }));
+  }, async (request) => {
+    const user = currentUser(request);
+    const [available, mcpServers] = await Promise.all([
+      chatModelsForUser(user.id),
+      listMcpServers(user.org_id, true),
+    ]);
+    return {
+      models: available.models,
+      model_connections: available.connections,
+      mcp_servers: [
+        { ...PLATFORM_SERVER, external: false, tool_groups: TOOL_GROUPS },
+        ...mcpServers.map((server) => ({
+          id: server.id,
+          label: server.name,
+          description: `External MCP server · ${server.host}`,
+          external: true,
+          tools: server.tools,
+          tool_groups: [{ id: `mcp:${server.id}`, label: server.name, description: `Tools from ${server.host}`, tools: server.tools }],
+        })),
+      ],
+      external_mcp_url: `${settings.APP_PUBLIC_URL}/mcp`,
+    };
+  });
 
   app.delete("/chat/sessions/:session_id", {
     preHandler: authenticate,

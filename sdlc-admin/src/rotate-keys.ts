@@ -6,6 +6,7 @@ import { decryptSecret, encryptSecret, needsReencryption } from "./secrets.js";
 /** Every column holding a value from encryptSecret. */
 export const ENCRYPTED_COLUMNS = [
   { table: "oauth_connections", columns: ["access_token_ciphertext", "refresh_token_ciphertext"] },
+  { table: "user_model_connections", columns: ["api_key_ciphertext"] },
   { table: "notification_channels", columns: ["target_ciphertext"] },
   { table: "workspace_mcp_servers", columns: ["headers_ciphertext"] },
 ] as const;

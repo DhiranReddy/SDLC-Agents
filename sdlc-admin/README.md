@@ -102,9 +102,10 @@ Settings come from `config/config.yaml` at the repository root (git-ignored); `<
 
 | Section | Keys | Notes |
 |---|---|---|
-| `anthropic` | `api_key`, `model` (default `claude-opus-5`), `chat_models`, `max_output_tokens` | Anthropic models are listed in the picker even without a key |
+| `anthropic` | `api_key`, `model` (default `claude-opus-5`), `chat_models`, `max_output_tokens` | Users can connect their own encrypted Anthropic API key from the chat model picker; active models are loaded for that account. Claude.ai subscriptions do not include API access |
 | `azure_openai` | `endpoint`, `api_key`, `api_version`, `deployments`, `max_output_tokens` | Each deployment appears as `azure:<deployment>` |
 | `openai_compatible` | `name`, `base_url`, `api_key`, `models`, `temperature`, `top_p`, `max_output_tokens` | e.g. NVIDIA `https://integrate.api.nvidia.com/v1`; models appear as `oc:<model>`; 429/5xx are retried with backoff. The model must support tool calling |
+| Existing GitHub OAuth connection | — | Users can connect GitHub Copilot from the model picker; the SDK lists models available to that account |
 | `agent` | `chat_model`, `fix_model` | Defaults for chat and fix runs (any picker id); both default to `anthropic.model` |
 
 Changing a model, key or URL only needs a config edit and an API restart.

@@ -21,6 +21,15 @@ test("chat offers the default model first and ignores duplicates", () => {
   ]);
 });
 
+test("Copilot models are namespaced and included in the provider catalog", () => {
+  const models = chatModels("claude-opus-5", [], [], [], [{ id: "gpt-4.1", label: "GPT-4.1" }]);
+  assert.deepEqual(models.map(({ id, label, provider }) => [id, label, provider]), [
+    ["claude-opus-5", "Claude Opus 5", "anthropic"],
+    ["copilot:gpt-4.1", "GPT-4.1 (GitHub Copilot)", "copilot"],
+  ]);
+  assert.equal(resolveChatOptions({ model: "copilot:gpt-4.1" }, models).model, "copilot:gpt-4.1");
+});
+
 test("Azure OpenAI deployments are listed after the Anthropic models with namespaced ids", () => {
   assert.deepEqual(chatModels("claude-opus-5", ["azure:sneaky"], ["gpt-4o", " ", "gpt-4o"], []), [
     { id: "claude-opus-5", label: "Claude Opus 5", is_default: true, provider: "anthropic" },

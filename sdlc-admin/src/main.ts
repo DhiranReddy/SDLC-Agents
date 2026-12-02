@@ -22,6 +22,7 @@ import { allowedOrigins, corsProblems, registerSecurityHeaders } from "./securit
 import { authRoutes } from "./routes/auth.js";
 import { chatRoutes } from "./routes/chat.js";
 import { connectionRoutes } from "./routes/connections.js";
+import { modelConnectionRoutes } from "./routes/model-connections.js";
 import { healthRoutes } from "./routes/health.js";
 import { mcpRoutes } from "./routes/mcp.js";
 import { mcpServerRoutes } from "./routes/mcp-servers.js";
@@ -110,6 +111,7 @@ export function buildApp() {
   app.register(healthRoutes);
   app.register(authRoutes);
   app.register(connectionRoutes);
+  app.register(modelConnectionRoutes);
   app.register(projectRoutes);
   app.register(chatRoutes);
   app.register(runRoutes);

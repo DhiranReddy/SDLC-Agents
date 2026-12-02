@@ -233,7 +233,7 @@ export interface ChatModel {
   id: string;
   label: string;
   is_default: boolean;
-  provider?: "anthropic" | "azure_openai" | "openai_compatible";
+  provider?: "anthropic" | "azure_openai" | "openai_compatible" | "copilot";
 }
 
 export interface ToolGroup {
@@ -245,6 +245,10 @@ export interface ToolGroup {
 
 export interface ChatOptions {
   models: ChatModel[];
+  model_connections: {
+    anthropic: { connected: boolean; model_count: number };
+    github_copilot: { connected: boolean; account_name: string | null; model_count: number; error: string | null };
+  };
   mcp_servers: Array<{ id: string; label: string; description: string; external?: boolean; tools?: string[]; tool_groups: ToolGroup[] }>;
   external_mcp_url: string;
 }
@@ -645,6 +649,10 @@ export const api = {
   pinChatSession: (id: string, pinned: boolean) =>
     request<ChatSession>(`/chat/sessions/${id}/pin`, { ...json({ pinned }), method: "PUT" }),
   chatOptions: () => request<ChatOptions>("/chat/options"),
+  connectAnthropicModel: (api_key: string) =>
+    request<{ connected: true; model_count: number }>("/model-connections/anthropic", { ...json({ api_key }), method: "PUT" }),
+  disconnectAnthropicModel: () =>
+    request<void>("/model-connections/anthropic", { method: "DELETE" }),
   deleteChatSession: (id: string) =>
     request<void>(`/chat/sessions/${id}`, { method: "DELETE" }),
   createChatSession: () =>

@@ -108,6 +108,8 @@ const csv = (fallback: string[]) =>
     z.array(z.string()),
   );
 
+const optionalBoolean = z.enum(["true", "false"]).transform((value) => value === "true").optional();
+
 // Each setting maps to config/config.yaml as <section>.<key>, e.g. GOOGLE_CLIENT_ID -> google.client_id.
 const settingsSchema = z.object({
   ENVIRONMENT: z.enum(["development", "staging", "production"]).default("development"),
@@ -172,6 +174,9 @@ const settingsSchema = z.object({
   OPENAI_COMPATIBLE_MODELS: csv([]),
   OPENAI_COMPATIBLE_TEMPERATURE: z.coerce.number().min(0).max(2).optional(),
   OPENAI_COMPATIBLE_TOP_P: z.coerce.number().gt(0).max(1).optional(),
+  // NVIDIA Nemotron's chat-template flags are needed to preserve tool-call output.
+  OPENAI_COMPATIBLE_ENABLE_THINKING: optionalBoolean,
+  OPENAI_COMPATIBLE_FORCE_NONEMPTY_CONTENT: optionalBoolean,
   OPENAI_COMPATIBLE_MAX_OUTPUT_TOKENS: z.coerce.number().int().positive().default(16_384),
 
   // Default model in the chat picker (any chat model id, e.g. `oc:<model>`); defaults to ANTHROPIC_MODEL.

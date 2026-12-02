@@ -457,9 +457,10 @@ Shared-key and managed-identity auth for Azure Blob are future work.
    then starts a fix. Progress streams over SSE (`/chat/sessions/{id}/stream`). The composer offers:
    - **Slash commands** — `/fix`, `/plan`, `/explain`, `/ticket`, `/status`, `/pr`, `/cancel`, `/runs`, `/ready`, `/projects`,
      `/onboard`, `/connect`, `/notify`, `/checks`, plus `/new`, `/model`, `/tools`, `/project` for the chat itself.
-   - **Model picker** — `GET /chat/options` lists `anthropic.model` (the default) plus any ids in `anthropic.chat_models`
-     (comma-separated, e.g. `claude-opus-5,claude-sonnet-5`), then each `azure_openai.deployments` entry as `azure:<deployment>`
-     when Azure OpenAI is configured. Each reply records the model that wrote it.
+   - **Model picker** — `GET /chat/options` lists configured Anthropic and hosted-provider models, plus models discovered from the
+     signed-in user's connections. Users can connect an Anthropic API key (stored encrypted per user; Claude.ai Pro/Max plans do
+     not include API access) or connect GitHub Copilot through GitHub OAuth; Copilot models are loaded for that account. Each
+     reply records the model that wrote it.
    - **Tools** — the sdlc-platform MCP server's tools grouped as Tickets, Fix runs, Projects, Accounts and Notifications; switched-off
      groups are hidden from the model for that message. The popover also copies the `/mcp` endpoint for external clients.
    - **Project focus** — pins the conversation to a project so the agent stops asking which one.
