@@ -30,7 +30,7 @@ export async function connectionRoutes(fastify: FastifyInstance): Promise<void> 
             provider: z.enum(connectionProviders),
             account_name: z.string().nullable(),
             scopes: z.string().nullable(),
-            metadata: z.record(z.unknown()).describe("Atlassian: accessible Jira sites. Azure DevOps: organizations."),
+            metadata: z.record(z.string(), z.unknown()).describe("Atlassian: accessible Jira sites. Azure DevOps: organizations."),
             connected_at: z.string(),
           })),
         }),

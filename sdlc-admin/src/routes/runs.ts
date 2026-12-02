@@ -48,6 +48,7 @@ const runOut = z.object({
     }).nullable(),
   }),
   instructions: z.string().nullable(),
+  model_id: z.string().nullable(),
   base_branch: z.string(),
   branch: z.string().nullable(),
   commit_sha: z.string().nullable(),

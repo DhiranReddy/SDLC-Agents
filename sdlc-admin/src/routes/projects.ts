@@ -101,7 +101,7 @@ const ticketOut = z.object({
     comments: z.array(z.object({ author: z.string().nullable(), created_at: z.string().nullable(), body: z.string() })),
     attachments: z.array(z.object({ id: z.string(), name: z.string(), url: z.string(), size: z.number().nullable(), mime_type: z.string().nullable() })),
     related: z.array(z.object({ relation: z.string(), id: z.string().nullable(), url: z.string().nullable() })),
-    raw: z.record(z.unknown()),
+    raw: z.record(z.string(), z.unknown()),
   }),
 });
 
