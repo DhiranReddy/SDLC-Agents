@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { ArrowLeft, ArrowRight, Eye, EyeOff, FolderGit2, LockKeyhole, ShieldCheck, Sparkles, TriangleAlert } from "lucide-react";
 import { api, githubLoginUrl, googleLoginUrl, type AuthProviders } from "@/lib/api";
 import { safeRedirectPath } from "@/lib/redirect";
@@ -50,6 +50,8 @@ export default function LoginPage() {
   const router = useRouter();
   const [mode, setMode] = useState<Mode>("signin");
   const [providers, setProviders] = useState<AuthProviders | null>(null);
+  const [providerLoadError, setProviderLoadError] = useState(false);
+  const [loadingProviders, setLoadingProviders] = useState(true);
   const [redirectTo, setRedirectTo] = useState("/chat");
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -59,14 +61,27 @@ export default function LoginPage() {
   const [error, setError] = useState("");
   const [touched, setTouched] = useState(false);
 
+  const loadProviders = useCallback(async () => {
+    setLoadingProviders(true);
+    setProviderLoadError(false);
+    try {
+      setProviders(await api.providers());
+    } catch {
+      setProviders(null);
+      setProviderLoadError(true);
+    } finally {
+      setLoadingProviders(false);
+    }
+  }, []);
+
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     setMode(params.get("intent") === "signup" ? "signup" : "signin");
     setRedirectTo(safeRedirectPath(params.get("redirect_to")) ?? "/chat");
     const message = params.get("error");
     if (message) setError(humanizeError(message));
-    void api.providers().then(setProviders).catch(() => setProviders({ google: false, github: false, password: true, dev_login: false }));
-  }, []);
+    void loadProviders();
+  }, [loadProviders]);
 
   function switchMode(next: Mode) {
     setMode(next);
@@ -130,13 +145,13 @@ export default function LoginPage() {
         <div className="relative"><Logo /></div>
         <div className="relative max-w-md animate-fade-up">
           <p className="flex items-center gap-2 text-[11px] font-semibold tracking-[0.12em] text-muted-foreground uppercase">
-            <span className="size-1.5 rounded-full bg-brand-accent" /> From ticket to tested branch
+            <span className="size-1.5 rounded-full bg-brand-accent" /> From request to tested branch
           </p>
           <h1 className="mt-5 text-4xl leading-[1.08] font-semibold tracking-[-0.035em] text-balance text-foreground lg:text-[2.75rem]">
             Good work deserves<br />a <span className="text-brand-accent">faster first pass.</span>
           </h1>
           <p className="mt-5 text-[15px] leading-relaxed text-muted-foreground">
-            Connect your repositories and tickets. The agent investigates, makes a focused change on its own branch, and runs your checks — you review and decide what ships.
+            Describe a bug, feature or enhancement. The agent investigates, makes a focused change on its own branch, and runs your checks. Tickets are optional; you decide what ships.
           </p>
           <ul className="mt-9 space-y-5">
             {benefits.map(({ icon: Icon, title, body }) => (
@@ -175,6 +190,18 @@ export default function LoginPage() {
             <Alert variant="destructive" className="mt-6">
               <TriangleAlert />
               <AlertDescription>{error}</AlertDescription>
+            </Alert>
+          )}
+
+          {providerLoadError && (
+            <Alert variant="destructive" className="mt-6">
+              <TriangleAlert />
+              <AlertDescription className="flex items-center justify-between gap-3">
+                <span>Could not reach the API to load sign-in options. Check that the backend is running.</span>
+                <Button type="button" variant="outline" size="sm" disabled={loadingProviders} onClick={() => void loadProviders()}>
+                  Retry
+                </Button>
+              </AlertDescription>
             </Alert>
           )}
 
