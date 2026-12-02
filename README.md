@@ -54,7 +54,7 @@ flowchart LR
 | **sdlc-platform MCP** | MCP server (in-process, also at `POST /mcp`) | 19 tools for accounts, projects, tickets, fix runs, pull requests and notifications. Enforces the caller's team and role inside every tool. |
 | **Fix agent** | AI agent (background job) | Works one request or ticket in a cloned repository through four per-run MCP servers: **ticket**, **workspace**, **sandbox**, **fix-control** (14 tools). |
 | **Job worker** | Postgres queue (`SKIP LOCKED`) | Runs fix runs and notification deliveries with retries, heartbeats, dead letters and crash recovery. Runs inside the API process by default, or standalone. |
-| **Sandbox** | Docker container per run | Read-only root, no capabilities, CPU/memory/PID limits, no credentials. Runs the project's own install/build/lint/test commands. Falls back to an edit-only mode when Docker is not available. |
+| **Sandbox** | Docker container per run | Read-only root, no capabilities, CPU/memory/PID limits, no credentials. Runs the project's own install/build/lint/test commands. Edit-only fallback is development-only; staging and production require a working sandbox. |
 | **Notifications** | Senders | Slack and Teams webhooks, Outlook (Microsoft Graph) and Gmail (Gmail API). The person who started a fix is emailed at every stage. |
 
 ## The flow, step by step
@@ -68,8 +68,16 @@ flowchart LR
    The run detail page streams sandbox stdout/stderr and records file create/update/delete activity; output is bounded and common credential patterns are redacted.
 6. **Push and notify —** If every check passes the change is committed and pushed to the feature branch. The team gets a summary with clear test steps in chat, by email and on any configured channel.
 7. **Review and PR —** The developer tests the branch. When asked to *raise PR*, the agent links to the run page, where a **Super admin** confirms and the pull request into the base branch is created. Ticket comments are not posted automatically. Merges and closes come back through webhooks.
+8. **Review feedback and tracker updates —** On the run page, refresh GitHub/Azure PR feedback and explicitly approve a follow-up run. It retains the original request and model. By default it prepares a separate branch; users with push permission can instead approve updating the existing PR branch. Existing-PR updates require a working sandbox, fresh verification, current push access and an unchanged PR head. A lease and ancestry check prevent overwriting concurrent work or rewriting history. Confirm ticket comments and Jira/Azure Boards state changes separately; external writes are audited.
+9. **Release and operations —** A project's lifecycle page supports both manual release/health evidence and approved GitHub Actions delivery requests. A Super admin configures a trusted workflow and allowed environments; developers request deploy, rollback or health-check execution, then a Super admin explicitly approves dispatch. Status refresh correlates the exact provider run without dispatching again. The repository-owned workflow performs the actual operation; its outcome is not independent proof of production health.
 
 **Contributors** can prepare fixes but not push them: their run stops at **prepared** (checked and saved). They share the run ID, and a Solution developer or Super admin says *push run &lt;id&gt;* — the saved change is re-applied and pushed without running the AI again.
+
+### SDLC coverage and remaining boundaries
+
+The application supports requirements capture and approved planning, implementation, independent verification, approved review follow-up commits, ticket updates, and GitHub Actions delivery orchestration. It is not a self-contained cloud deployment or continuous-monitoring platform: a repository-owned delivery adapter, GitHub environment protections and valid OAuth permissions are required. Azure Pipelines delivery, scheduled monitoring and autonomous rollback remain outside this integration. See the [delivery setup and workflow contract](infra/README.md#delivery-and-operations).
+
+Local regression tests exercise bugs, features and enhancements through real temporary Git clones, commits and feature-branch pushes using a synthetic model and simulated sandbox. They also verify that failed checks do not publish branches. This is not proof of a real model/Docker/hosted-SCM run: valid provider credentials, a running Docker daemon, repository authorization and an approved live trial remain required.
 
 ## Roles
 
@@ -93,7 +101,7 @@ Roles are enforced on the server (REST routes and inside every MCP tool); the UI
 | **Node.js** + npm | 22 or newer | Both applications |
 | **PostgreSQL** | 15 or newer (local service or Docker) | All data |
 | **Git** | 2.40+ | Cloning and pushing in fix runs |
-| **Docker Desktop** or **Rancher Desktop** (dockerd) | any recent | The fix sandbox. Optional: without it fixes run in edit-only mode and are marked *not verified* |
+| **Docker Desktop** or **Rancher Desktop** (dockerd) | any recent | Required for verified runs. Development can use explicitly labelled, unverified edit-only output; staging/production cannot. |
 | An **AI model key** | Anthropic, Azure OpenAI, or an OpenAI-compatible API (e.g. NVIDIA `nvapi-…`) | Chat replies and fix runs |
 | **OAuth apps** | Google, GitHub, Atlassian (and/or Azure DevOps) | Sign-in, repositories, tickets |
 
@@ -167,6 +175,10 @@ Open **http://localhost:3000**, sign in, and follow the onboarding wizard. In de
 
 ## Everyday commands
 
+Run `npm run doctor --workspace sdlc-admin` before troubleshooting a failed change. It checks database/schema readiness, Docker daemon access and model configuration without printing secrets or executing repository code. Add `-- --probe-model` to make a bounded synthetic tool-calling request to the configured provider (may incur a small model charge; no repository content is sent). A configured key is not proof of valid model access: HTTP 401/403 requires correcting the provider credentials/permissions.
+
+Runs started from chat retain the selected model, rather than silently switching providers in the worker. The worker resolves the requester's current user-model credentials when it executes the run; no model keys are stored in jobs. Non-chat runs use `agent.fix_model`, then `agent.chat_model`, then the Anthropic default. Explicit project toolchain overrides survive detection and refinement.
+
 | Command (repo root) | What it does |
 |---|---|
 | `npm run typecheck` | Type-check API and UI |
@@ -184,7 +196,7 @@ sdlc-ui/             Frontend — Next.js dashboard and chat console
   src/lib/           API client and shared frontend types
 sdlc-admin/          Backend — Fastify REST + SSE API and agent workflow
   src/               API routes, workflow nodes, GitHub, repo and safety logic
-  src/sandbox/       SandboxDriver interface and Docker / Fly implementations
+  src/sandbox/       SandboxDriver interface, Docker implementation and unimplemented Fly stub
   migrations/        SQL migrations
   tests/             Tests, mirroring the src/ folder layout (npm test)
 infra/               Deployment notes and manifests
@@ -234,7 +246,7 @@ azure_openai:   # optional: offers each deployment in the chat picker as azure:<
   deployments: [gpt-4o, gpt-4o-mini]       # or "gpt-4o,gpt-4o-mini"
   max_output_tokens: 16000                 # default
 agent:
-  fix_model: azure:gpt-4o                  # optional: model for fix runs; defaults to anthropic.model
+  fix_model: azure:gpt-4o                  # optional: default for non-chat runs; otherwise chat_model, then anthropic.model
 ```
 
 Azure OpenAI models appear in the picker (labelled e.g. "GPT-4o (Azure)") only when `endpoint`, `api_key` and
@@ -297,8 +309,12 @@ are not mass-reformatted.
 
 ### End-to-end tests
 
+The backend suite also includes `sdlc-admin/tests/runs/pipeline.test.ts`: direct bugs, features and enhancements traverse the real database/queue state, MCP edit/submit tools, independent verification, commit and push to a temporary **local Git repository**. Failed checks must not publish a branch, and staging/production reject edit-only or commandless verification. Its model and sandbox are simulated; this is not evidence that a real model, Docker image or hosted SCM integration works. Run database-backed tests only against a dedicated test database, never a shared development/production database.
+
 `sdlc-ui/e2e/` holds a Playwright suite (Chromium) covering sign-in with email and password → skipping onboarding →
-a chat message with a streamed reply → starting a fix run from chat → the run detail page. No model keys or
+a chat message with a streamed reply → starting a fix run from chat → the run detail page, including selected-model metadata.
+A second journey records release evidence, links a degraded health observation and verifies both persist after a reload.
+Both journeys include accessibility checks; finite entrance animations finish before contrast is measured. No model keys or
 trackers are needed:
 
 - **Fake model provider** (`sdlc-admin/src/agent/providers/fake.ts`): `AGENT_PROVIDER=fake` routes every model to it
@@ -306,8 +322,8 @@ trackers are needed:
   `[[tool:<name> {json input}]]` and then reports the tool's result. It refuses to run when `ENVIRONMENT` or
   `NODE_ENV` is `production`.
 - **Fake Azure Boards** (`sdlc-ui/e2e/fake-boards.mjs`, port 4010) answers work-item reads, so `start_fix` can
-  snapshot a ticket. The fix run itself then fails at cloning (no real repository or Docker needed); the suite
-  only checks that the run is created and its status renders.
+  snapshot a ticket. The fix run itself then fails at cloning (no real repository or Docker needed), or remains
+  queued with `WORKER_ENABLED=false`; the suite only checks that the run is created and its status renders.
 - **Seed** (`npm run e2e:seed --workspace sdlc-admin`, `sdlc-admin/scripts/e2e-seed.ts`): migrates, then creates or
   resets `e2e@example.com` / `E2e#Pass2026!`, the "E2E Project" with placeholder GitHub/Azure DevOps connections
   and its Boards integration, and clears that user's chats and the project's runs. Playwright's global setup runs
@@ -329,7 +345,7 @@ seed and that API at a separate database; create it first. Outside CI, servers a
 **CI** (`.github/workflows/ci.yml`, on pushes to `main` and pull requests): `npm ci`, typecheck, migrations and
 backend tests against a `postgres:17` service (settings come from `DATABASE_URL`, `SECURITY_ENCRYPTION_KEY` and
 `SECURITY_JWT_SECRET` generated per run — no `config.yaml`), UI tests, both production builds, a lint job
-(`npm run lint`), an end-to-end job (Postgres service → migrate → seed → Playwright with Chromium; the HTML report
+(`npm run lint`), a production dependency audit gate, an end-to-end job (Postgres service → migrate → seed → Playwright with Chromium; the HTML report
 and traces are uploaded when it fails) and a build-only job for each Docker image. Dependabot
 (`.github/dependabot.yml`) opens weekly grouped minor/patch updates for npm, GitHub Actions and both Dockerfiles.
 
@@ -389,6 +405,8 @@ run per project can be queued or running at a time (starting another returns 409
 org's monthly token budget (Usage page) is used up, new chat messages and fix runs are refused with HTTP 402 until
 the next month (UTC) or until an admin raises the budget; replies and runs already in progress finish, while runs
 still queued fail with the same reason when they would start.
+
+The wall-clock deadline aborts in-flight model/MCP requests, and sandbox commands are capped to the remaining run time. Local sandbox tool calls no longer inherit the MCP SDK's 60-second default timeout. Clone/push operations still have their own Git timeouts; a remote push already in progress cannot be recalled.
 
 **Security headers.** Every API response carries `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
 `Referrer-Policy: no-referrer`, `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'` (not on `/docs`),

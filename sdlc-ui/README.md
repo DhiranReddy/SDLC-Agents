@@ -1,6 +1,6 @@
 # SDLC Agent — Web app (`sdlc-ui`)
 
-*The chat console and team workspace for SDLC Agent*
+_The chat console and team workspace for SDLC Agent_
 
 Team overview · December 2026
 
@@ -12,58 +12,60 @@ In one line: **sign in → choose team → onboard a repo → describe a bug, fe
 
 ## How it's built
 
-| Concern | Choice |
-|---|---|
-| Framework | **Next.js 15** (App Router, client components), **React 19**, TypeScript |
-| Styling | **Tailwind CSS v4** + **shadcn/ui** components (`src/components/ui`), `lucide-react` icons, Geist fonts, light/dark theme |
+| Concern    | Choice                                                                                                                                                                                                                                            |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Framework  | **Next.js 15** (App Router, client components), **React 19**, TypeScript                                                                                                                                                                          |
+| Styling    | **Tailwind CSS v4** + **shadcn/ui** components (`src/components/ui`), `lucide-react` icons, Geist fonts, light/dark theme                                                                                                                         |
 | API access | `src/lib/api.ts` — typed client with bearer access token, automatic refresh via the httpOnly refresh cookie, session-expiry handling; feature clients in `team-api.ts`, `activity-api.ts`, `account-api.ts`, `usage-api.ts`, `mcp-servers-api.ts` |
-| Streaming | Fetch-based Server-Sent Events for chat replies and live run progress (SSE needs the `Authorization` header, so `EventSource` is not used) |
-| Roles | `GET /auth/me` returns `role`, `role_label`, `permissions` and `teams`; `src/lib/roles.ts` holds the labels and descriptions |
-| Security | Strict Content-Security-Policy and security headers from `next.config.mjs`; `connect-src` limited to the API origin |
-| Tests | **Vitest** + Testing Library for units, **Playwright** for end-to-end |
+| Streaming  | Fetch-based Server-Sent Events for chat replies and live run progress (SSE needs the `Authorization` header, so `EventSource` is not used)                                                                                                        |
+| Roles      | `GET /auth/me` returns `role`, `role_label`, `permissions` and `teams`; `src/lib/roles.ts` holds the labels and descriptions                                                                                                                      |
+| Security   | Strict Content-Security-Policy and security headers from `next.config.mjs`; `connect-src` limited to the API origin                                                                                                                               |
+| Tests      | **Vitest** + Testing Library for units, **Playwright** for end-to-end                                                                                                                                                                             |
 
 ## Pages
 
-| Route | Who | What it does |
-|---|---|---|
-| `/login` | Public | Sign in or sign up with Google, GitHub or email + password; providers that are not configured are shown as such |
-| `/auth/callback` | Public | Finishes OAuth sign-in and opens chat (new users go to onboarding) |
-| `/verify-email`, `/forgot-password`, `/reset-password` | Public | Email verification and password reset |
-| `/invite?token=…` | Public / user | Accept a team invitation; the team is added to your teams and becomes current |
-| `/onboarding` | Super admin | Wizard: connect GitHub or Azure DevOps → tick repositories (search, multi-select, base branch per repo) → optionally connect Jira / Azure Boards → invite members. Other roles see "Ask a Super admin to onboard projects" |
-| `/chat` | Member | Chat console: streamed replies, tool steps, plan cards, slash commands, model and tool pickers, project focus, attachments, live run progress |
-| `/runs`, `/runs/[id]` | Member | Run dashboard with status filters (incl. *Prepared (waiting for push)*); run detail with timeline, changes, checks, test steps and who requested / pushed / raised / closed |
-| `/projects` | Member | Onboarded projects; "Onboard projects" for Super admins |
-| `/integrations` | Member (manage: Super admin) | Connected accounts and notification channels (Slack, Teams, Outlook, Gmail) |
-| `/team` | Member (manage: Super admin) | Members and roles, invites, rename, audit log, danger zone (delete team) |
-| `/activity` | Super admin | Team health and monitoring: KPIs, failures, per-member table, sessions, prompts, actions |
-| `/usage` | Member (budget: Super admin) | Token usage, cost estimate, monthly budget |
-| `/workspace` | Member (manage: Super admin) | External MCP servers for the chat agent |
-| `/settings` | User | Profile, password, sign-in methods, sessions |
+| Route                                                  | Who                                 | What it does                                                                                                                                                                                                               |
+| ------------------------------------------------------ | ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/login`                                               | Public                              | Sign in or sign up with Google, GitHub or email + password; providers that are not configured are shown as such                                                                                                            |
+| `/auth/callback`                                       | Public                              | Finishes OAuth sign-in and opens chat (new users go to onboarding)                                                                                                                                                         |
+| `/verify-email`, `/forgot-password`, `/reset-password` | Public                              | Email verification and password reset                                                                                                                                                                                      |
+| `/invite?token=…`                                      | Public / user                       | Accept a team invitation; the team is added to your teams and becomes current                                                                                                                                              |
+| `/onboarding`                                          | Super admin                         | Wizard: connect GitHub or Azure DevOps → tick repositories (search, multi-select, base branch per repo) → optionally connect Jira / Azure Boards → invite members. Other roles see "Ask a Super admin to onboard projects" |
+| `/chat`                                                | Member                              | Chat console: streamed replies, tool steps, plan cards, slash commands, model and tool pickers, project focus, attachments, live run progress                                                                              |
+| `/runs`, `/runs/[id]`                                  | Member                              | Run dashboard with status filters (incl. _Prepared (waiting for push)_); run detail with timeline, changes, checks, test steps, PR review feedback and approved follow-up/ticket sync                                      |
+| `/projects`                                            | Member                              | Onboarded projects and project lifecycle evidence                                                                                                                                                                          |
+| `/projects/[id]/lifecycle`                             | Member (record: project push roles) | Manual release/health evidence plus approval-gated GitHub Actions deploy, rollback and health-check requests; dispatch requires Super admin approval                                                                        |
+| `/integrations`                                        | Member (manage: Super admin)        | Connected accounts and notification channels (Slack, Teams, Outlook, Gmail)                                                                                                                                                |
+| `/team`                                                | Member (manage: Super admin)        | Members and roles, invites, rename, audit log, danger zone (delete team)                                                                                                                                                   |
+| `/activity`                                            | Super admin                         | Team health and monitoring: KPIs, failures, per-member table, sessions, prompts, actions                                                                                                                                   |
+| `/usage`                                               | Member (budget: Super admin)        | Token usage, cost estimate, monthly budget                                                                                                                                                                                 |
+| `/workspace`                                           | Member (manage: Super admin)        | External MCP servers for the chat agent                                                                                                                                                                                    |
+| `/settings`                                            | User                                | Profile, password, sign-in methods, sessions                                                                                                                                                                               |
 
 ## What each role sees
 
-| UI element | Super admin | Solution developer | Contributor |
-|---|:---:|:---:|:---:|
-| Team switcher (switch between own teams) | ✅ | ✅ | ✅ |
-| "Create team" in the switcher | ✅ | — | — |
-| Team page: invite, change role, deactivate, remove, rename, delete | ✅ | read-only | read-only |
-| Onboarding wizard, "Onboard projects…" in the projects dropdown | ✅ | — | — |
-| Start work runs from chat | ✅ | ✅ | ✅ (changes are prepared) |
-| Run detail: **Push feature branch** (prepared runs) | ✅ | ✅ | share run ID box |
-| Run detail: **Raise pull request** | ✅ | disabled, tooltip | disabled, tooltip |
-| Run detail: **Close pull request** (confirm dialog; PRs raised by SDLC Agent only) | ✅ | — | — |
-| Activity page in the sidebar | ✅ | — | — |
-| Manage notification channels, MCP servers, budget | ✅ | — | — |
+| UI element                                                                         | Super admin | Solution developer |        Contributor        |
+| ---------------------------------------------------------------------------------- | :---------: | :----------------: | :-----------------------: |
+| Team switcher (switch between own teams)                                           |     ✅      |         ✅         |            ✅             |
+| "Create team" in the switcher                                                      |     ✅      |         —          |             —             |
+| Team page: invite, change role, deactivate, remove, rename, delete                 |     ✅      |     read-only      |         read-only         |
+| Onboarding wizard, "Onboard projects…" in the projects dropdown                    |     ✅      |         —          |             —             |
+| Start work runs from chat                                                          |     ✅      |         ✅         | ✅ (changes are prepared) |
+| Run detail: **Push feature branch** (prepared runs)                                |     ✅      |         ✅         |     share run ID box      |
+| Run detail: **Raise pull request**                                                 |     ✅      | disabled, tooltip  |     disabled, tooltip     |
+| Run detail: **Close pull request** (confirm dialog; PRs raised by SDLC Agent only) |     ✅      |         —          |             —             |
+| Activity page in the sidebar                                                       |     ✅      |         —          |             —             |
+| Manage notification channels, MCP servers, budget                                  |     ✅      |         —          |             —             |
 
 ## The flow in the UI
 
 1. **Sign in** at `/login`. The sidebar header shows the current team and your role; the switcher lists your other teams.
 2. **Onboard** (Super admin): `/onboarding` connects GitHub or Azure DevOps, lists the repositories you can access, and onboards only the ones you tick, each with its own base branch and result. Already-onboarded repositories are marked.
 3. **Chat**: describe a bug, feature or enhancement and choose a project; no ticket is required. The agent may show a plan card for approval before starting work. If you provide a ticket ID, the agent can import its details and acceptance criteria. Progress streams into the conversation.
-4. **Run**: `/runs/[id]` shows each step live: cloning, fixing (every tool call, with the reason when one fails), verification checks, push. Edit-only runs are labelled *not verified*.
-5. **Hand-off**: a Contributor's run ends as *Prepared*; they copy the run ID for a Solution developer or Super admin, who clicks **Push feature branch** (or says *push run &lt;id&gt;* in chat).
-6. **PR**: after testing the branch a Super admin clicks **Raise pull request** and confirms (asking *raise PR* in chat links here); **Close pull request** abandons it without merging.
+4. **Run**: `/runs/[id]` shows each step live: cloning, fixing (every tool call, with the reason when one fails), verification checks, push. Edit-only runs are labelled _not verified_.
+5. **Hand-off**: a Contributor's run ends as _Prepared_; they copy the run ID for a Solution developer or Super admin, who clicks **Push feature branch** (or says _push run &lt;id&gt;_ in chat).
+6. **PR**: after testing the branch a Super admin clicks **Raise pull request** and confirms (asking _raise PR_ in chat links here); **Close pull request** abandons it without merging.
+7. **Review and operations**: run detail can read current PR feedback; a member must explicitly confirm before a follow-up starts. Users with push permission may opt into verified updates to the existing PR branch; otherwise a separate branch is created. Ticket comments/status changes require separate confirmation. Project lifecycle pages retain manual evidence and add GitHub Actions delivery configuration, pending deploy/rollback/health-check requests, explicit Super admin dispatch approval and correlated status refresh. The repository-owned workflow executes the operation; see the [delivery setup](../infra/README.md#delivery-and-operations).
 
 ## Local setup
 
@@ -84,30 +86,30 @@ The first visit to each page compiles it, which can take a few seconds on Window
 
 ### Environment variables
 
-| Variable | Default | Purpose |
-|---|---|---|
-| `NEXT_PUBLIC_API_URL` | `http://localhost:8000` | API base URL as seen from the browser. Inlined at build time, so it is a build argument for the Docker image |
-| `NEXT_PUBLIC_DEV_USER` | `dev@example.com` | Email used by the development-only "continue without a password" button |
-| `NEXT_DIST_DIR` | `.next` | Separate build folder, e.g. `.next-build`, so `next build` can run next to `next dev` |
+| Variable               | Default                 | Purpose                                                                                                      |
+| ---------------------- | ----------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `NEXT_PUBLIC_API_URL`  | `http://localhost:8000` | API base URL as seen from the browser. Inlined at build time, so it is a build argument for the Docker image |
+| `NEXT_PUBLIC_DEV_USER` | `dev@example.com`       | Email used by the development-only "continue without a password" button                                      |
+| `NEXT_DIST_DIR`        | `.next`                 | Separate build folder, e.g. `.next-build`, so `next build` can run next to `next dev`                        |
 
 ### Scripts
 
-| Script | What it does |
-|---|---|
+| Script                                        | What it does                                                                |
+| --------------------------------------------- | --------------------------------------------------------------------------- |
 | `npm run dev` / `npm run build` / `npm start` | Develop on port 3000, production build (standalone output), serve the build |
-| `npm run typecheck` / `npm run lint` | `tsc --noEmit` / ESLint (Next.js, React hooks rules) |
-| `npm test` | Vitest unit tests (`src/**/*.test.ts(x)`) |
-| `npm run test:e2e` | Playwright end-to-end suite |
+| `npm run typecheck` / `npm run lint`          | `tsc --noEmit` / ESLint (Next.js, React hooks rules)                        |
+| `npm test`                                    | Vitest unit tests (`src/**/*.test.ts(x)`)                                   |
+| `npm run test:e2e`                            | Playwright end-to-end suite                                                 |
 
 ## Project structure
 
-| Path | What lives there |
-|---|---|
-| `src/app/` | App Router pages; `(workspace)/` holds the signed-in area that shares the sidebar shell |
+| Path                  | What lives there                                                                                                                                                                                           |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/app/`            | App Router pages; `(workspace)/` holds the signed-in area that shares the sidebar shell                                                                                                                    |
 | `src/app/components/` | App components: workspace shell and team switcher, chat composer / markdown / plan card / tool steps, repository picker, role select, invite form, audit log, run preview, status screens, command palette |
-| `src/components/ui/` | shadcn/ui primitives |
-| `src/lib/` | API clients and types, role labels, formatting (relative time, durations, browser names), redirects |
-| `e2e/` | Playwright specs, fake Azure Boards server, global setup |
+| `src/components/ui/`  | shadcn/ui primitives                                                                                                                                                                                       |
+| `src/lib/`            | API clients and types, role labels, formatting (relative time, durations, browser names), redirects                                                                                                        |
+| `e2e/`                | Playwright specs, fake Azure Boards server, global setup                                                                                                                                                   |
 
 ## End-to-end tests
 
