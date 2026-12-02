@@ -299,7 +299,9 @@ export async function refineToolchain(config: RunConfig, read: FileReader, files
         next.setup = `printf '#!/bin/sh\\nexec google-chrome --no-sandbox --disable-gpu --disable-dev-shm-usage "$@"\\n' > ${HOME}/bin/chrome && chmod +x ${HOME}/bin/chrome`;
       }
     }
-    if (!next.test) next.notes.push("package.json has no test script; only build and lint are verified.");
+    if (!next.test && !(config.overridden?.includes("test") && config.test)) {
+      next.notes.push("package.json has no test script; only configured build and lint checks can run.");
+    }
   }
 
   if (config.stack === "dotnet") {
@@ -338,7 +340,7 @@ export async function refineToolchain(config: RunConfig, read: FileReader, files
   if (filesUnder(files, config.working_dir).some((file) => /\.vcxproj$/i.test(file)) && config.stack === "generic") {
     next.notes.push("Visual Studio C/C++ projects (.vcxproj) need MSBuild on Windows; add a CMakeLists.txt or set build/test commands.");
   }
-  return next;
+  return keepOverrides(next, config);
 }
 
 function parseJson(text: string | null): unknown {
@@ -366,7 +368,7 @@ export function applyOverrides(config: RunConfig, overrides: RunConfigOverrides 
 /** Overrides win over detection, so re-detection after cloning keeps what the user configured. */
 export function keepOverrides(detected: RunConfig, saved: RunConfig): RunConfig {
   const overrides: Record<string, string | null> = {};
-  for (const key of saved.overridden) {
+  for (const key of saved.overridden ?? []) {
     if (key === "image" || key === "working_dir" || key === "install" || key === "build" || key === "lint" || key === "test") {
       overrides[key] = saved[key];
     }

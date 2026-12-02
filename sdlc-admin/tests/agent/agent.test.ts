@@ -8,7 +8,7 @@ import test from "node:test";
 import type { SandboxDriver } from "../../src/sandbox/base.js";
 import { RunWorkspace, type RunWorkspaceActivity } from "../../src/runs/workspace.js";
 import { detectToolchain } from "../../src/toolchain.js";
-import { controlServer, workspaceServer } from "../../src/agent/servers/fix.js";
+import { controlServer, sandboxServer, workspaceServer } from "../../src/agent/servers/fix.js";
 import { platformServer } from "../../src/agent/servers/platform.js";
 import { McpToolbox } from "../../src/agent/toolbox.js";
 
@@ -188,5 +188,74 @@ test("the agent edits code only through MCP tools, within the repository and out
     }
   } finally {
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("read_file can read bounded ranges of files larger than the full-read limit", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "sdlc-large-file-test-"));
+  const workspace = new RunWorkspace(root, detectToolchain(["large.ts"]), [], "large-file", {} as SandboxDriver);
+  const toolbox = await McpToolbox.connect([workspaceServer(workspace)]);
+  try {
+    await writeFile(path.join(root, "large.ts"), Array.from({ length: 10_000 }, (_, i) => `line ${i + 1} ${"x".repeat(80)}`).join("\n"));
+    const result = await toolbox.call("read_file", { path: "large.ts", start_line: 9000, end_line: 9002 });
+    assert.equal(result.is_error, false, result.text);
+    assert.match(result.text, /lines 9000-9002 of 10000/);
+    assert.match(result.text, /9001 {2}line 9001/);
+    assert.doesNotMatch(result.text, /line 8999|line 9003/);
+    assert.equal((await toolbox.call("read_file", { path: "large.ts", start_line: 3, end_line: 2 })).is_error, true);
+  } finally {
+    await toolbox.close();
+    await workspace.close();
+  }
+});
+
+test("failed sandbox commands and checks are tool errors, not successful tool results", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "sdlc-failed-check-test-"));
+  const driver: SandboxDriver = {
+    name: "test",
+    create: async () => ({ id: "test", driver: "test", workdir: "/workspace" }),
+    exec: async () => ({ exit_code: 1, stdout: "", stderr: "Assertion failed", duration_seconds: 0, ok: false }),
+    putDirectory: async () => {},
+    getDirectory: async () => {},
+    destroy: async () => {},
+  };
+  const workspace = new RunWorkspace(root, detectToolchain(["package.json"]), [], "failed-check", driver);
+  const toolbox = await McpToolbox.connect([sandboxServer(workspace)]);
+  try {
+    for (const [name, input] of [["run_checks", { steps: ["test"] }], ["run_command", { command: "npm test" }]] as const) {
+      const result = await toolbox.call(name, input);
+      assert.equal(result.is_error, true, result.text);
+      assert.match(result.text, /Assertion failed/);
+    }
+  } finally {
+    await toolbox.close();
+    await workspace.close();
+  }
+});
+
+test("sandbox commands cannot outlive the remaining run budget", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "sdlc-command-deadline-test-"));
+  const timeouts: string[] = [];
+  const driver: SandboxDriver = {
+    name: "test",
+    create: async () => ({ id: "test", driver: "test", workdir: "/workspace" }),
+    exec: async (_handle, command) => {
+      timeouts.push(command[3]);
+      return { exit_code: 0, stdout: "", stderr: "", duration_seconds: 0, ok: true };
+    },
+    putDirectory: async () => {},
+    getDirectory: async () => {},
+    destroy: async () => {},
+  };
+  const workspace = new RunWorkspace(root, detectToolchain(["package.json"]), [], "deadline", driver);
+  try {
+    workspace.deadline = Date.now() + 2000;
+    await workspace.run("test", "npm test", 900);
+    assert.ok(Number(timeouts[0]) <= 2 && Number(timeouts[0]) >= 1);
+    workspace.deadline = Date.now() - 1;
+    await assert.rejects(workspace.run("test", "npm test"), /deadline has been reached/);
+    assert.equal(timeouts.length, 1);
+  } finally {
+    await workspace.close();
   }
 });

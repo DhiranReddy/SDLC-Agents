@@ -5,6 +5,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { truncate } from "../utils.js";
+import { settings } from "../config.js";
 
 type ToolResultContent = Exclude<Anthropic.Messages.ToolResultBlockParam["content"], string | undefined>;
 
@@ -164,14 +165,19 @@ export class McpToolbox {
     for (const name of [...this.routes.keys()]) if (!allowed.has(name)) this.routes.delete(name);
   }
 
-  async call(name: string, input: unknown): Promise<{ content: ToolResultContent; is_error: boolean; text: string }> {
+  async call(name: string, input: unknown, signal?: AbortSignal): Promise<{ content: ToolResultContent; is_error: boolean; text: string }> {
     const route = this.routes.get(name);
     if (!route) return { content: [{ type: "text", text: `Unknown tool ${name}` }], is_error: true, text: `Unknown tool ${name}` };
     try {
       const result = await route.client.callTool(
         { name: route.name, arguments: (input ?? {}) as Record<string, unknown> },
         undefined,
-        route.remote ? { timeout: REMOTE_CALL_TIMEOUT_MS } : undefined,
+        {
+          signal,
+          // The SDK's 60s default used to time out valid dependency installs and test suites.
+          timeout: route.remote ? REMOTE_CALL_TIMEOUT_MS
+            : route.name === "run_checks" || route.name === "run_command" ? settings.RUN_MAX_WALL_SECONDS * 1000 + 60_000 : 60_000,
+        },
       );
       const content: ToolResultContent = [];
       const texts: string[] = [];

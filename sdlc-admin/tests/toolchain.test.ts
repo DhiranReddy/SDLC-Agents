@@ -62,3 +62,21 @@ test("user overrides survive re-detection after cloning", () => {
   assert.equal(redetected.image, "node:20-bookworm");
   assert.match(redetected.install ?? "", /yarn install/);
 });
+
+test("refinement preserves explicitly configured commands, working directory and image", async () => {
+  const saved = applyOverrides(detectToolchain(["package.json"]), {
+    working_dir: "web",
+    image: "node:24-bookworm",
+    test: "npx vitest run",
+    lint: "npx eslint src",
+    build: null,
+  });
+  const refined = await refineToolchain(saved, reader({
+    "web/package.json": JSON.stringify({ scripts: { build: "vite build" } }),
+  }), ["web/package.json"]);
+  assert.equal(refined.image, "node:24-bookworm");
+  assert.equal(refined.working_dir, "web");
+  assert.equal(refined.test, "npx vitest run");
+  assert.equal(refined.lint, "npx eslint src");
+  assert.equal(refined.build, null);
+});
