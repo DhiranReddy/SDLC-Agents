@@ -51,14 +51,14 @@ export default function RunsPage() {
     <Page>
       <PageHeader
         eyebrow="The work in motion"
-        title="Fix runs"
-        description="Follow each ticket from investigation to a branch that's ready for your review."
+        title="Work runs"
+        description="Follow each bug fix, feature or enhancement from investigation to a branch that's ready for your review."
         actions={<Button asChild><Link href="/chat"><MessageSquareText data-icon="inline-start" /> Start from chat</Link></Button>}
       />
 
       {runs.length === 0 ? (
-        <EmptyBlock icon={Workflow} title="No fix runs yet" className="py-16" action={<Button asChild><Link href="/chat">Open agent chat <ArrowRight data-icon="inline-end" /></Link></Button>}>
-          Share a ticket ID in chat and the agent will investigate, fix and verify it on a new branch.
+        <EmptyBlock icon={Workflow} title="No work runs yet" className="py-16" action={<Button asChild><Link href="/chat">Open agent chat <ArrowRight data-icon="inline-end" /></Link></Button>}>
+          Describe a bug, feature or enhancement in chat. You can also provide a ticket ID if you want to use an existing work item.
         </EmptyBlock>
       ) : (
         <div className="flex flex-col gap-4">
@@ -81,7 +81,7 @@ export default function RunsPage() {
             </Tabs>
             <InputGroup className="h-9 bg-card xl:max-w-72">
               <InputGroupAddon><Search /></InputGroupAddon>
-              <InputGroupInput value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search ticket, project, branch, person or run ID" aria-label="Search runs" />
+              <InputGroupInput value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search request, project, branch, person or run ID" aria-label="Search runs" />
             </InputGroup>
           </div>
 
@@ -93,9 +93,9 @@ export default function RunsPage() {
                 {visible.map((run) => (
                   <li key={run.id}>
                     <Link href={`/runs/${run.id}`} className="flex items-center gap-3 px-4 py-3.5 transition-colors outline-none hover:bg-muted/60 focus-visible:bg-muted/60">
-                      <IconTile icon={Ticket} tone={runTone(run.status)} />
+                      <IconTile icon={run.ticket.source === "user_request" ? MessageSquareText : Ticket} tone={runTone(run.status)} />
                       <span className="min-w-0 flex-1">
-                        <span className="block truncate text-sm font-medium">{run.ticket.id} · {run.ticket.title}</span>
+                        <span className="block truncate text-sm font-medium">{run.ticket.source === "user_request" ? "Request" : run.ticket.id} · {run.ticket.title}</span>
                         <span className="block truncate text-xs text-muted-foreground">
                           {run.project_name} · <span className="font-mono">{run.branch ?? `from ${run.base_branch}`}</span>
                           {run.requested_by && <> · by {run.requested_by_id === user.id ? "you" : run.requested_by.name ?? run.requested_by.email}</>}

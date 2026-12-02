@@ -12,9 +12,10 @@ describe("parseInput", () => {
     expect(parsed).toEqual({ kind: "error", message: "Unknown command /deploy. Type / to see what's available." });
   });
 
-  it("requires the argument of commands that declare one", () => {
-    expect(parseInput("/fix")).toEqual({ kind: "error", message: "/fix needs a ticket, for example /fix PAY-7325." });
-    expect(parseInput("/plan   ")).toMatchObject({ kind: "error" });
+  it("allows ticket-optional work commands but still requires ticket-only commands", () => {
+    expect(parseInput("/fix")).toMatchObject({ kind: "prompt", text: "What bug, feature or enhancement should I work on? A ticket is optional." });
+    expect(parseInput("/plan")).toMatchObject({ kind: "prompt", text: "Propose a plan for my request: the files to change, approach, tests and risks. A ticket is optional. Don't start work until I confirm." });
+    expect(parseInput("/ticket")).toMatchObject({ kind: "error" });
   });
 
   it("returns browser actions without building a prompt, ignoring any argument", () => {
@@ -25,7 +26,7 @@ describe("parseInput", () => {
   });
 
   it("builds the agent prompt from the command and its argument", () => {
-    expect(parseInput("/fix PAY-7325")).toMatchObject({ kind: "prompt", command: { name: "fix" }, text: "Fix ticket PAY-7325." });
+    expect(parseInput("/fix PAY-7325")).toMatchObject({ kind: "prompt", command: { name: "fix" }, text: "Implement this request or ticket: PAY-7325. If it is a ticket ID, read it first; otherwise treat it as my direct request. Use the focused project." });
     expect(parseInput("/status")).toMatchObject({ kind: "prompt", text: "What's the status of my latest fix run?" });
     expect(parseInput("/status PAY-9")).toMatchObject({ text: "What's the status of the fix for PAY-9?" });
     expect(parseInput("/runs")).toMatchObject({ kind: "prompt", text: "List my recent fix runs with their status." });

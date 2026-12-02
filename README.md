@@ -1,16 +1,16 @@
 # SDLC Agent
 
-*AI bug-fixing agent: from ticket to a pull request*
+*AI software-engineering agent: from request to a tested change*
 
 Team overview · December 2026
 
 ## What is SDLC Agent?
 
-Once a project is past development and into QA or production, every defect follows the same manual path: a ticket is raised in Jira or Azure Boards, a developer reads it, finds the relevant code, reproduces the issue, makes the change, tests it and pushes it for review. A large share of that effort is repetitive, especially for clearly described defects with defined acceptance criteria.
+Software changes often start as a bug report, feature idea or enhancement request in chat—not necessarily a Jira ticket. Developers still need to understand the request, find the relevant code, make a focused change, run the project's checks and push it for review.
 
-SDLC Agent is a secure, multi-team web application that automates that path with an AI agent and keeps developers in control. After signing in with their organisation account, a user onboards a project, connects it to the team's ticket system and source repository, and from then on works with the agent through a chat console.
+SDLC Agent is a secure, multi-team web application that automates that path with an AI agent and keeps developers in control. After signing in, a user onboards a repository and asks for work in chat. Jira and Azure Boards are optional: connect one only when you want the agent to import ticket details.
 
-In one line: **ticket number in chat → AI reads the ticket and acceptance criteria → fixes the code in an isolated sandbox → verifies with the project's own build and tests → pushes a feature branch → the team is notified with a summary and test steps → a Super admin raises the pull request.**
+In one line: **describe a bug, feature or enhancement (or provide a ticket) → AI works in an isolated sandbox → verifies with the project's own build and tests → pushes a feature branch → the team is notified with a summary and test steps → a Super admin raises the pull request.**
 
 ## How it's built
 
@@ -50,9 +50,9 @@ flowchart LR
 |---|---|---|
 | **Web app** (`sdlc-ui`) | Next.js app | Sign-in (Google, GitHub, email), onboarding wizard, chat console with streamed replies, runs dashboard with live activity, project controls and repository memory, team and role management, activity monitoring, and an in-app notification inbox. |
 | **API** (`sdlc-admin`) | Fastify REST + SSE | Auth and sessions, OAuth connections, projects and project policies, chat, runs and live events, teams/RBAC, notification channels and user inbox/preferences, webhooks, usage, metrics. Applies database migrations on startup. |
-| **Chat agent** | AI agent | Greets the user, reads tickets, confirms the project, proposes a plan when the change is risky, starts fixes, pushes prepared fixes and raises or closes PRs — only through the **sdlc-platform** MCP server. |
+| **Chat agent** | AI agent | Turns direct requests or optional tickets into repository changes, proposes a plan when the change is risky, starts runs, pushes prepared changes and raises or closes PRs — only through the **sdlc-platform** MCP server. |
 | **sdlc-platform MCP** | MCP server (in-process, also at `POST /mcp`) | 19 tools for accounts, projects, tickets, fix runs, pull requests and notifications. Enforces the caller's team and role inside every tool. |
-| **Fix agent** | AI agent (background job) | Works one ticket in a cloned repository through four per-run MCP servers: **ticket**, **workspace**, **sandbox**, **fix-control** (14 tools). |
+| **Fix agent** | AI agent (background job) | Works one request or ticket in a cloned repository through four per-run MCP servers: **ticket**, **workspace**, **sandbox**, **fix-control** (14 tools). |
 | **Job worker** | Postgres queue (`SKIP LOCKED`) | Runs fix runs and notification deliveries with retries, heartbeats, dead letters and crash recovery. Runs inside the API process by default, or standalone. |
 | **Sandbox** | Docker container per run | Read-only root, no capabilities, CPU/memory/PID limits, no credentials. Runs the project's own install/build/lint/test commands. Falls back to an edit-only mode when Docker is not available. |
 | **Notifications** | Senders | Slack and Teams webhooks, Outlook (Microsoft Graph) and Gmail (Gmail API). The person who started a fix is emailed at every stage. |
@@ -60,13 +60,13 @@ flowchart LR
 ## The flow, step by step
 
 1. **Sign in and choose a team —** Users sign in with Google, GitHub or email and password. A user can belong to several **teams** and switches between them; their role applies per team.
-2. **Onboard (Super admin) —** Connect GitHub or Azure DevOps with OAuth, tick the repositories to onboard and their base branch, and connect Jira or Azure Boards. The language and build/test toolchain are detected automatically.
+2. **Onboard (Super admin) —** Connect GitHub or Azure DevOps with OAuth and onboard repositories with their base branch. The language and build/test toolchain are detected automatically. Connecting Jira or Azure Boards is optional.
    Project settings let Super admins set run limits, protected paths, allowed roles for starting fixes/pushing/raising PRs, and curated repository notes for the agent.
-3. **Ask the agent —** In chat the user gives a ticket number (`SCRUM-2`, `7325`). The agent fetches the ticket, summarises it with its acceptance criteria, and asks which project to fix it in. For risky changes it proposes a plan and waits for approval.
-4. **Fix in isolation —** A background run clones the repository into a temporary folder, creates `bugfix/<ticket>` (bugs) or `feature/<ticket>` (other types), and the fix agent finds the root cause, edits the code and adds a regression test, running the project's own commands in the sandbox.
+3. **Ask the agent —** In chat, describe a bug, feature or enhancement and select a project; no ticket is required. The agent can also fetch a Jira or Azure Boards ticket when you provide its ID. For risky changes it proposes a plan and waits for approval.
+4. **Work in isolation —** A background run clones the repository into a temporary folder, creates a `bugfix/` or `feature/` branch, and the agent investigates the request, edits the code and adds a regression test, running the project's own commands in the sandbox.
 5. **Verify independently —** The platform re-checks the change itself, never trusting the agent: change-size limits, protected paths, a secret scan, and a fresh-sandbox install, build, lint and test, plus a regression-test check. Failures go back to the agent for another attempt.
    The run detail page streams sandbox stdout/stderr and records file create/update/delete activity; output is bounded and common credential patterns are redacted.
-6. **Push and notify —** If every check passes the change is committed (`SCRUM-2: Add Google SSO login button`) and pushed to the feature branch. The team gets a summary with clear test steps in chat, by email and on any configured channel.
+6. **Push and notify —** If every check passes the change is committed and pushed to the feature branch. The team gets a summary with clear test steps in chat, by email and on any configured channel.
 7. **Review and PR —** The developer tests the branch. When asked to *raise PR*, the agent links to the run page, where a **Super admin** confirms and the pull request into the base branch is created. Ticket comments are not posted automatically. Merges and closes come back through webhooks.
 
 **Contributors** can prepare fixes but not push them: their run stops at **prepared** (checked and saved). They share the run ID, and a Solution developer or Super admin says *push run &lt;id&gt;* — the saved change is re-applied and pushed without running the AI again.
@@ -75,7 +75,7 @@ flowchart LR
 
 | Capability | Super admin | Solution developer | Contributor |
 |---|:---:|:---:|:---:|
-| Chat, read tickets, start fixes | ✅ | ✅ | ✅ (fix is prepared, not pushed) |
+| Chat, read tickets, start work runs | ✅ | ✅ | ✅ (changes are prepared, not pushed) |
 | Push feature branches (incl. a contributor's prepared fix by run ID) | ✅ | ✅ | ❌ |
 | Raise pull requests; close PRs raised by SDLC Agent | ✅ | ❌ | ❌ |
 | Create, rename, delete teams; invite, re-role, remove members | ✅ | ❌ | ❌ |
@@ -158,12 +158,12 @@ Open **http://localhost:3000**, sign in, and follow the onboarding wizard. In de
 
 > **Corporate networks with HTTPS inspection** (e.g. Cisco Secure Access): the `dev` and `worker` scripts already pass `--use-system-ca` so Node trusts the Windows certificate store. Docker image pulls may additionally need the corporate root certificate added to Docker.
 
-### 6. First fix, end to end
+### 6. First change, end to end
 
-1. Sign in → **Onboarding**: connect GitHub, tick a repository, choose its base branch, connect Jira and pick the project key.
-2. Create a Jira ticket with a clear description and acceptance criteria (e.g. `SCRUM-2`).
-3. In **Chat**: `show ticket SCRUM-2`, then `fix SCRUM-2`. Follow the live progress.
-4. Check the pushed `bugfix/SCRUM-2` or `feature/SCRUM-2` branch, test it, then (as Super admin) say `raise PR` and confirm on the run page.
+1. Sign in → **Onboarding**: connect GitHub, select a repository and choose its base branch. Connecting Jira or Azure Boards is optional.
+2. In **Chat**, describe a bug, feature or enhancement and select the project. For example: `Add a password reset flow with expiring links`.
+3. Follow the run as the agent investigates, edits in isolation and runs the project's checks. You can also provide a Jira or Azure Boards ticket ID when you want to use an existing ticket.
+4. Review and test the pushed branch, then (as Super admin) ask to `raise PR` and confirm on the run page.
 
 ## Everyday commands
 
@@ -452,9 +452,9 @@ Shared-key and managed-identity auth for Azure Blob are future work.
    branch (`GET /connections/{provider}/branches`, e.g. `dev`).
    The language and build/test toolchain are detected automatically (Python, TypeScript/JavaScript, React,
    Angular, Java Maven/Gradle, .NET, PHP, C/C++ CMake/Make, Go, Rust, Ruby, static HTML/CSS) and can be overridden.
-4. **Connect Jira or Azure Boards** (`POST /project-ticket-integration`).
-5. **Chat** (`/chat/sessions`, the home screen after sign-in): the agent greets the user, reads a ticket ("7325"), asks which project,
-   then starts a fix. Progress streams over SSE (`/chat/sessions/{id}/stream`). The composer offers:
+4. **Optionally connect Jira or Azure Boards** (`POST /project-ticket-integration`) when you want to import ticket details.
+5. **Chat** (`/chat/sessions`, the home screen after sign-in): describe the bug, feature or enhancement directly, or provide a ticket ID.
+   The agent uses the focused project (or asks you to choose one) and starts a work run; progress streams over SSE (`/chat/sessions/{id}/stream`). The composer offers:
    - **Slash commands** — `/fix`, `/plan`, `/explain`, `/ticket`, `/status`, `/pr`, `/cancel`, `/runs`, `/ready`, `/projects`,
      `/onboard`, `/connect`, `/notify`, `/checks`, plus `/new`, `/model`, `/tools`, `/project` for the chat itself.
    - **Model picker** — `GET /chat/options` lists configured Anthropic and hosted-provider models, plus models discovered from the
@@ -472,11 +472,11 @@ Shared-key and managed-identity auth for Azure Blob are future work.
      (`POST /chat/sessions/{id}/plans/{message_id}/decision`) gates `start_fix`.
    - **Attachments** — paperclip, paste or drag-and-drop images (PNG/JPEG/GIF/WebP) and text files (.txt/.log/.md/.csv/.json),
      up to 5 MB each and 5 per message (`POST /chat/sessions/{id}/attachments`, `GET /chat/attachments/{id}`).
-6. **Fix run** (background job): clone into a temp folder, fix with Claude in a Docker sandbox using the
+6. **Work run** (background job): clone into a temp folder, implement the request or ticket with the configured model in a Docker sandbox using the
    project's own commands, re-verify independently (change limits, secret scan, install, build, lint, tests,
-   regression test), push `ai-fix/<ticket>-<summary>` from the base branch and
+   regression test), push a dedicated branch from the base branch and
    notify configured Slack / Teams / Outlook / Gmail channels. The clone is deleted afterwards.
-   Ticket comments are not posted automatically; approval-based ticket sync is not yet available.
+   Ticket comments are not posted automatically when the work came from a ticket.
 7. **Raise the PR** after testing by confirming on the run page (chat provides a link, or a client can call `POST /runs/{id}/pull-request`). PR merged/closed
    events arrive through `/webhooks/github` and `/webhooks/azure-devops`.
 
@@ -524,6 +524,6 @@ same bearer access token; tools enforce the user's organisation and role. For ex
 
 ## Where we are
 
-**Working today:** Google, GitHub and email sign-in; multi-team RBAC with Super admin, Solution developer and Contributor; OAuth onboarding of GitHub repositories and Jira projects; streamed chat with plans and attachments; fix runs that push `bugfix/` and `feature/` branches with short commit messages; resumable runs (a failed push reuses the saved fix without another AI call); contributor hand-off by run ID; raising and closing PRs; email notifications at every stage; activity monitoring of sessions, prompts and actions.
+**Working today:** Google, GitHub and email sign-in; multi-team RBAC with Super admin, Solution developer and Contributor; OAuth onboarding of GitHub repositories with optional Jira/Azure Boards integrations; streamed chat for direct bug, feature and enhancement requests; plans and attachments; isolated runs that push `bugfix/` and `feature/` branches; resumable runs; contributor hand-off by run ID; raising and closing PRs; notifications and activity monitoring.
 
 **Next:** a GitHub App instead of an OAuth app for least-privilege repository access, an egress allowlist proxy for the sandbox, the Fly Machines sandbox driver for production isolation, and deployment to Azure.

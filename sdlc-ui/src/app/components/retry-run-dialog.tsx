@@ -8,8 +8,9 @@ import {
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 
-export function RetryRunDialog({ ticketId, instructions, onRetry }: {
-  ticketId: string;
+export function RetryRunDialog({ workTitle, isUserRequest, instructions, onRetry }: {
+  workTitle: string;
+  isUserRequest: boolean;
   instructions: string | null;
   onRetry: (instructions: string) => Promise<void>;
 }) {
@@ -43,9 +44,9 @@ export function RetryRunDialog({ ticketId, instructions, onRetry }: {
       <DialogContent showCloseButton={!pending} onEscapeKeyDown={(event) => { if (pending) event.preventDefault(); }} onInteractOutside={(event) => { if (pending) event.preventDefault(); }}>
         <form onSubmit={submit} className="space-y-4">
           <DialogHeader>
-            <DialogTitle>Start a new fix for {ticketId}?</DialogTitle>
+            <DialogTitle>Start a new run for {workTitle}?</DialogTitle>
             <DialogDescription>
-              The agent will re-read the ticket, use your guidance, and may push a branch. A pull request requires a separate action.
+              {isUserRequest ? "The agent will use the original request" : "The agent will re-read the ticket"} with your guidance, and may push a branch. A pull request requires a separate action.
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-2">

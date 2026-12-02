@@ -1,23 +1,28 @@
 import { audit } from "../audit.js";
 import { settings } from "../config.js";
 import { inTransaction, pool, type Queryable } from "../db.js";
+import { randomUUID } from "node:crypto";
 import { AppError, conflict, forbidden, notFound } from "../errors.js";
 import { enqueueJob } from "../jobs/queue.js";
 import { hasRole, pullRequestRoles, pushRoles, type AuthenticatedUser } from "../models.js";
 import { notifyRun } from "../notifications/service.js";
 import { observeRunStarted } from "../observability/runs.js";
 import { assertProjectRole, loadProject, scmClientFor } from "../projects.js";
-import type { TicketDetails } from "../tickets/common.js";
+import { createUserRequestDetails, userRequestKinds, type UserRequest, type WorkItemDetails } from "../tickets/common.js";
 import { fetchTicket } from "../tickets/service.js";
 import { assertWithinBudget } from "../usage/service.js";
 import { activeStatuses, emitRunEvent, postAssistantMessage, setRunStatus, type RunStatus } from "./events.js";
 
-export interface StartFixInput {
+interface StartFixBase {
   project_id: string;
-  ticket_id: string;
   chat_session_id?: string | null;
   instructions?: string | null;
 }
+
+export type StartFixInput = StartFixBase & (
+  | { ticket_id: string; user_request?: never }
+  | { ticket_id?: never; user_request: UserRequest }
+);
 
 /** One active (queued or running) fix run per project; the 409 names the run to wait for or cancel. */
 export async function assertNoActiveRun(projectId: string, db: Queryable = pool): Promise<void> {
@@ -45,9 +50,16 @@ export async function startFix(user: AuthenticatedUser, input: StartFixInput) {
     throw new AppError(429, `Daily limit of ${settings.RUN_MAX_PER_USER_PER_DAY} fix runs reached; try again tomorrow`);
   }
   await assertNoActiveRun(input.project_id);
-  // Always snapshot the latest ticket so the fix is based on the current acceptance criteria.
-  const ticket = await fetchTicket(user, input.ticket_id, input.project_id);
   const { project } = await loadProject(input.project_id);
+  const workItem = input.user_request
+    ? {
+        id: null,
+        details: createUserRequestDetails(input.user_request, `TASK-${randomUUID().slice(0, 8).toUpperCase()}`),
+      }
+    : await fetchTicket(user, input.ticket_id, input.project_id);
+  const workLabel = workItem.details.provider === "user_request"
+    ? `Request "${workItem.details.title}"`
+    : `ticket ${workItem.details.ticket_id}`;
 
   const runId = await inTransaction(async (client) => {
     // Serialises starts per project so two concurrent requests cannot both pass the active-run check.
@@ -56,18 +68,30 @@ export async function startFix(user: AuthenticatedUser, input: StartFixInput) {
     const run = await client.query<{ id: string }>(
       `INSERT INTO agent_runs (org_id, project_id, ticket_id, chat_session_id, requested_by_id, ticket_snapshot, instructions, base_branch)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
-      [user.org_id, project.id, ticket.id, input.chat_session_id ?? null, user.id, JSON.stringify(ticket.details),
+      [user.org_id, project.id, workItem.id, input.chat_session_id ?? null, user.id, JSON.stringify(workItem.details),
         input.instructions?.trim() || null, project.default_branch],
     );
     const id = run.rows[0].id;
     await enqueueJob("fix_run", { run_id: id }, {}, client);
-    await emitRunEvent(id, "queued", `Fix for ${ticket.details.ticket_id} queued on ${project.name} (base branch ${project.default_branch}).`, {}, client);
-    await audit(user.org_id, user.email, "run.start", { run_id: id, project_id: project.id, ticket: ticket.details.ticket_id }, client);
+    await emitRunEvent(id, "queued", `${workLabel} queued on ${project.name} (base branch ${project.default_branch}).`, {}, client);
+    await audit(user.org_id, user.email, "run.start", {
+      run_id: id,
+      project_id: project.id,
+      ...(workItem.details.provider === "user_request"
+        ? { request: workItem.details.ticket_id }
+        : { ticket: workItem.details.ticket_id }),
+    }, client);
     await notifyRun(id, "fix_started", {}, client);
     return id;
   });
   observeRunStarted();
-  return { run_id: runId, project: project.name, ticket_id: ticket.details.ticket_id, ticket_title: ticket.details.title, base_branch: project.default_branch };
+  return {
+    run_id: runId,
+    project: project.name,
+    ticket_id: workItem.details.ticket_id,
+    ticket_title: workItem.details.title,
+    base_branch: project.default_branch,
+  };
 }
 
 const runColumns = `r.id, r.project_id, p.name AS project_name, r.status, r.ticket_snapshot, r.instructions, r.base_branch, r.branch,
@@ -84,7 +108,7 @@ interface RunDbRow {
   project_id: string;
   project_name: string;
   status: RunStatus;
-  ticket_snapshot: TicketDetails;
+  ticket_snapshot: WorkItemDetails;
   instructions: string | null;
   base_branch: string;
   branch: string | null;
@@ -115,9 +139,21 @@ interface RunDbRow {
 
 function runOut(row: RunDbRow) {
   const { ticket_snapshot: ticket, input_tokens, output_tokens, requested_by_email, requested_by_name, ...rest } = row;
+  const isUserRequest = ticket.provider === "user_request";
+  const request = ticket.provider === "user_request"
+    ? { kind: userRequestKinds.find((kind) => kind === ticket.type) ?? "task", description: ticket.description ?? ticket.title }
+    : null;
   return {
     ...rest,
-    ticket: { id: ticket.ticket_id, title: ticket.title, url: ticket.url, status: ticket.status, acceptance_criteria: ticket.acceptance_criteria },
+    ticket: {
+      id: ticket.ticket_id,
+      title: ticket.title,
+      url: ticket.url,
+      status: ticket.status,
+      acceptance_criteria: ticket.acceptance_criteria,
+      source: isUserRequest ? "user_request" as const : "ticket" as const,
+      request,
+    },
     requested_by: requested_by_email ? { email: requested_by_email, name: requested_by_name } : null,
     usage: { input_tokens: Number(input_tokens), output_tokens: Number(output_tokens) },
     created_at: row.created_at.toISOString(),
@@ -197,11 +233,11 @@ export async function pushPreparedRun(user: AuthenticatedUser, runId: string) {
   return getRun(user.org_id, runId);
 }
 
-function pullRequestBody(run: RunView, ticket: TicketDetails): string {
+function pullRequestBody(run: RunView, ticket: WorkItemDetails): string {
   const checks = run.check_results.map((check) => `- ${check.status === "passed" ? "✅" : check.status === "skipped" ? "⏭️" : "❌"} ${check.name}`).join("\n");
   const criteria = (ticket.acceptance_criteria ?? "").split("\n").map((line) => line.replace(/^[-*\d.)\s]+/, "").trim()).filter(Boolean);
   return [
-    `## ${ticket.ticket_id}: ${ticket.title}`,
+    `## ${ticket.provider === "user_request" ? "User request" : ticket.ticket_id}: ${ticket.title}`,
     ticket.url ? `Ticket: ${ticket.url}` : "",
     "",
     "## Root cause",
@@ -232,11 +268,12 @@ export async function raisePullRequest(user: AuthenticatedUser, runId: string) {
   if (run.status === "pr_raised" && run.pr_url) return { pr_url: run.pr_url, pr_number: run.pr_number, already_raised: true };
   if (run.status !== "ready_for_test" || !run.branch) throw conflict(`A pull request can only be raised for a fix that is ready for test (this run is ${run.status})`);
   const { repository } = await loadProject(run.project_id);
-  const ticketRow = await pool.query<{ ticket_snapshot: TicketDetails }>("SELECT ticket_snapshot FROM agent_runs WHERE id = $1", [runId]);
+  const ticketRow = await pool.query<{ ticket_snapshot: WorkItemDetails }>("SELECT ticket_snapshot FROM agent_runs WHERE id = $1", [runId]);
   const ticket = ticketRow.rows[0].ticket_snapshot;
   const { client } = await scmClientFor(repository);
+  const changeType = ticket.provider === "user_request" && ticket.type !== "bug" ? "feat" : "fix";
   const pull = await client.createPullRequest({
-    title: `fix(${ticket.ticket_id}): ${ticket.title}`.slice(0, 250),
+    title: `${changeType}(${ticket.ticket_id}): ${ticket.title}`.slice(0, 250),
     head: run.branch,
     base: run.base_branch,
     body: pullRequestBody(run, ticket),
@@ -245,7 +282,8 @@ export async function raisePullRequest(user: AuthenticatedUser, runId: string) {
   await emitRunEvent(runId, "pull_request", `Pull request raised: ${pull.url}`);
   await audit(user.org_id, user.email, "run.pull_request", { run_id: runId, pr_url: pull.url });
   await notifyRun(runId, "pr_raised");
-  await postAssistantMessage(run.chat_session_id, `Pull request raised for ${ticket.ticket_id}: ${pull.url}\nIt merges \`${run.branch}\` into \`${run.base_branch}\`; your team's review and CI apply as usual.`, runId);
+  const workLabel = ticket.provider === "user_request" ? ticket.title : ticket.ticket_id;
+  await postAssistantMessage(run.chat_session_id, `Pull request raised for ${workLabel}: ${pull.url}\nIt merges \`${run.branch}\` into \`${run.base_branch}\`; your team's review and CI apply as usual.`, runId);
   return { pr_url: pull.url, pr_number: pull.number, already_raised: false };
 }
 

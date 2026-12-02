@@ -8,7 +8,7 @@ Team overview · December 2026
 
 `sdlc-ui` is the browser application people use every day: sign in, pick a team, onboard repositories, talk to the agent in a chat console, follow fix runs live, manage the team's roles, and (for Super admins) monitor activity. It holds no secrets and no business rules of its own — every action is a call to the `sdlc-admin` API, which enforces roles on the server. The UI only shows or hides what the signed-in user's role allows.
 
-In one line: **sign in → choose team → onboard repos → chat "fix SCRUM-2" → watch the run → test the branch → raise the PR.**
+In one line: **sign in → choose team → onboard a repo → describe a bug, feature or enhancement (or optionally provide a ticket) → watch the run → test the branch → raise the PR.**
 
 ## How it's built
 
@@ -30,7 +30,7 @@ In one line: **sign in → choose team → onboard repos → chat "fix SCRUM-2" 
 | `/auth/callback` | Public | Finishes OAuth sign-in and opens chat (new users go to onboarding) |
 | `/verify-email`, `/forgot-password`, `/reset-password` | Public | Email verification and password reset |
 | `/invite?token=…` | Public / user | Accept a team invitation; the team is added to your teams and becomes current |
-| `/onboarding` | Super admin | Wizard: connect GitHub or Azure DevOps → tick repositories (search, multi-select, base branch per repo) → connect Jira / Azure Boards → invite members. Other roles see "Ask a Super admin to onboard projects" |
+| `/onboarding` | Super admin | Wizard: connect GitHub or Azure DevOps → tick repositories (search, multi-select, base branch per repo) → optionally connect Jira / Azure Boards → invite members. Other roles see "Ask a Super admin to onboard projects" |
 | `/chat` | Member | Chat console: streamed replies, tool steps, plan cards, slash commands, model and tool pickers, project focus, attachments, live run progress |
 | `/runs`, `/runs/[id]` | Member | Run dashboard with status filters (incl. *Prepared (waiting for push)*); run detail with timeline, changes, checks, test steps and who requested / pushed / raised / closed |
 | `/projects` | Member | Onboarded projects; "Onboard projects" for Super admins |
@@ -49,7 +49,7 @@ In one line: **sign in → choose team → onboard repos → chat "fix SCRUM-2" 
 | "Create team" in the switcher | ✅ | — | — |
 | Team page: invite, change role, deactivate, remove, rename, delete | ✅ | read-only | read-only |
 | Onboarding wizard, "Onboard projects…" in the projects dropdown | ✅ | — | — |
-| Start fixes from chat or runs | ✅ | ✅ | ✅ (fix is prepared) |
+| Start work runs from chat | ✅ | ✅ | ✅ (changes are prepared) |
 | Run detail: **Push feature branch** (prepared runs) | ✅ | ✅ | share run ID box |
 | Run detail: **Raise pull request** | ✅ | disabled, tooltip | disabled, tooltip |
 | Run detail: **Close pull request** (confirm dialog; PRs raised by SDLC Agent only) | ✅ | — | — |
@@ -60,7 +60,7 @@ In one line: **sign in → choose team → onboard repos → chat "fix SCRUM-2" 
 
 1. **Sign in** at `/login`. The sidebar header shows the current team and your role; the switcher lists your other teams.
 2. **Onboard** (Super admin): `/onboarding` connects GitHub or Azure DevOps, lists the repositories you can access, and onboards only the ones you tick, each with its own base branch and result. Already-onboarded repositories are marked.
-3. **Chat**: type a ticket number. The agent summarises the ticket and acceptance criteria, asks for the project (or uses the focused one), may show a plan card for approval, and starts the fix. Progress streams into the conversation.
+3. **Chat**: describe a bug, feature or enhancement and choose a project; no ticket is required. The agent may show a plan card for approval before starting work. If you provide a ticket ID, the agent can import its details and acceptance criteria. Progress streams into the conversation.
 4. **Run**: `/runs/[id]` shows each step live: cloning, fixing (every tool call, with the reason when one fails), verification checks, push. Edit-only runs are labelled *not verified*.
 5. **Hand-off**: a Contributor's run ends as *Prepared*; they copy the run ID for a Solution developer or Super admin, who clicks **Push feature branch** (or says *push run &lt;id&gt;* in chat).
 6. **PR**: after testing the branch a Super admin clicks **Raise pull request** and confirms (asking *raise PR* in chat links here); **Close pull request** abandons it without merging.

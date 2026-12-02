@@ -184,7 +184,13 @@ export interface ChatToolCall {
 export type PlanStatus = "pending" | "approved" | "rejected" | "superseded";
 
 export interface ChatPlan {
-  ticket_id: string;
+  ticket_id?: string;
+  user_request?: {
+    title: string;
+    description: string;
+    kind: "bug" | "feature" | "enhancement" | "task";
+    acceptance_criteria?: string[];
+  };
   project_name: string;
   summary: string;
   steps: string[];
@@ -299,6 +305,11 @@ export interface Run {
     url: string | null;
     status: string | null;
     acceptance_criteria: string | null;
+    source?: "ticket" | "user_request";
+    request?: {
+      kind: "bug" | "feature" | "enhancement" | "task";
+      description: string;
+    } | null;
   };
   instructions: string | null;
   base_branch: string;
@@ -746,7 +757,9 @@ export const api = {
     ),
   runs: () => request<{ items: Run[] }>("/runs?limit=100"),
   run: (id: string) => request<Run>(`/runs/${id}`),
-  startRun: (body: { project_id: string; ticket_id: string; instructions?: string }) =>
+  startRun: (body:
+    | { project_id: string; ticket_id: string; instructions?: string }
+    | { project_id: string; user_request: { title: string; description: string; kind: "bug" | "feature" | "enhancement" | "task"; acceptance_criteria?: string[] }; instructions?: string }) =>
     request<{ run_id: string; project: string; ticket_id: string; ticket_title: string; base_branch: string }>("/runs", json(body)),
   runEvents: (id: string, afterId = 0) =>
     request<{ items: ChatProgress[] }>(

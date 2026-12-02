@@ -3,6 +3,15 @@ import { send, type FetchLike } from "../http.js";
 
 export const ticketProviders = ["jira", "azure_boards"] as const;
 export type TicketProvider = (typeof ticketProviders)[number];
+export const userRequestKinds = ["bug", "feature", "enhancement", "task"] as const;
+export type UserRequestKind = (typeof userRequestKinds)[number];
+
+export interface UserRequest {
+  title: string;
+  description: string;
+  kind: UserRequestKind;
+  acceptance_criteria?: string[];
+}
 
 export interface TicketConnection {
   provider: TicketProvider;
@@ -47,6 +56,37 @@ export interface TicketDetails {
   related: Array<{ relation: string; id: string | null; url: string | null }>;
   /** Everything the provider returned for the ticket, unmodified. */
   raw: Record<string, unknown>;
+}
+
+export interface UserRequestDetails extends Omit<TicketDetails, "provider"> {
+  provider: "user_request";
+}
+
+export type WorkItemDetails = TicketDetails | UserRequestDetails;
+
+export function createUserRequestDetails(request: UserRequest, id: string): UserRequestDetails {
+  return {
+    provider: "user_request",
+    ticket_id: id,
+    url: null,
+    title: request.title,
+    type: request.kind,
+    status: null,
+    priority: null,
+    severity: null,
+    assignee: null,
+    reporter: null,
+    labels: [],
+    created_at: null,
+    updated_at: null,
+    description: request.description,
+    acceptance_criteria: request.acceptance_criteria?.join("\n") ?? null,
+    steps_to_reproduce: null,
+    comments: [],
+    attachments: [],
+    related: [],
+    raw: {},
+  };
 }
 
 export interface TicketClient {

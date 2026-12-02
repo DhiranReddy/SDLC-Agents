@@ -6,7 +6,7 @@ import { enqueueJob, registerJobHandler } from "../jobs/queue.js";
 import { mailProvider } from "../mail/mailer.js";
 import type { AuthenticatedUser } from "../models.js";
 import { decryptSecret, encryptSecret } from "../secrets.js";
-import type { TicketDetails } from "../tickets/common.js";
+import type { WorkItemDetails } from "../tickets/common.js";
 import { buildMessage, notificationEvents, type NotificationEvent, type RunNotificationData } from "./message.js";
 import { deliver, validateTarget, type ChannelKind } from "./senders.js";
 
@@ -97,7 +97,7 @@ interface RunRow {
   project_name: string;
   requester_email: string | null;
   requester_id: string | null;
-  ticket_snapshot: TicketDetails;
+  ticket_snapshot: WorkItemDetails;
   branch: string | null;
   base_branch: string;
   summary: string | null;

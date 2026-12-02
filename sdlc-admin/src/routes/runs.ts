@@ -5,6 +5,7 @@ import { authenticate, currentUser, requireRole } from "../auth/middleware.js";
 import { memberRoles, pullRequestRoles, pushRoles } from "../models.js";
 import { cancelRun, closePullRequest, getRun, listRunEvents, listRuns, pushPreparedRun, raisePullRequest, startFix } from "../runs/service.js";
 import { runStatus } from "../runs/events.js";
+import { userRequestKinds } from "../tickets/common.js";
 import { bearer, errorResponse } from "./auth.js";
 
 const TAG = "Fix runs";
@@ -34,7 +35,18 @@ const runOut = z.object({
   project_id: z.string().uuid(),
   project_name: z.string(),
   status: z.enum(runStatuses),
-  ticket: z.object({ id: z.string(), title: z.string(), url: z.string().nullable(), status: z.string().nullable(), acceptance_criteria: z.string().nullable() }),
+  ticket: z.object({
+    id: z.string(),
+    title: z.string(),
+    url: z.string().nullable(),
+    status: z.string().nullable(),
+    acceptance_criteria: z.string().nullable(),
+    source: z.enum(["ticket", "user_request"]),
+    request: z.object({
+      kind: z.enum(userRequestKinds),
+      description: z.string(),
+    }).nullable(),
+  }),
   instructions: z.string().nullable(),
   base_branch: z.string(),
   branch: z.string().nullable(),
@@ -85,18 +97,31 @@ export async function runRoutes(fastify: FastifyInstance): Promise<void> {
     return { items: await listRuns(user.org_id, { ...filters, requested_by_id: mine === "true" ? user.id : undefined }) };
   });
 
+  const startRunBody = z.union([
+    z.object({
+      project_id: z.string().uuid(),
+      ticket_id: z.string().trim().min(1).max(50),
+      instructions: z.string().max(8000).optional(),
+    }),
+    z.object({
+      project_id: z.string().uuid(),
+      user_request: z.object({
+        title: z.string().trim().min(1).max(200),
+        description: z.string().trim().min(1).max(8000),
+        kind: z.enum(userRequestKinds),
+        acceptance_criteria: z.array(z.string().trim().min(1).max(1000)).max(20).optional(),
+      }),
+      instructions: z.string().max(8000).optional(),
+    }),
+  ]);
   app.post("/runs", {
     preHandler: requireRole(memberRoles),
     schema: {
       tags: [TAG],
-      summary: "Start a fix directly (the chat agent uses the same operation)",
-      description: "Any team member. Contributors' fixes stop at status `prepared` (checked and saved, not pushed); a Solution developer or Super admin pushes them with POST /runs/{id}/push.",
+      summary: "Start code work for a ticket or direct user request",
+      description: "Any team member. A ticket integration is optional. Contributors' changes stop at status `prepared` (checked and saved, not pushed); a Solution developer or Super admin pushes them with POST /runs/{id}/push.",
       security: bearer,
-      body: z.object({
-        project_id: z.string().uuid(),
-        ticket_id: z.string().trim().min(1).max(50),
-        instructions: z.string().max(8000).optional(),
-      }),
+      body: startRunBody,
       response: {
         202: z.object({ run_id: z.string().uuid(), project: z.string(), ticket_id: z.string(), ticket_title: z.string(), base_branch: z.string() }),
         402: errorResponse,

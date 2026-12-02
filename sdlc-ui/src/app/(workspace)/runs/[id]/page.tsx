@@ -276,7 +276,7 @@ function RunDetail({ id }: { id: string }) {
 
       <header className="flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0 space-y-2">
-          <Eyebrow>{run.project_name} · {run.ticket.id}</Eyebrow>
+          <Eyebrow>{run.project_name} · {run.ticket.source === "user_request" ? "Direct request" : run.ticket.id}</Eyebrow>
           <h1 className="text-2xl font-semibold tracking-tight text-balance md:text-[28px]">{run.ticket.title}</h1>
           <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-sm">
             <RunBadge status={run.status} />
@@ -296,10 +296,23 @@ function RunDetail({ id }: { id: string }) {
           {run.status === "failed" && permissions.start_fix && (
             <RetryRunDialog
               key={run.id}
-              ticketId={run.ticket.id}
+              workTitle={run.ticket.title}
+              isUserRequest={run.ticket.source === "user_request"}
               instructions={run.instructions}
               onRetry={async (instructions) => {
-                const started = await api.startRun({ project_id: run.project_id, ticket_id: run.ticket.id, instructions });
+                const criteria = run.ticket.acceptance_criteria?.split("\n").filter((line) => line.trim()) ?? [];
+                const started = await api.startRun(run.ticket.source === "user_request" && run.ticket.request
+                  ? {
+                      project_id: run.project_id,
+                      user_request: {
+                        title: run.ticket.title,
+                        description: run.ticket.request.description,
+                        kind: run.ticket.request.kind,
+                        ...(criteria.length ? { acceptance_criteria: criteria } : {}),
+                      },
+                      instructions,
+                    }
+                  : { project_id: run.project_id, ticket_id: run.ticket.id, instructions });
                 router.push(`/runs/${started.run_id}`);
                 void refresh().catch(() => toast.error("Run started, but the workspace could not be refreshed."));
               }}
@@ -313,7 +326,7 @@ function RunDetail({ id }: { id: string }) {
               <AlertDialogContent>
                 <AlertDialogHeader>
                   <AlertDialogTitle>Cancel this run?</AlertDialogTitle>
-                  <AlertDialogDescription>The agent will stop working on {run.ticket.id}. Any branch it already pushed stays in place.</AlertDialogDescription>
+                  <AlertDialogDescription>The agent will stop working on {run.ticket.source === "user_request" ? run.ticket.title : run.ticket.id}. Any branch it already pushed stays in place.</AlertDialogDescription>
                 </AlertDialogHeader>
                 <AlertDialogFooter>
                   <AlertDialogCancel>Keep running</AlertDialogCancel>

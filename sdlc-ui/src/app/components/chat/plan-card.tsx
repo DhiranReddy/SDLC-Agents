@@ -59,7 +59,7 @@ export function PlanCard({ message, disabled, onDecide }: {
   return (
     <Card className="gap-4 py-4 shadow-xs animate-in fade-in slide-in-from-bottom-1 duration-300">
       <CardHeader className="px-4">
-        <CardTitle className="flex items-center gap-2 text-sm"><ClipboardList className="size-4 text-muted-foreground" /> Fix plan · {plan.ticket_id}</CardTitle>
+        <CardTitle className="flex items-center gap-2 text-sm"><ClipboardList className="size-4 text-muted-foreground" /> Work plan · {plan.user_request?.title ?? plan.ticket_id ?? "Request"}</CardTitle>
         <CardDescription className="text-xs">{plan.project_name}</CardDescription>
         <CardAction><StatusBadge tone={badge.tone} icon={badge.icon}>{badge.label}</StatusBadge></CardAction>
       </CardHeader>

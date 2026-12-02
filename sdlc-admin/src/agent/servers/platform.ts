@@ -15,7 +15,7 @@ import { connectTicketSystem, findProjectByName, getProjectSummary, listProjects
 import { activeStatuses } from "../../runs/events.js";
 import { cancelRun, closePullRequest, getRun, listRuns, pushPreparedRun, startFix } from "../../runs/service.js";
 import { providers } from "../../scm/repository-url.js";
-import { ticketProviders } from "../../tickets/common.js";
+import { ticketProviders, userRequestKinds } from "../../tickets/common.js";
 import { fetchTicket, getStoredTicket, ticketBrief } from "../../tickets/service.js";
 import { isSafeBranchName } from "../../utils.js";
 import { fail, guarded, ok, okJson } from "../toolbox.js";
@@ -52,6 +52,12 @@ async function latestRunId(context: ChatContext, runId?: string): Promise<string
 }
 
 const branchName = z.string().trim().min(1).max(255).refine(isSafeBranchName, { message: "invalid git branch name" });
+const userRequestSchema = z.object({
+  title: z.string().trim().min(1).max(200),
+  description: z.string().trim().min(1).max(8000),
+  kind: z.enum(userRequestKinds),
+  acceptance_criteria: z.array(z.string().trim().min(1).max(1000)).max(20).optional(),
+});
 
 type ScmProvider = (typeof providers)[number];
 type TicketProvider = (typeof ticketProviders)[number];
@@ -122,7 +128,7 @@ export function platformServer(context: ChatContext): McpServer {
       repository: project.repository.url,
       base_branch: project.default_branch,
       toolchain: project.run_config,
-      next_step: "Connect the project's ticket system with connect_ticket_system.",
+      next_step: "You can start a bug fix, feature or enhancement in chat now. Connect a ticket system only if you want to import Jira or Azure Boards work items.",
     });
   }));
 
@@ -182,9 +188,10 @@ export function platformServer(context: ChatContext): McpServer {
   }));
 
   server.registerTool("propose_plan", {
-    description: "Shows the user a fix plan for approval (summary, steps, files, tests, risks). Use it for /plan requests and for risky or large fixes; after calling it, stop and wait — do not call start_fix until the user approves the plan.",
+    description: "Shows the user a work plan for approval (summary, steps, files, tests, risks). Use it for /plan requests and for risky or large changes; provide either ticket_id or user_request. After calling it, stop and wait — do not call start_fix until the user approves the plan.",
     inputSchema: {
-      ticket_id: z.string().trim().min(1).max(100),
+      ticket_id: z.string().trim().min(1).max(100).optional(),
+      user_request: userRequestSchema.optional(),
       project_name: z.string().trim().min(1).max(200),
       summary: z.string().trim().min(1).max(4000).describe("The approach in a few sentences"),
       steps: z.array(z.string().trim().min(1).max(1000)).min(1).max(20),
@@ -193,7 +200,13 @@ export function platformServer(context: ChatContext): McpServer {
       risks: z.array(z.string().trim().min(1).max(1000)).max(20),
     },
   }, guarded(async (input: PlanInput) => {
-    const plan = { ...input, ticket_id: input.ticket_id.replace(/^#/, "") };
+    if (Boolean(input.ticket_id) === Boolean(input.user_request)) {
+      return fail("Provide either a ticket_id or user_request for the plan");
+    }
+    const plan = {
+      ...input,
+      ...(input.ticket_id ? { ticket_id: input.ticket_id.replace(/^#/, "") } : {}),
+    };
     if (!context.session_id) return ok(`Share this plan with the user and wait for approval:\n\n${planMarkdown(plan)}`);
     await pool.query(
       "UPDATE chat_messages SET data = data || '{\"status\": \"superseded\"}'::jsonb WHERE session_id = $1 AND kind = 'plan' AND data->>'status' = 'pending'",
@@ -207,26 +220,35 @@ export function platformServer(context: ChatContext): McpServer {
   }));
 
   server.registerTool("start_fix", {
-    description: "Starts the automated fix for the current (or given) ticket on the named project: clone, fix, test in a sandbox, push a bugfix/<ticket> or feature/<ticket> branch. Contributors' fixes are prepared and saved but not pushed (status 'prepared'); share the run id with a Solution developer or Super admin. Only call after the user confirmed the project, and after they approved the plan if you proposed one.",
+    description: "Starts isolated code work for a ticket or direct user request on the named project: clone, implement, test in a sandbox, and push a dedicated bugfix/ or feature/ branch. A ticket is optional. Contributors' changes are prepared and saved but not pushed (status 'prepared'); share the run id with a Solution developer or Super admin. Only call after the project is clear and after plan approval if you proposed one.",
     inputSchema: {
       project_name: z.string().min(1).describe("Onboarded project name confirmed by the user"),
-      ticket_id: z.string().optional().describe("Defaults to the ticket currently discussed in this chat"),
+      ticket_id: z.string().optional().describe("For work imported from Jira or Azure Boards; defaults to the current ticket in this chat"),
+      user_request: userRequestSchema.optional().describe("A direct bug, feature, enhancement or task request; use when no ticket is being worked on"),
       instructions: z.string().optional().describe("Extra guidance from the user, e.g. answers to clarifying questions"),
     },
-  }, guarded(async ({ project_name, ticket_id, instructions }: { project_name: string; ticket_id?: string; instructions?: string }) => {
+  }, guarded(async ({ project_name, ticket_id, user_request, instructions }: {
+    project_name: string;
+    ticket_id?: string;
+    user_request?: z.infer<typeof userRequestSchema>;
+    instructions?: string;
+  }) => {
     requireRole(user, memberRoles);
+    if (ticket_id && user_request) return fail("Choose either ticket_id or user_request, not both");
     if (context.session_id) {
       const pending = await pool.query("SELECT 1 FROM chat_messages WHERE session_id = $1 AND kind = 'plan' AND data->>'status' = 'pending'", [context.session_id]);
       if (pending.rowCount) return fail("A proposed plan is waiting for the user's decision; ask them to approve it (or request changes) first");
     }
     const project = await findProjectByName(user.org_id, project_name);
     let ticketId: string | undefined = ticket_id?.replace(/^#/, "");
-    if (!ticketId) {
+    if (!ticketId && !user_request) {
       const state = await sessionState(context.session_id);
-      if (!state.ticket_id) return fail("No ticket selected yet; ask the user for the ticket number");
-      ticketId = (await getStoredTicket(user.org_id, state.ticket_id)).details.ticket_id;
+      if (state.ticket_id) ticketId = (await getStoredTicket(user.org_id, state.ticket_id)).details.ticket_id;
     }
-    const started = await startFix(user, { project_id: project.id, ticket_id: ticketId as string, chat_session_id: context.session_id, instructions });
+    if (!ticketId && !user_request) return fail("No ticket is selected. Pass a ticket_id or the user's direct request in user_request.");
+    const started = user_request
+      ? await startFix(user, { project_id: project.id, user_request, chat_session_id: context.session_id, instructions })
+      : await startFix(user, { project_id: project.id, ticket_id: ticketId!, chat_session_id: context.session_id, instructions });
     if (context.session_id) {
       await pool.query("UPDATE chat_sessions SET project_id = $2, updated_at = now() WHERE id = $1", [context.session_id, project.id]);
     }

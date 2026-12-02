@@ -435,9 +435,9 @@ export default function ChatPage() {
       const updated = await api.decidePlan(session.id, message.id, decision, note);
       setMessages((current) => mergeMessages(current, [updated]));
       toast.success(decision === "approve" ? "Plan approved" : "Feedback sent to the agent");
-      const ticket = updated.data?.ticket_id ?? "the ticket";
+      const workItem = updated.data?.user_request?.title ?? updated.data?.ticket_id ?? "the request";
       const project = updated.data?.project_name ? ` on ${updated.data.project_name}` : "";
-      await submit(decision === "approve" ? `Approved — start the fix for ${ticket}${project} following the plan.` : `Rejected: ${note ?? ""}`.trim(), { verbatim: true });
+      await submit(decision === "approve" ? `Approved — start work on ${workItem}${project} following the plan.` : `Rejected: ${note ?? ""}`.trim(), { verbatim: true });
     } catch (reason) {
       toast.error(errorText(reason));
     }

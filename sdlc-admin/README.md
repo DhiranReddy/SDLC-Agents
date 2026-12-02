@@ -6,7 +6,7 @@ Team overview · December 2026
 
 ## What is `sdlc-admin`?
 
-`sdlc-admin` is the backend of SDLC Agent. It signs people in, keeps teams, roles, projects and chats in PostgreSQL, talks to GitHub, Azure DevOps, Jira and the AI model, and runs the **fix runs** that turn a ticket into a verified feature branch. The web app (`sdlc-ui`) is one client; any MCP client (VS Code, Claude Desktop…) can use the same tools at `POST /mcp`.
+`sdlc-admin` is the backend of SDLC Agent. It signs people in, keeps teams, roles, projects and chats in PostgreSQL, talks to GitHub, Azure DevOps, optional Jira/Azure Boards integrations and AI models, and runs isolated **work runs** that turn direct requests or tickets into verified feature branches. The web app (`sdlc-ui`) is one client; any MCP client (VS Code, Claude Desktop…) can use the same tools at `POST /mcp`.
 
 In one line: **REST + SSE API → chat agent with platform tools → background fix run (clone → AI fix in a sandbox → independent verification → push) → notifications → pull request on request.**
 
@@ -14,7 +14,7 @@ In one line: **REST + SSE API → chat agent with platform tools → background 
 
 - **Runtime:** Node.js 22+, TypeScript (ESM), **Fastify 5** with Zod schemas that validate, serialise and document every route (Swagger UI at `/docs` outside production).
 - **Data:** one **PostgreSQL** database. Numbered SQL migrations in `migrations/` are applied automatically at startup (advisory-locked, recorded in `schema_migrations`).
-- **AI:** a provider layer over **Anthropic** (default), **Azure OpenAI** and any **OpenAI-compatible** API (NVIDIA, Groq, OpenRouter, Ollama). The conversation is kept in Anthropic's format and translated at the edge, so chat history and fix runs work the same with every provider.
+- **AI:** a provider layer over **Anthropic** (default), **Azure OpenAI**, any **OpenAI-compatible** API (NVIDIA, Groq, OpenRouter, Ollama) and per-user **GitHub Copilot**. The conversation is kept in Anthropic's format and translated at the edge, so chat history and work runs work the same with every provider.
 - **Tools:** agents act only through **MCP** servers built with `@modelcontextprotocol/sdk`, connected in-process over an in-memory transport.
 - **Jobs:** a Postgres job queue (`FOR UPDATE SKIP LOCKED`) with retries, exponential backoff, heartbeats, dead letters and crash recovery. The worker runs inside the API process (`worker.enabled`) or standalone (`npm run worker`).
 - **Sandbox:** one Docker container per fix run (read-only root, all capabilities dropped, CPU/memory/PID limits, no credentials). If Docker is unreachable, runs fall back to **edit-only** mode (configurable).
@@ -150,7 +150,7 @@ A user can belong to several teams (`team_memberships`); `users.org_id` is the t
 | Permission set (`src/models.ts`) | Roles | Used for |
 |---|---|---|
 | `adminRoles` | Super admin | Team management, onboarding, ticket systems, notification channels, MCP servers, budget, activity |
-| `memberRoles` | All three | Chat, tickets, starting fixes (contributors' fixes stop at `prepared`) |
+| `memberRoles` | All three | Chat, tickets, starting work runs (contributors' changes stop at `prepared`) |
 | `pushRoles` | Super admin, Solution developer | Pushing feature branches, including `POST /runs/:id/push` |
 | `pullRequestRoles` | Super admin | Raising and closing pull requests |
 
@@ -189,7 +189,7 @@ All routes except sign-in, invite lookup, webhooks and health need `Authorizatio
 | `GET /team/activity` | Super admin | Team health (runs, success rate, run time, tokens, failures) and per-member activity |
 | `GET /team/activity/sessions` · `/prompts` | Super admin | Sign-in sessions with durations; prompts sent to the agent |
 
-### Connections, projects and tickets
+### Connections, projects and optional tickets
 
 | Method & path | Who | Purpose |
 |---|---|---|

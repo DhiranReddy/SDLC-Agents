@@ -47,9 +47,9 @@ const steps: ReadonlyArray<{ number: string; icon: IconName; title: string; body
   {
     number: "02",
     icon: "chat",
-    title: "Bring in the issue",
-    body: "Link a Jira or Azure Boards item so the investigation starts with the reported problem and its acceptance criteria.",
-    detail: "Jira or Azure Boards",
+    title: "Describe the work",
+    body: "Ask for a bug fix, feature or enhancement in plain language. Link a Jira or Azure Boards item only if you want to use its details.",
+    detail: "Direct request or optional ticket",
   },
   {
     number: "03",
@@ -89,8 +89,8 @@ const integrationGroups: ReadonlyArray<{
   {
     icon: "checks",
     label: "WORK TRACKING",
-    title: "The issue",
-    body: "Add ticket context and acceptance criteria to guide the investigation.",
+    title: "Optional ticket context",
+    body: "Bring in ticket details and acceptance criteria when the work already lives in Jira or Azure Boards.",
     tools: [
       { name: "Jira", icon: "ticket" },
       { name: "Azure Boards", icon: "ticket" },
@@ -121,14 +121,14 @@ const productFeatures: ReadonlyArray<{ icon: IconName; number: string; title: st
   {
     icon: "chat",
     number: "02",
-    title: "Ticket-led investigation",
-    body: "Bring in Jira or Azure Boards details and acceptance criteria to keep the investigation grounded in the reported work.",
+    title: "Request-led investigation",
+    body: "Describe a bug, feature or enhancement directly, or optionally bring in Jira or Azure Boards details and acceptance criteria.",
   },
   {
     icon: "sandbox",
     number: "03",
     title: "Project-aware conversation",
-    body: "Ask questions about the repository and ticket context before deciding whether to start a fix run.",
+    body: "Ask questions about the repository and request context before deciding whether to start a work run.",
   },
   {
     icon: "checks",
@@ -154,7 +154,7 @@ const teamTypes: ReadonlyArray<{ number: string; title: string; body: string; ic
   {
     number: "01",
     title: "Product engineering",
-    body: "Move from a reported issue to a focused change with the ticket and repository in view.",
+    body: "Move from a bug, feature or enhancement request to a focused change with repository context in view.",
     icon: "context",
   },
   {
@@ -191,7 +191,7 @@ const faqs = [
   },
   {
     question: "Which tools can I connect?",
-    answer: "Choose a repository from GitHub or Azure DevOps, then link Jira or Azure Boards for ticket context. Slack, Microsoft Teams, Gmail, and Outlook are available for notifications.",
+    answer: "Choose a repository from GitHub or Azure DevOps. You can ask for code changes directly in chat; Jira and Azure Boards are optional for importing tickets. Slack, Microsoft Teams, Gmail, and Outlook are available for notifications.",
   },
   {
     question: "Does the agent merge changes or open pull requests automatically?",
@@ -203,7 +203,7 @@ const faqs = [
   },
   {
     question: "Can I use the agent before starting a run?",
-    answer: "Yes. Project-aware chat lets you discuss the repository and ticket context before deciding what work to send through the fix workflow.",
+    answer: "Yes. Project-aware chat lets you describe a bug, feature or enhancement, review a plan for larger changes, and decide when to start a run. You do not need a ticket.",
   },
   {
     question: "Is Telegram available?",
@@ -411,13 +411,13 @@ export default function HomePage() {
             </Badge>
           </div>
           <h1 className="mt-7 animate-fade-up text-[44px] leading-[0.98] font-semibold tracking-[-0.05em] text-balance text-foreground [animation-delay:80ms] sm:text-7xl lg:text-[88px]">
-            From issue to
+            From request to
             <br />
             <span className="bg-gradient-to-b from-foreground/70 to-muted-foreground bg-clip-text text-transparent">review-ready code.</span>
           </h1>
           <p className="mt-7 max-w-xl animate-fade-up text-base leading-relaxed text-pretty text-muted-foreground [animation-delay:160ms] sm:text-lg">
-            SDLC Agent understands your repository, investigates the ticket,
-            and prepares a focused fix your team can test before it ships.
+            SDLC Agent understands your repository, works from a direct request
+            or optional ticket, and prepares a focused change your team can test.
           </p>
           <div className="mt-9 flex animate-fade-up flex-wrap items-center justify-center gap-3 [animation-delay:240ms]">
             <Button asChild size="lg" className="h-11 rounded-xl px-5 text-[15px] shadow-[0_8px_24px_-12px_rgba(16,24,40,.5)]">
@@ -442,7 +442,7 @@ export default function HomePage() {
       {/* Marquee */}
       <div
         className="relative overflow-hidden border-b bg-card py-4 [mask-image:linear-gradient(to_right,transparent,#000_10%,#000_90%,transparent)]"
-        aria-label="Ticket context, isolated sandbox, project checks, and human review"
+        aria-label="Direct requests, optional ticket context, isolated sandbox, project checks, and human review"
         role="img"
       >
         <div className="flex w-max animate-marquee" aria-hidden="true">
@@ -463,11 +463,11 @@ export default function HomePage() {
           <div className={reveal} data-reveal>
             <SectionMarker number="01">WHO WE ARE</SectionMarker>
             <h2 className="mt-5 text-[34px] leading-[1.05] font-semibold tracking-[-0.035em] text-balance sm:text-5xl">
-              Software issues have context. <span className="text-muted-foreground">Give the agent all of it.</span>
+              Software requests have context. <span className="text-muted-foreground">Give the agent all of it.</span>
             </h2>
             <p className="mt-6 max-w-lg text-base leading-relaxed text-pretty text-muted-foreground">
-              SDLC Agent connects your ticket, repository, and team guardrails so
-              the first proposed fix starts with the whole problem—not a blank prompt.
+              SDLC Agent connects your request, repository, and team guardrails so
+              the first proposed change starts with the problem—not a blank prompt.
             </p>
             <Button asChild variant="link" className="mt-4 h-auto px-0 text-sm">
               <a href="#workflow">
@@ -494,7 +494,7 @@ export default function HomePage() {
         <div className={container}>
           <div className={reveal} data-reveal>
             <SectionMarker number="02">A RUN, FROM START TO REVIEW</SectionMarker>
-            <SectionTitle muted="A focused fix.">One issue.</SectionTitle>
+            <SectionTitle muted="A focused change.">One request.</SectionTitle>
           </div>
           <div className="mt-14 grid items-center gap-12 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)] lg:gap-16">
             <div className={cn("relative", reveal)} data-reveal>
@@ -509,17 +509,17 @@ export default function HomePage() {
             <div className={reveal} data-reveal>
               <span className="font-mono text-[11px] font-medium tracking-[0.14em] text-brand-accent">ILLUSTRATIVE FIX RUN / 024</span>
               <h3 className="mt-3 text-2xl leading-tight font-semibold tracking-[-0.025em] text-balance sm:text-[28px]">
-                From the reported bug to a branch your team can review.
+                From a direct request to a branch your team can review.
               </h3>
               <p className="mt-4 text-[15px] leading-relaxed text-pretty text-muted-foreground">
-                The agent investigates the issue, prepares a focused change, and
+                The agent investigates the request, prepares a focused change, and
                 runs the project checks in an isolated sandbox. Your team decides
                 what happens next.
               </p>
               <div className="mt-6">
                 <NumberedList
                   items={[
-                    "Ticket and repository context",
+                    "Request and repository context",
                     "Isolated code changes",
                     "Build, lint, and test results",
                     "Developer-led review",
@@ -605,7 +605,7 @@ export default function HomePage() {
             label="YOUR EXISTING TOOLCHAIN"
             title="Bring the work together."
             muted="Keep the tools you know."
-            description="Connect the code, ticket, and team updates that already shape your software workflow."
+            description="Connect the code, optional ticket context, and team updates that already shape your software workflow."
           />
           <div className="mt-12 grid gap-4 lg:grid-cols-3">
             {integrationGroups.map((group) => (
@@ -717,7 +717,7 @@ export default function HomePage() {
         <div className={cn(container, "grid gap-12 lg:grid-cols-2 lg:gap-16")}>
           <div className={reveal} data-reveal>
             <SectionMarker number="08">A CLEARER HANDOFF</SectionMarker>
-            <SectionTitle muted="to testable branch.">Traceable from issue</SectionTitle>
+            <SectionTitle muted="to testable branch.">Traceable from request</SectionTitle>
           </div>
           <div className={cn("flex flex-col justify-end gap-6", reveal)} data-reveal>
             <p className="text-base leading-relaxed text-pretty text-muted-foreground">
@@ -725,7 +725,7 @@ export default function HomePage() {
             </p>
             <NumberedList
               items={[
-                "Ticket and repository context for the task",
+                "Request and repository context for the task",
                 "Run activity and project-check results to review",
                 "A developer tests the branch before opening a PR",
               ]}
@@ -750,9 +750,9 @@ export default function HomePage() {
           <div className="flex flex-col gap-8 md:flex-row md:items-end md:justify-between">
             <div>
               <span className="font-mono text-[11px] font-medium tracking-[0.14em] text-[#9fb0b4]">START WITH THE WORK YOU ALREADY HAVE</span>
-              <h2 className="mt-4 text-4xl leading-[1.02] font-semibold tracking-[-0.04em] text-white sm:text-5xl">Bring your next issue.</h2>
+              <h2 className="mt-4 text-4xl leading-[1.02] font-semibold tracking-[-0.04em] text-white sm:text-5xl">Bring your next request.</h2>
               <p className="mt-4 max-w-md text-[15px] leading-relaxed text-[#b7c3c6]">
-                Connect a repository, add ticket context, and open your workspace.
+                Connect a repository and describe what you want to build or fix. Add ticket context only if you need it.
               </p>
             </div>
             <Button

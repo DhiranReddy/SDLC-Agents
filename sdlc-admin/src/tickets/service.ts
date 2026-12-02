@@ -3,7 +3,7 @@ import { AppError, notFound } from "../errors.js";
 import type { FetchLike } from "../http.js";
 import type { AuthenticatedUser } from "../models.js";
 import { findProjectByName, getProjectSummary, ticketClientFor, type IntegrationRow } from "../projects.js";
-import type { TicketDetails } from "./common.js";
+import type { TicketDetails, WorkItemDetails } from "./common.js";
 
 export interface StoredTicket {
   id: string;
@@ -86,9 +86,9 @@ export async function getStoredTicket(orgId: string, ticketRowId: string): Promi
 }
 
 /** Short, model-friendly rendering of a ticket (the full metadata stays available as JSON). */
-export function ticketBrief(details: TicketDetails): string {
+export function ticketBrief(details: WorkItemDetails): string {
   const lines = [
-    `${details.ticket_id}: ${details.title}`,
+    `${details.provider === "user_request" ? "User request" : details.ticket_id}: ${details.title}`,
     [details.type, details.status, details.priority && `priority ${details.priority}`, details.severity && `severity ${details.severity}`]
       .filter(Boolean).join(" | "),
     details.url ?? "",
