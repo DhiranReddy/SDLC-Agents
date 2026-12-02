@@ -347,7 +347,7 @@ async function runTurn(
   try {
     const messages = await modelHistory(sessionId);
     const external = await chatRemoteServers(user.org_id, mcpServers);
-    toolbox = await McpToolbox.connect([platformServer({ user, session_id: sessionId })], { remote: external.servers });
+    toolbox = await McpToolbox.connect([platformServer({ user, session_id: sessionId, model: chosen.model })], { remote: external.servers });
     await recordChatConnections(external.servers, toolbox.remote);
     if (chosen.allowed_tools) toolbox.restrictTo(new Set([...chosen.allowed_tools, ...toolbox.remoteToolNames()]));
     const system = CHAT_SYSTEM_PROMPT + `\n\nThe signed-in user is ${user.name ?? user.email} (${user.email}), ${roleLabels[user.role]} in this team.` + await conversationContext(projectId, chosen.disabled_groups.map((group) => group.label), {

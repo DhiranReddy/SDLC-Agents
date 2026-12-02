@@ -24,6 +24,8 @@ import { chatRoutes } from "./routes/chat.js";
 import { connectionRoutes } from "./routes/connections.js";
 import { modelConnectionRoutes } from "./routes/model-connections.js";
 import { healthRoutes } from "./routes/health.js";
+import { lifecycleRoutes } from "./routes/lifecycle.js";
+import { deliveryRoutes } from "./routes/delivery.js";
 import { mcpRoutes } from "./routes/mcp.js";
 import { mcpServerRoutes } from "./routes/mcp-servers.js";
 import { notificationRoutes } from "./routes/notifications.js";
@@ -115,6 +117,8 @@ export function buildApp() {
   app.register(projectRoutes);
   app.register(chatRoutes);
   app.register(runRoutes);
+  app.register(lifecycleRoutes);
+  app.register(deliveryRoutes);
   app.register(notificationRoutes);
   app.register(webhookRoutes);
   app.register(mcpRoutes);

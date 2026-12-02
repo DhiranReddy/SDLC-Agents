@@ -91,6 +91,9 @@ export async function runAgent(options: AgentOptions): Promise<AgentResult> {
     let newBlock = false;
     const onTextDelta = options.onTextDelta;
     let response;
+    let managedStopTool: AgentResult["stop_tool"];
+    let managedLimitHit = false;
+    const managedMessages: MessageParam[] = [];
     try {
       response = await selected.provider.stream({
         model: selected.model,
@@ -100,11 +103,27 @@ export async function runAgent(options: AgentOptions): Promise<AgentResult> {
         maxTokens: selected.maxTokens,
         signal: options.signal,
         callTool: async (name, input) => {
+          stopIfAborted();
+          if (options.shouldStop && await options.shouldStop()) throw new AgentStopped("stopped");
+          if (managedStopTool) {
+            return { content: [{ type: "text", text: "The run has already submitted or requested clarification; no further tools will run." }], is_error: true, text: "The run has already stopped." };
+          }
           if (options.maxToolCalls !== undefined && toolCalls.count >= options.maxToolCalls) {
+            managedLimitHit = true;
             return { content: [{ type: "text", text: "Tool call limit reached; not run." }], is_error: true, text: "Tool call limit reached; not run." };
           }
           toolCalls.count += 1;
-          return options.toolbox.call(name, input);
+          const result = await options.toolbox.call(name, input, options.signal);
+          stopIfAborted();
+          const id = `managed_${step}_${toolCalls.count}`;
+          managedMessages.push(
+            { role: "assistant", content: [{ type: "tool_use", id, name, input }] },
+            { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: result.content, is_error: result.is_error }] },
+          );
+          if (!result.is_error && options.stopTools?.includes(name)) {
+            managedStopTool = { name, input: (input ?? {}) as Record<string, unknown> };
+          }
+          return result;
         },
         onToolStart: options.onToolStart,
         onToolCall: options.onToolCall,
@@ -131,6 +150,7 @@ export async function runAgent(options: AgentOptions): Promise<AgentResult> {
     }
     usage.input_tokens += response.usage.input_tokens;
     usage.output_tokens += response.usage.output_tokens;
+    options.messages.push(...managedMessages);
 
     const assistant: Anthropic.Messages.ContentBlockParam[] = [];
     const toolUses: Array<{ id: string; name: string; input: unknown }> = [];
@@ -149,6 +169,8 @@ export async function runAgent(options: AgentOptions): Promise<AgentResult> {
     if (!assistant.length) assistant.push({ type: "text", text: "(no response)" });
     options.messages.push({ role: "assistant", content: assistant });
 
+    if (managedStopTool) return { stop: "tool", stop_tool: managedStopTool, final_text: finalText, usage };
+    if (managedLimitHit) return { stop: "max_tool_calls", final_text: finalText, usage };
     if (response.stop_reason !== "tool_use" || !toolUses.length) {
       return { stop: "end_turn", final_text: finalText, usage };
     }
@@ -157,6 +179,11 @@ export async function runAgent(options: AgentOptions): Promise<AgentResult> {
     let limitHit = false;
     for (const use of toolUses) {
       stopIfAborted();
+      if (options.shouldStop && await options.shouldStop()) throw new AgentStopped("stopped");
+      if (stopTool) {
+        results.push({ type: "tool_result", tool_use_id: use.id, content: [{ type: "text", text: "Run already stopped by the preceding tool; not run." }], is_error: true });
+        continue;
+      }
       if (limitHit || (options.maxToolCalls !== undefined && toolCalls.count >= options.maxToolCalls)) {
         // Every tool_use still needs a result to keep the conversation valid.
         limitHit = true;
@@ -165,7 +192,8 @@ export async function runAgent(options: AgentOptions): Promise<AgentResult> {
       }
       toolCalls.count += 1;
       await options.onToolStart?.(use.id, use.name, use.input);
-      const result = await options.toolbox.call(use.name, use.input);
+      const result = await options.toolbox.call(use.name, use.input, options.signal);
+      stopIfAborted();
       await options.onToolCall?.(use.name, use.input, result, use.id);
       results.push({ type: "tool_result", tool_use_id: use.id, content: result.content, is_error: result.is_error });
       if (!result.is_error && options.stopTools?.includes(use.name)) {

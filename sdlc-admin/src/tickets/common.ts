@@ -94,6 +94,8 @@ export interface TicketClient {
   getTicket(ticketId: string): Promise<TicketDetails>;
   /** Plain-text comment; rendered as paragraphs on the ticket. */
   addComment(ticketId: string, text: string): Promise<void>;
+  /** Moves the ticket/work item to an existing provider state. */
+  setStatus(ticketId: string, status: string): Promise<void>;
   downloadAttachment(attachment: TicketAttachment, maxBytes: number): Promise<{ data: Buffer; mime_type: string }>;
 }
 
@@ -134,10 +136,13 @@ export async function download(service: string, url: string, token: string, maxB
   };
 }
 
-const entities: Record<string, string> = { nbsp: " ", lt: "<", gt: ">", quot: "\"", apos: "'", amp: "&" };
+const entities: Record<string, string> = { nbsp: " ", lt: "<", gt: ">", quot: '"', apos: "'", amp: "&" };
 
 function tidy(text: string): string | null {
-  const result = text.replace(/[ \t]+\n/g, "\n").replace(/\n{2,}/g, "\n").trim();
+  const result = text
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{2,}/g, "\n")
+    .trim();
   return result || null;
 }
 

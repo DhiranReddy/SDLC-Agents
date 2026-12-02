@@ -31,6 +31,10 @@ async function send(page: Page, text: string) {
 }
 
 async function checkAccessibility(page: Page) {
+  // Measure settled contrast, not an intermediate entrance-animation opacity.
+  await page.waitForFunction(() => document.getAnimations().every(
+    (animation) => animation.playState !== "running" || animation.effect?.getComputedTiming().iterations === Infinity,
+  ));
   const { violations } = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]).analyze();
   expect(violations).toEqual([]);
 }
@@ -86,9 +90,41 @@ test("sign in, skip onboarding, chat, start a fix run and open it", async ({ pag
     await expect(page.getByText(RUN_STATUS).first()).toBeVisible();
     await expect(page.getByText(e2e.project).first()).toBeVisible();
     await page.getByLabel("Filter activity").fill("queued");
-    await expect(page.getByText(/Fix for 101 queued/)).toBeVisible();
+    await expect(page.getByText(/ticket 101 queued on/)).toBeVisible();
+    await expect(page.getByRole("term").filter({ hasText: /model/i })).toBeVisible();
     await page.getByLabel("Filter activity").fill("no-such-event");
     await expect(page.getByText("No activity matches your filter.")).toBeVisible();
     await checkAccessibility(page);
   });
+});
+
+test("record release and linked operational evidence through the project lifecycle page", async ({ page }) => {
+  const version = `browser-${Date.now()}`;
+  const service = `checkout-${version}`;
+  const release = page.getByRole("listitem").filter({ hasText: `${version} · staging · succeeded` });
+  const observation = page.getByRole("listitem").filter({ hasText: service });
+  await signIn(page);
+  await page.goto("/projects");
+  await page.getByRole("link", { name: "Lifecycle", exact: true }).click();
+  await expect(page.getByRole("heading", { name: `${e2e.project} · releases and health` })).toBeVisible();
+  await expect(page.getByText(/Manual records do not deploy resources or run health probes/)).toBeVisible();
+
+  await page.getByLabel("Version / release identifier").fill(version);
+  await page.getByLabel("Environment", { exact: true }).fill("staging");
+  await page.getByRole("button", { name: "Record release evidence" }).click();
+  await expect(release).toBeVisible();
+
+  const releaseId = await page.getByLabel("Related release").getByRole("option", { name: new RegExp(version) }).getAttribute("value");
+  if (!releaseId) throw new Error("Recorded release is not available for linking health evidence");
+  await page.getByLabel("Service / component").fill(service);
+  await page.getByLabel("Observed state").selectOption({ label: "Degraded" });
+  await page.getByLabel("Related release").selectOption(releaseId);
+  await page.getByLabel("Observation summary").fill("Synthetic browser observation; no live health probe was run.");
+  await page.getByRole("button", { name: "Record health evidence" }).click();
+  await expect(observation).toContainText("degraded");
+  await page.reload();
+  await expect(release).toBeVisible();
+  await expect(observation).toContainText("degraded");
+  await expect(page.getByText("Synthetic browser observation; no live health probe was run.")).toBeVisible();
+  await checkAccessibility(page);
 });

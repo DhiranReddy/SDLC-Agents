@@ -195,7 +195,7 @@ export async function getProjectSummary(orgId: string, projectId: string): Promi
   return summary(result.rows[0]);
 }
 
-export async function assertProjectRole(user: AuthenticatedUser, projectId: string, action: "start" | "push" | "pull_request"): Promise<void> {
+export async function assertProjectRole(user: Pick<AuthenticatedUser, "org_id" | "role">, projectId: string, action: "start" | "push" | "pull_request"): Promise<void> {
   const result = await pool.query<{ policy: Partial<AgentPolicy> }>(
     "SELECT policy FROM projects WHERE id = $1 AND org_id = $2",
     [projectId, user.org_id],

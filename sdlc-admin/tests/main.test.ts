@@ -28,6 +28,8 @@ test("API documents the full flow and rejects unauthenticated or invalid request
       "/usage/summary", "/usage/budget",
       "/mcp-servers", "/mcp-servers/{server_id}", "/mcp-servers/{server_id}/test",
       "/webhooks/github", "/webhooks/azure-devops", "/mcp",
+      "/projects/{project_id}/delivery-config", "/projects/{project_id}/delivery-actions",
+      "/projects/{project_id}/delivery-actions/{action_id}/approve", "/projects/{project_id}/delivery-actions/{action_id}/refresh",
     ]) {
       assert.ok(paths.includes(expected), `missing ${expected}`);
     }
@@ -43,7 +45,7 @@ test("API documents the full flow and rejects unauthenticated or invalid request
 
     const anonymous = await app.inject({ method: "GET", url: "/list-onboarded-projects" });
     assert.equal(anonymous.statusCode, 401);
-    const anonymousRunStream = await app.inject({ method: "GET", url: "/runs/00000000-0000-0000-0000-000000000001/events/stream" });
+    const anonymousRunStream = await app.inject({ method: "GET", url: "/runs/00000000-0000-4000-8000-000000000001/events/stream" });
     assert.equal(anonymousRunStream.statusCode, 401);
     const forged = await app.inject({ method: "GET", url: "/auth/me", headers: { authorization: "Bearer not-a-token" } });
     assert.equal(forged.statusCode, 401);

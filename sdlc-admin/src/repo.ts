@@ -167,6 +167,25 @@ export async function remoteHasBranch(directory: string, remoteUrl: string, bran
   return Boolean((await git(["ls-remote", "--heads", remoteUrl, `refs/heads/${branch}`], directory, { auth })).trim());
 }
 
+export async function updateReviewBranch(
+  directory: string,
+  remoteUrl: string,
+  branch: string,
+  options: { base: string; expectedHead: string; auth?: GitAuth },
+): Promise<void> {
+  if (!isSafeBranchName(branch) || alwaysProtected.has(branch) || branch === options.base) {
+    throw new PushRefused("Refusing to update a protected or unsafe review branch");
+  }
+  if (!/^[0-9a-f]{40,64}$/i.test(options.expectedHead)) throw new PushRefused("Invalid expected review head");
+  await git(["merge-base", "--is-ancestor", options.expectedHead, "HEAD"], directory);
+  const changed = (await git(["diff", "--name-only", "-z", `${options.expectedHead}..HEAD`], directory)).split("\0").filter(Boolean);
+  if (!changed.length) throw new PushRefused("Review follow-up produced no changes");
+  const hits = await scanFiles(directory, changed);
+  if (hits.length) throw new PushRefused("Secret scan blocked the review follow-up push");
+  // The ancestry check prevents history rewrites; the lease atomically refuses a changed remote head.
+  await git(["push", "-q", `--force-with-lease=refs/heads/${branch}:${options.expectedHead}`, remoteUrl, `HEAD:refs/heads/${branch}`], directory, { auth: options.auth });
+}
+
 /**
  * Pushes a new feature branch. Refuses protected branches, the base branch, existing remote branches
  * (never force-pushes) and any change the secret scanner flags. Returns the changed files.

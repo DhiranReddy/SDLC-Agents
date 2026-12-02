@@ -3,15 +3,18 @@ import os from "node:os";
 import path from "node:path";
 import { rm } from "node:fs/promises";
 import { runAgent, type MessageParam } from "../agent/loop.js";
+import { modelCredentials } from "../agent/credentials.js";
+import type { ModelProvider } from "../agent/providers/types.js";
 import { controlServer, sandboxServer, ticketServer, workspaceServer, type SubmittedFix } from "../agent/servers/fix.js";
 import { McpToolbox } from "../agent/toolbox.js";
 import { settings } from "../config.js";
 import { pool } from "../db.js";
 import { JobLeaseLost, registerJobHandler, type JobContext } from "../jobs/queue.js";
 import { notifyRun } from "../notifications/service.js";
-import { loadProject, scmClientFor, ticketClientFor, type AgentPolicy } from "../projects.js";
-import { applyPatch, cloneRepository, createBranch, diffStats, discardChanges, exportPatch, pushBranch, remoteHasBranch, stageAndCommit, trackedFiles, type GitAuth } from "../repo.js";
-import { cloneUrl, gitAuthHeader } from "../scm/client.js";
+import { assertProjectRole, loadProject, scmClientFor, ticketClientFor, type AgentPolicy, type RepositoryRow } from "../projects.js";
+import { applyPatch, cloneRepository, createBranch, diffStats, discardChanges, exportPatch, headSha, pushBranch, remoteHasBranch, stageAndCommit, trackedFiles, updateReviewBranch, type GitAuth } from "../repo.js";
+import { cloneUrl, gitAuthHeader, type PullRequestState } from "../scm/client.js";
+import type { ReviewTarget } from "./service.js";
 import { scanFiles } from "../secretscan.js";
 import { imageMimeType, type TicketClient, type WorkItemDetails } from "../tickets/common.js";
 import { ticketBrief } from "../tickets/service.js";
@@ -63,6 +66,9 @@ interface RunRow {
   pusher_email: string | null;
   fix_patch: string | null;
   submitted_fix: SubmittedFix | null;
+  model_id: string | null;
+  requested_by_id: string | null;
+  review_target: ReviewTarget | null;
 }
 
 function workspaceRoot(runId: string): string {
@@ -74,6 +80,7 @@ const RESUME_WINDOW_DAYS = 7;
 
 /** The latest failed run for the same ticket and base branch that had already produced a checked fix. */
 async function findResumableFix(run: RunRow): Promise<{ id: string; fix_patch: string; submitted_fix: SubmittedFix } | null> {
+  if (run.review_target) return null;
   const result = await pool.query<{ id: string; fix_patch: string; submitted_fix: SubmittedFix }>(
     `SELECT id, fix_patch, submitted_fix FROM agent_runs
      WHERE project_id = $1 AND id <> $2 AND ticket_snapshot->>'ticket_id' = $3 AND base_branch = $4
@@ -85,7 +92,7 @@ async function findResumableFix(run: RunRow): Promise<{ id: string; fix_patch: s
   return result.rows[0] ?? null;
 }
 
-async function verifyChange(workspace: RunWorkspace, policy: AgentPolicy, checkpoint: () => Promise<void>): Promise<{ checks: CheckResult[]; passed: boolean; stats: Awaited<ReturnType<typeof diffStats>> }> {
+export async function verifyChange(workspace: RunWorkspace, policy: AgentPolicy, checkpoint: () => Promise<void>, environment = settings.ENVIRONMENT): Promise<{ checks: CheckResult[]; passed: boolean; stats: Awaited<ReturnType<typeof diffStats>> }> {
   const stats = await diffStats(workspace.root);
   const checks: CheckResult[] = [];
   const quick = (name: string, ok: boolean, output: string): CheckResult =>
@@ -104,6 +111,10 @@ async function verifyChange(workspace: RunWorkspace, policy: AgentPolicy, checkp
   checks.push(quick("secret_scan", !secrets.length, secrets.map((hit) => `${hit.file_path}:${hit.line}: possible ${hit.kind}`).join("\n") || "No secrets found."));
 
   const config = workspace.runConfig;
+  if (environment !== "development") {
+    checks.push(quick("sandbox_required", !workspace.editOnly, "A working sandbox is required outside development."));
+    checks.push(quick("verification_required", Boolean(config.build || config.lint || config.test), "Configure at least one build, lint or test command before verification."));
+  }
   if (workspace.editOnly) {
     checks.push({ name: "build_and_tests", status: "skipped", command: null, exit_code: null, duration_seconds: 0, output: EDIT_ONLY_OUTPUT });
   } else {
@@ -161,11 +172,18 @@ function testInstructions(branch: string, config: RunConfig, manual: string): st
   ].join("\n").trim();
 }
 
-async function executeRun(runId: string, context: JobContext): Promise<void> {
+interface RunDependencies {
+  repositoryAccess?: (repository: RepositoryRow) => Promise<{ remote: string; auth?: GitAuth }>;
+  workspaceFactory?: (...args: ConstructorParameters<typeof RunWorkspace>) => RunWorkspace;
+  provider?: ModelProvider;
+  pullRequest?: (repository: RepositoryRow, number: number) => Promise<PullRequestState>;
+}
+
+export async function executeRun(runId: string, context: JobContext, dependencies: RunDependencies = {}): Promise<void> {
   const loaded = await pool.query<RunRow>(
     `SELECT r.id, r.org_id, r.project_id, r.status, r.ticket_snapshot, r.instructions, r.base_branch, r.chat_session_id,
             u.email AS requested_by_email, m.role AS requester_role, r.push_requested_by_id, pu.email AS pusher_email,
-            r.fix_patch, r.submitted_fix
+            r.fix_patch, r.submitted_fix, r.model_id, r.requested_by_id, r.review_target
      FROM agent_runs r LEFT JOIN users u ON u.id = r.requested_by_id
      LEFT JOIN team_memberships m ON m.user_id = r.requested_by_id AND m.org_id = r.org_id AND m.is_active
      LEFT JOIN users pu ON pu.id = r.push_requested_by_id
@@ -204,18 +222,41 @@ async function executeRun(runId: string, context: JobContext): Promise<void> {
     await assertWithinBudget(run.org_id);
     const { project, repository, integration } = await loadProject(run.project_id);
     const policy = project.policy;
+    const target = run.review_target;
+    const assertReviewTarget = async () => {
+      if (!target) return;
+      const membership = await pool.query<{ role: UserRole }>(
+        `SELECT m.role FROM team_memberships m JOIN users u ON u.id = m.user_id
+         WHERE m.user_id = $1 AND m.org_id = $2 AND m.is_active AND u.is_active`,
+        [run.requested_by_id, run.org_id],
+      );
+      const role = membership.rows[0]?.role;
+      if (!role || !hasRole(role, pushRoles)) throw new Error("Review update requester no longer has push permission");
+      await assertProjectRole({ org_id: run.org_id, role }, run.project_id, "push");
+      const pull = await (dependencies.pullRequest
+        ? dependencies.pullRequest(repository, target.pr_number)
+        : (await scmClientFor(repository)).client.getPullRequest(target.pr_number));
+      if (!pull.open || !pull.same_repository || pull.branch !== target.branch || pull.base !== project.default_branch
+        || pull.head_sha !== target.head_sha) throw new Error("Pull request changed since approval; refresh feedback and approve a new follow-up");
+    };
+    await assertReviewTarget();
 
     await setWorkerStatus("cloning");
     await emitRunEvent(runId, "cloning", `Cloning ${repository.url} (${run.base_branch}) into an isolated workspace.`);
-    const scm = await scmClientFor(repository);
-    const auth: GitAuth = { header: gitAuthHeader(scm.ref, scm.token) };
-    const remote = cloneUrl(scm.ref);
+    const { remote, auth } = await (dependencies.repositoryAccess
+      ? dependencies.repositoryAccess(repository)
+      : (async () => {
+        const scm = await scmClientFor(repository);
+        return { remote: cloneUrl(scm.ref), auth: { header: gitAuthHeader(scm.ref, scm.token) } };
+      })());
     await rm(root, { recursive: true, force: true });
-    await cloneRepository(remote, repoDir, { branch: run.base_branch, auth });
+    await cloneRepository(remote, repoDir, { branch: target?.branch ?? run.base_branch, auth });
+    if (target && await headSha(repoDir) !== target.head_sha) throw new Error("Review branch changed before cloning; approve a new follow-up");
     await checkpoint();
 
     const files = await trackedFiles(repoDir);
-    workspace = new RunWorkspace(repoDir, project.run_config, policy.protected_paths, runId, undefined, async (activity) => {
+    const createWorkspace = dependencies.workspaceFactory ?? ((...args: ConstructorParameters<typeof RunWorkspace>) => new RunWorkspace(...args));
+    workspace = createWorkspace(repoDir, project.run_config, policy.protected_paths, runId, undefined, async (activity) => {
       if (activity.type === "file_changed") {
         await emitRunEvent(runId, "file_change", `${activity.operation} ${activity.path}`, {
           data: { kind: "file_change", operation: activity.operation, path: activity.path },
@@ -246,20 +287,23 @@ async function executeRun(runId: string, context: JobContext): Promise<void> {
         });
       }
     });
+    workspace.deadline = guard.deadline;
     workspace.runConfig = await refineToolchain(keepOverrides(detectToolchain(files), project.run_config), workspace.readOptional, files);
     const config = workspace.runConfig;
-    let branch = "";
+    let branch = target?.branch ?? "";
     for (let suffix = 1; suffix <= 20 && !branch; suffix++) {
       const candidate = fixBranchName(ticket.ticket_id, ticket.type, suffix, { bug: settings.RUN_BRANCH_PREFIX_BUG, feature: settings.RUN_BRANCH_PREFIX_FEATURE });
       if (!(await remoteHasBranch(repoDir, remote, candidate, auth))) branch = candidate;
     }
     if (!branch) throw new Error("Could not find a free branch name");
-    await createBranch(repoDir, branch);
+    if (!target) await createBranch(repoDir, branch);
     await setWorkerStatus("preparing", { branch });
 
     const sandboxProblem = await workspace.sandboxUnavailableReason();
     if (sandboxProblem) {
-      if (settings.SANDBOX_FALLBACK === "fail") throw new Error(`${sandboxProblem}. Start Docker and try again.`);
+      if (target || settings.ENVIRONMENT !== "development" || settings.SANDBOX_FALLBACK === "fail") {
+        throw new Error(`${sandboxProblem}. A working sandbox is required outside development; start Docker or configure a supported sandbox.`);
+      }
       workspace.editOnly = true;
       await emitRunEvent(runId, "preparing", `${sandboxProblem}. Continuing in edit-only mode: install, build and tests will not run.`, { level: "warning" });
     }
@@ -330,14 +374,20 @@ async function executeRun(runId: string, context: JobContext): Promise<void> {
       }
     }
 
+    const model = run.model_id ?? settings.AGENT_FIX_MODEL ?? settings.AGENT_CHAT_MODEL ?? settings.ANTHROPIC_MODEL;
+    const credentials = verification?.passed || dependencies.provider ? {} : await modelCredentials(run.requested_by_id, model);
     for (let attempt = 1; !verification?.passed && attempt <= policy.max_attempts; attempt++) {
       await setWorkerStatus("fixing", { attempts: attempt });
       await emitRunEvent(runId, "fixing", attempt === 1 ? "Analysing the ticket and the code." : `Attempt ${attempt} of ${policy.max_attempts}: addressing failed checks.`);
       const result = await runAgent({
         system: FIX_SYSTEM_PROMPT,
+        model,
+        ...credentials,
+        provider: dependencies.provider,
         messages,
         toolbox,
         maxSteps: settings.RUN_MAX_AGENT_STEPS,
+        signal: AbortSignal.timeout(Math.max(1, Math.min(2_147_483_647, guard.deadline - Date.now()))),
         maxTokens: guard.limits.maxTokens,
         maxToolCalls: guard.limits.maxToolCalls,
         toolCalls: guard.toolCalls,
@@ -353,6 +403,9 @@ async function executeRun(runId: string, context: JobContext): Promise<void> {
           const detail = target?.path ?? target?.command ?? target?.pattern ?? target?.steps?.join(", ") ?? "";
           await emitRunEvent(runId, "fixing", `${name}${detail ? `: ${String(detail).slice(0, 200)}` : ""}${outcome.is_error ? ` (failed: ${outcome.text.slice(0, 300)})` : ""}`, { level: outcome.is_error ? "warning" : "info" });
         },
+      }).catch((error: unknown) => {
+        guard.checkTime();
+        throw error;
       });
       await setWorkerStatus("fixing", { input_tokens: usage.input_tokens, output_tokens: usage.output_tokens });
 
@@ -449,18 +502,27 @@ async function executeRun(runId: string, context: JobContext): Promise<void> {
     const commit = await stageAndCommit(repoDir, message);
     if (!commit) throw new Error("The fix produced no changes");
     await checkpoint();
-    await pushBranch(repoDir, remote, branch, { base: run.base_branch, auth });
+    if (target) {
+      await assertReviewTarget();
+      await checkpoint();
+      await updateReviewBranch(repoDir, remote, branch, { base: run.base_branch, expectedHead: target.head_sha, auth });
+    } else {
+      await pushBranch(repoDir, remote, branch, { base: run.base_branch, auth });
+    }
 
     const instructions = testInstructions(branch, config, submitted.test_instructions);
-    await setWorkerStatus("ready_for_test", {
+    await setWorkerStatus(target ? "pr_raised" : "ready_for_test", {
       commit_sha: commit,
       summary: submitted.summary,
       root_cause: submitted.root_cause,
       test_instructions: instructions,
       // The fix is on the remote branch now; no copy of the code is kept.
       fix_patch: null,
+      ...(target ? { pr_number: target.pr_number, pr_url: target.pr_url } : {}),
     });
-    await emitRunEvent(runId, "ready_for_test", editOnly
+    await emitRunEvent(runId, target ? "pr_raised" : "ready_for_test", target
+      ? `Updated pull request #${target.pr_number} on ${branch} (${commit.slice(0, 10)}); existing history preserved.`
+      : editOnly
       ? `Pushed ${branch} (${commit.slice(0, 10)}) without build or test verification. Check the branch before merging.`
       : `Pushed ${branch} (${commit.slice(0, 10)}). Ready for developer testing.`, { level: editOnly ? "warning" : "info" });
 
@@ -489,7 +551,7 @@ async function executeRun(runId: string, context: JobContext): Promise<void> {
       instructions,
       "```",
       "",
-      editOnly
+      target ? `The existing pull request was updated: ${target.pr_url}` : editOnly
         ? `After the branch is built and tested, a **Super admin** can open the run page to review and approve a pull request into \`${run.base_branch}\`.`
         : `When it's tested, a **Super admin** can open the run page to review and approve a pull request into \`${run.base_branch}\`.`,
     ].join("\n"), runId);

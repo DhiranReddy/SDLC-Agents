@@ -13,10 +13,20 @@ import { fetchTicket } from "../tickets/service.js";
 import { assertWithinBudget } from "../usage/service.js";
 import { activeStatuses, emitRunEvent, postAssistantMessage, setRunStatus, type RunStatus } from "./events.js";
 
+export interface ReviewTarget {
+  source_run_id: string;
+  branch: string;
+  head_sha: string;
+  pr_number: number;
+  pr_url: string;
+}
+
 interface StartFixBase {
   project_id: string;
+  model?: string;
   chat_session_id?: string | null;
   instructions?: string | null;
+  review_target?: ReviewTarget;
 }
 
 export type StartFixInput = StartFixBase & (
@@ -66,10 +76,11 @@ export async function startFix(user: AuthenticatedUser, input: StartFixInput) {
     await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`run-start:${project.id}`]);
     await assertNoActiveRun(project.id, client);
     const run = await client.query<{ id: string }>(
-      `INSERT INTO agent_runs (org_id, project_id, ticket_id, chat_session_id, requested_by_id, ticket_snapshot, instructions, base_branch)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
+      `INSERT INTO agent_runs (org_id, project_id, ticket_id, chat_session_id, requested_by_id, ticket_snapshot, instructions, base_branch, model_id, review_target)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id`,
       [user.org_id, project.id, workItem.id, input.chat_session_id ?? null, user.id, JSON.stringify(workItem.details),
-        input.instructions?.trim() || null, project.default_branch],
+        input.instructions?.trim() || null, project.default_branch, input.model ?? settings.AGENT_FIX_MODEL ?? settings.AGENT_CHAT_MODEL ?? settings.ANTHROPIC_MODEL,
+        input.review_target ? JSON.stringify(input.review_target) : null],
     );
     const id = run.rows[0].id;
     await enqueueJob("fix_run", { run_id: id }, {}, client);
@@ -94,7 +105,7 @@ export async function startFix(user: AuthenticatedUser, input: StartFixInput) {
   };
 }
 
-const runColumns = `r.id, r.project_id, p.name AS project_name, r.status, r.ticket_snapshot, r.instructions, r.base_branch, r.branch,
+const runColumns = `r.id, r.project_id, p.name AS project_name, r.status, r.ticket_snapshot, r.instructions, r.model_id, r.base_branch, r.branch,
   r.commit_sha, r.attempts, r.summary, r.root_cause, r.test_instructions, r.changed_files, r.check_results, r.pr_url, r.pr_number,
   r.error, r.input_tokens, r.output_tokens, r.chat_session_id, r.created_at, r.started_at, r.finished_at,
   r.requested_by_id, ru.email AS requested_by_email, ru.name AS requested_by_name, pu.email AS pushed_by_email,
@@ -110,6 +121,7 @@ interface RunDbRow {
   status: RunStatus;
   ticket_snapshot: WorkItemDetails;
   instructions: string | null;
+  model_id: string | null;
   base_branch: string;
   branch: string | null;
   commit_sha: string | null;

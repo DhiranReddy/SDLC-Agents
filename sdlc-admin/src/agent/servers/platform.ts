@@ -1,5 +1,5 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { z } from "zod";
+import { z } from "zod/v3";
 import { safeRedirectPath } from "../../auth/google.js";
 import { settings } from "../../config.js";
 import { connectionProviders } from "../../connections/providers.js";
@@ -23,6 +23,7 @@ import { planMarkdown, type PlanData, type PlanInput } from "../../chat/plans.js
 
 export interface ChatContext {
   user: AuthenticatedUser;
+  model?: string;
   /** The chat this agent turn belongs to; null for external MCP clients connecting over /mcp. */
   session_id: string | null;
 }
@@ -247,8 +248,8 @@ export function platformServer(context: ChatContext): McpServer {
     }
     if (!ticketId && !user_request) return fail("No ticket is selected. Pass a ticket_id or the user's direct request in user_request.");
     const started = user_request
-      ? await startFix(user, { project_id: project.id, user_request, chat_session_id: context.session_id, instructions })
-      : await startFix(user, { project_id: project.id, ticket_id: ticketId!, chat_session_id: context.session_id, instructions });
+      ? await startFix(user, { project_id: project.id, user_request, chat_session_id: context.session_id, instructions, model: context.model })
+      : await startFix(user, { project_id: project.id, ticket_id: ticketId!, chat_session_id: context.session_id, instructions, model: context.model });
     if (context.session_id) {
       await pool.query("UPDATE chat_sessions SET project_id = $2, updated_at = now() WHERE id = $1", [context.session_id, project.id]);
     }
