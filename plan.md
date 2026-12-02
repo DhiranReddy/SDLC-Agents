@@ -37,20 +37,20 @@ Status: `[ ]` not started · `[~]` in progress · `[x]` done · `[!]` blocked
 
 ### Admin
 - [ ] **Enterprise sign-in** — SAML/OIDC SSO, email-domain allowlist, enforced 2FA for password accounts.
-- [~] **Fine-grained roles** — viewer / developer / admin per project. _(Team-level roles and contributor hand-off exist; per-project roles remain.)_
+- [~] **Fine-grained roles** — viewer / developer / admin per project. _(Per-project roles allowed to start fixes, push prepared fixes and raise PRs are enforced and can only narrow team permissions; viewer roles and broader per-project membership remain.)_
 - [~] **Audit log export** — CSV export and a webhook feed. _(Activity views exist; export and webhook delivery remain.)_
-- [ ] **Notification preferences** — per-user Slack/Teams/email choices and digests.
+- [~] **Notification preferences** — per-user Slack/Teams/email choices and digests. _(In-app inbox and per-event in-app preferences are implemented; channel-specific preferences and digests remain.)_
 
 ### Usability
 - [~] **Chat** — conversation search, pinned chats, share a chat with a teammate, `@ticket` / `@file` mentions in the composer. _(Search and private pinned chats exist; sharing and mentions remain.)_
-- [~] **Live run page** — streamed log with collapsible steps and estimated time left. _(The run page polls, loads all activity pages and supports filtering; streaming and estimated time remain.)_
+- [~] **Live run page** — streamed log with collapsible steps and estimated time left. _(Resumable SSE activity, reconnects, status polling, activity filtering, bounded sandbox stdout/stderr, and live file-operation paths are implemented; collapsible steps and estimated time remain.)_
 - [x] **Onboarding checklist** — connect repo → connect tracker → first fix, shown on the chat home.
 
 ## Phase 3 — differentiators
 
-- [ ] **Repo memory** — per-project notes the agent learns (build quirks, conventions, flaky tests), editable by users.
+- [x] **Repo memory** — editable, curated per-project notes (build quirks and conventions) supplied as bounded reference context to fix runs; automatic learning remains out of scope.
 - [ ] **Codebase index** — search/embeddings over the repo so planning is faster and cheaper.
-- [ ] **Policies** — protected paths, required reviewers, ticket filters (e.g. priority ≥ P2).
+- [~] **Policies** — protected paths, change limits, base branch and per-project start/push/PR role restrictions are configurable and enforced; required reviewers and ticket filters (e.g. priority ≥ P2) remain.
 - [ ] **Value dashboard** — time saved, PR merge rate, cost per merged fix.
 - [ ] **Model routing** — cheaper model for planning, stronger for fixing, automatic fallback on provider errors.
 - [ ] **VS Code extension** — start and watch runs from the editor over the existing MCP endpoint.

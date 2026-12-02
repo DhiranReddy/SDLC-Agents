@@ -29,6 +29,7 @@ import {
   ListChecks,
   MessageSquareText,
   Sparkles,
+  Terminal,
   Ticket,
   Zap,
 } from "lucide-react";
@@ -48,6 +49,7 @@ import {
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Input } from "@/components/ui/input";
@@ -88,6 +90,10 @@ function DetailRow({ icon: Icon, label, children }: { icon: LucideIcon; label: s
   );
 }
 
+function isRecordData(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 export default function RunDetailPage() {
   const { id } = useParams<{ id: string }>();
   return <RunDetail key={id} id={id} />;
@@ -99,6 +105,7 @@ function RunDetail({ id }: { id: string }) {
   const permissions = user.permissions;
   const [run, setRun] = useState<Run | null>(null);
   const [events, setEvents] = useState<ChatProgress[]>([]);
+  const [timelineLoadedFor, setTimelineLoadedFor] = useState<string | null>(null);
   const [activityFilter, setActivityFilter] = useState("");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -108,6 +115,7 @@ function RunDetail({ id }: { id: string }) {
   const [announcement, setAnnouncement] = useState("");
   const announcedStatus = useRef<string | null>(null);
   const loadingRef = useRef(false);
+  const eventCursor = useRef(0);
   const status = run?.status;
 
   // Tell screen reader users when the polled status moves on (not on the first load).
@@ -118,14 +126,18 @@ function RunDetail({ id }: { id: string }) {
     }
     announcedStatus.current = status;
   }, [status]);
-  const load = useCallback(async () => {
+  const load = useCallback(async (includeTimeline = true) => {
     if (loadingRef.current) return;
     loadingRef.current = true;
     try {
       const detail = await api.run(id);
-      const timeline = await allRunEvents(id);
       setRun(detail);
-      setEvents(timeline);
+      if (includeTimeline) {
+        const timeline = await allRunEvents(id);
+        setEvents(timeline);
+        eventCursor.current = timeline.at(-1)?.id ?? 0;
+        setTimelineLoadedFor(id);
+      }
       setError("");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
@@ -140,10 +152,37 @@ function RunDetail({ id }: { id: string }) {
   }, [load]);
 
   useEffect(() => {
-    if (!status || !isActiveRun(status)) return;
-    const timer = window.setInterval(() => void load(), 5000);
+    if (timelineLoadedFor !== id || !status || !isActiveRun(status)) return;
+    const timer = window.setInterval(() => void load(false), 5000);
     return () => window.clearInterval(timer);
-  }, [status, load]);
+  }, [id, status, load, timelineLoadedFor]);
+
+  useEffect(() => {
+    if (timelineLoadedFor !== id || !status || !isActiveRun(status)) return;
+    const controller = new AbortController();
+    const wait = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
+    void (async () => {
+      while (!controller.signal.aborted) {
+        try {
+          const complete = await api.streamRunEvents(id, eventCursor.current, (event) => {
+            eventCursor.current = Math.max(eventCursor.current, event.id);
+            setEvents((current) => current.some((item) => item.id === event.id)
+              ? current
+              : [...current, event].sort((a, b) => a.id - b.id));
+          }, controller.signal);
+          if (complete) {
+            await load(false);
+            return;
+          }
+        } catch (reason) {
+          if (controller.signal.aborted) return;
+          setError(reason instanceof Error ? `Live activity disconnected; reconnecting. ${reason.message}` : "Live activity disconnected; reconnecting.");
+        }
+        await wait(1500);
+      }
+    })();
+    return () => controller.abort();
+  }, [id, status, load, timelineLoadedFor]);
 
   async function act(action: "cancel" | "pr" | "push" | "close") {
     setBusy(true);
@@ -209,6 +248,26 @@ function RunDetail({ id }: { id: string }) {
   const removed = run.changed_files.reduce((sum, file) => sum + file.removed, 0);
   const query = activityFilter.trim().toLowerCase();
   const visibleEvents = query ? events.filter((event) => `${event.step} ${event.level} ${event.message}`.toLowerCase().includes(query)) : events;
+  const sandboxOutput = events.flatMap((event) => {
+    if (event.step !== "sandbox_output" || !isRecordData(event.data)) return [];
+    const data = event.data;
+    const output = data.output;
+    if (typeof output !== "string") return [];
+    return [{
+      id: event.id,
+      name: typeof data.name === "string" ? data.name : "command",
+      stream: data.stream === "stderr" ? "stderr" : "stdout",
+      output,
+      created_at: event.created_at,
+    }];
+  });
+  const liveFiles = new Map<string, { id: number; path: string; operation: string }>();
+  for (const event of events) {
+    if (event.step === "file_change" && isRecordData(event.data) && typeof event.data.path === "string" && typeof event.data.operation === "string") {
+      liveFiles.set(event.data.path, { id: event.id, path: event.data.path, operation: event.data.operation });
+    }
+  }
+  const liveFileChanges = [...liveFiles.values()].sort((a, b) => b.id - a.id);
 
   return (
     <Page>
@@ -488,6 +547,44 @@ function RunDetail({ id }: { id: string }) {
               <DetailRow icon={Hash} label="Attempts"><span className="tabular-nums">{run.attempts}</span></DetailRow>
               <DetailRow icon={Zap} label="Tokens used"><span className="tabular-nums">{(run.usage.input_tokens + run.usage.output_tokens).toLocaleString()}</span></DetailRow>
             </dl>
+          </SectionCard>
+
+          <SectionCard title="Sandbox output" icon={Terminal} action={
+            <Badge variant={isActiveRun(run.status) ? "secondary" : "outline"}>{isActiveRun(run.status) ? "Live" : "Captured"}</Badge>
+          }>
+            {sandboxOutput.length ? (
+              <div role="log" aria-label="Live sandbox output" aria-live="off" className="max-h-80 space-y-3 overflow-auto rounded-lg bg-muted/50 p-3 font-mono text-xs">
+                {sandboxOutput.slice(-80).map((entry) => (
+                  <div key={entry.id}>
+                    <p className={cn("mb-1 text-[10px] uppercase tracking-wide", entry.stream === "stderr" ? "text-destructive" : "text-muted-foreground")}>
+                      {entry.name} · {entry.stream} · {new Date(entry.created_at).toLocaleTimeString()}
+                    </p>
+                    <pre className="whitespace-pre-wrap break-words text-foreground">{entry.output}</pre>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="text-sm text-muted-foreground">
+                {isActiveRun(run.status) ? "Sandbox output will stream here as commands run." : "No sandbox output was recorded for this run."}
+              </p>
+            )}
+          </SectionCard>
+
+          <SectionCard title="Live file changes" icon={FileDiff} action={<span className="text-xs text-muted-foreground tabular-nums">{liveFileChanges.length} files</span>}>
+            {liveFileChanges.length ? (
+              <ul className="space-y-2">
+                {liveFileChanges.map((file) => (
+                  <li key={file.path} className="flex min-w-0 items-center justify-between gap-3">
+                    <code className="truncate text-xs">{file.path}</code>
+                    <Badge variant={file.operation === "deleted" ? "destructive" : "secondary"}>{file.operation}</Badge>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="text-sm text-muted-foreground">
+                {isActiveRun(run.status) ? "Files will appear here as the agent creates, edits or deletes them." : "No live file changes were recorded."}
+              </p>
+            )}
           </SectionCard>
 
           <SectionCard title="Activity" icon={Activity}>

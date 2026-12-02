@@ -22,7 +22,7 @@ test("API documents the full flow and rejects unauthenticated or invalid request
       "/chat/sessions", "/chat/sessions/{session_id}/messages", "/chat/sessions/{session_id}/messages/stream",
       "/chat/sessions/{session_id}/attachments", "/chat/attachments/{attachment_id}",
       "/chat/sessions/{session_id}/plans/{message_id}/decision", "/chat/options",
-      "/runs/{run_id}/pull-request", "/notification-channels",
+      "/runs/{run_id}/pull-request", "/runs/{run_id}/events/stream", "/notification-channels",
       "/team/members", "/team/members/{user_id}", "/team/invites", "/team/invites/lookup", "/team/invites/accept",
       "/team/invites/{invite_id}", "/team/audit",
       "/usage/summary", "/usage/budget",
@@ -43,6 +43,8 @@ test("API documents the full flow and rejects unauthenticated or invalid request
 
     const anonymous = await app.inject({ method: "GET", url: "/list-onboarded-projects" });
     assert.equal(anonymous.statusCode, 401);
+    const anonymousRunStream = await app.inject({ method: "GET", url: "/runs/00000000-0000-0000-0000-000000000001/events/stream" });
+    assert.equal(anonymousRunStream.statusCode, 401);
     const forged = await app.inject({ method: "GET", url: "/auth/me", headers: { authorization: "Bearer not-a-token" } });
     assert.equal(forged.statusCode, 401);
     const invalid = await app.inject({ method: "POST", url: "/user-project-onboarding", payload: { project_name: "", provider: "gitlab" } });

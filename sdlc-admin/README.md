@@ -123,6 +123,8 @@ Changing a model, key or URL only needs a config edit and an API restart.
 | `worker.enabled` / `concurrency` / `lease_seconds` | `true` / `2` / `180` | In-process worker and heartbeat lease |
 | `workspace.dir` | OS temp | Where runs clone repositories (deleted afterwards) |
 
+The run detail page streams sandbox stdout/stderr over the existing run-event stream and lists file paths as they are created, updated or deleted. Streamed output is capped per run and redacts common credential patterns; file contents are not streamed.
+
 ### Server, sessions and operations
 
 | Key | Default | Purpose |
@@ -208,12 +210,14 @@ All routes except sign-in, invite lookup, webhooks and health need `Authorizatio
 | `POST /chat/sessions/:id/attachments` · `GET` · `DELETE /chat/attachments/:id` | Member | Images and text files, up to 5 MB each |
 | `POST /chat/sessions/:id/plans/:message_id/decision` | Member | Approve or request changes to a proposed plan |
 | `GET /chat/options` | Member | Models and tool groups available in chat |
+| `PATCH /projects/:project_id/settings` | Super admin | Set the project base branch, fix limits, protected paths, allowed action roles and curated repository memory |
 
 ### Fix runs
 
 | Method & path | Who | Purpose |
 |---|---|---|
 | `GET /runs` · `GET /runs/:id` · `GET /runs/:id/events` | Member | Dashboard, detail (who requested / pushed / raised / closed) and timeline |
+| `GET /runs/:id/events/stream` | Member | Authenticated, resumable SSE stream of run activity |
 | `POST /runs` | Member | Start a fix (the chat agent uses the same operation) |
 | `POST /runs/:id/cancel` | Member (contributors: own runs) | Cancel a run in progress |
 | `POST /runs/:id/push` | Super admin, Solution developer | Push a contributor's **prepared** fix without running the AI again |
@@ -225,6 +229,8 @@ All routes except sign-in, invite lookup, webhooks and health need `Authorizatio
 | Method & path | Who | Purpose |
 |---|---|---|
 | `GET` · `POST /notification-channels`, `POST /notification-channels/:id/test`, `DELETE …/:id` | Super admin (list: member) | Slack, Teams, Outlook and Gmail channels per team or project |
+| `GET /notifications/inbox`, `PATCH /notifications/inbox/:id/read`, `POST /notifications/inbox/read-all` | Member | List and mark the current user's in-app run notifications |
+| `GET` · `PUT /notifications/preferences` | Member | Read and update per-event in-app notification preferences |
 | `GET /usage/summary` · `PUT /usage/budget` | Member / Super admin | Token usage and cost estimate; monthly token budget |
 | `GET` · `POST /mcp-servers`, `PATCH` · `DELETE …/:id`, `POST …/:id/test` | Super admin (list: member) | External MCP servers added to the chat agent |
 | `POST /mcp` | User | MCP endpoint (Streamable HTTP, stateless) exposing the platform tools |
@@ -380,7 +386,7 @@ Rules: the URL must be **https** (plain `http` only for `localhost` in developme
 | `pr_raised` → `merged` / `closed` | After a Super admin raises the PR; merge and close come back through webhooks, or `close-pull-request` |
 | `failed` / `cancelled` | With a clear reason in the run log and chat; a later run for the same ticket reuses a saved, checked fix |
 
-Notifications (`fix_started`, `input_needed`, `fix_prepared`, `fix_ready`, `fix_failed`, `pr_raised`, `pr_merged`, `pr_closed`) go to subscribed channels and, by email, to the person who started the run.
+Notifications (`fix_started`, `input_needed`, `fix_prepared`, `fix_ready`, `fix_failed`, `pr_raised`, `pr_merged`, `pr_closed`) are written to the requester's in-app inbox unless that event is disabled, and go to subscribed channels and, by email, to the person who started the run.
 
 ## Data model
 
@@ -389,7 +395,7 @@ Notifications (`fix_started`, `input_needed`, `fix_prepared`, `fix_ready`, `fix_
 | Identity and teams | `orgs` (teams), `users`, `team_memberships`, `org_invites`, `auth_sessions`, `oauth_states`, `email_tokens`, `rate_limits` |
 | Integrations | `oauth_connections`, `projects`, `repositories`, `ticket_integrations`, `tickets`, `workspace_mcp_servers` |
 | Work | `chat_sessions`, `chat_messages`, `chat_attachments`, `agent_runs`, `run_events`, `jobs` |
-| Notifications and compliance | `notification_channels`, `notifications`, `webhook_events`, `audit_log`, `storage_deletions` |
+| Notifications and compliance | `notification_channels`, `notifications`, `user_notifications`, `user_notification_preferences`, `webhook_events`, `audit_log`, `storage_deletions` |
 
 To change the schema add a new `migrations/NNNN_name.sql`; never edit one that has been applied.
 

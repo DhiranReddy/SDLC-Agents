@@ -48,8 +48,8 @@ flowchart LR
 
 | Component | Kind | What it does |
 |---|---|---|
-| **Web app** (`sdlc-ui`) | Next.js app | Sign-in (Google, GitHub, email), onboarding wizard, chat console with streamed replies, runs dashboard, team and role management, activity monitoring. |
-| **API** (`sdlc-admin`) | Fastify REST + SSE | Auth and sessions, OAuth connections, projects, chat, runs, teams/RBAC, notifications, webhooks, usage, metrics. Applies database migrations on startup. |
+| **Web app** (`sdlc-ui`) | Next.js app | Sign-in (Google, GitHub, email), onboarding wizard, chat console with streamed replies, runs dashboard with live activity, project controls and repository memory, team and role management, activity monitoring, and an in-app notification inbox. |
+| **API** (`sdlc-admin`) | Fastify REST + SSE | Auth and sessions, OAuth connections, projects and project policies, chat, runs and live events, teams/RBAC, notification channels and user inbox/preferences, webhooks, usage, metrics. Applies database migrations on startup. |
 | **Chat agent** | AI agent | Greets the user, reads tickets, confirms the project, proposes a plan when the change is risky, starts fixes, pushes prepared fixes and raises or closes PRs — only through the **sdlc-platform** MCP server. |
 | **sdlc-platform MCP** | MCP server (in-process, also at `POST /mcp`) | 19 tools for accounts, projects, tickets, fix runs, pull requests and notifications. Enforces the caller's team and role inside every tool. |
 | **Fix agent** | AI agent (background job) | Works one ticket in a cloned repository through four per-run MCP servers: **ticket**, **workspace**, **sandbox**, **fix-control** (14 tools). |
@@ -61,9 +61,11 @@ flowchart LR
 
 1. **Sign in and choose a team —** Users sign in with Google, GitHub or email and password. A user can belong to several **teams** and switches between them; their role applies per team.
 2. **Onboard (Super admin) —** Connect GitHub or Azure DevOps with OAuth, tick the repositories to onboard and their base branch, and connect Jira or Azure Boards. The language and build/test toolchain are detected automatically.
+   Project settings let Super admins set run limits, protected paths, allowed roles for starting fixes/pushing/raising PRs, and curated repository notes for the agent.
 3. **Ask the agent —** In chat the user gives a ticket number (`SCRUM-2`, `7325`). The agent fetches the ticket, summarises it with its acceptance criteria, and asks which project to fix it in. For risky changes it proposes a plan and waits for approval.
 4. **Fix in isolation —** A background run clones the repository into a temporary folder, creates `bugfix/<ticket>` (bugs) or `feature/<ticket>` (other types), and the fix agent finds the root cause, edits the code and adds a regression test, running the project's own commands in the sandbox.
 5. **Verify independently —** The platform re-checks the change itself, never trusting the agent: change-size limits, protected paths, a secret scan, and a fresh-sandbox install, build, lint and test, plus a regression-test check. Failures go back to the agent for another attempt.
+   The run detail page streams sandbox stdout/stderr and records file create/update/delete activity; output is bounded and common credential patterns are redacted.
 6. **Push and notify —** If every check passes the change is committed (`SCRUM-2: Add Google SSO login button`) and pushed to the feature branch. The team gets a summary with clear test steps in chat, by email and on any configured channel.
 7. **Review and PR —** The developer tests the branch. When asked to *raise PR*, the agent links to the run page, where a **Super admin** confirms and the pull request into the base branch is created. Ticket comments are not posted automatically. Merges and closes come back through webhooks.
 

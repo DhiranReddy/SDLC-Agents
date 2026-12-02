@@ -264,6 +264,7 @@ export interface ChatProgress {
   step: string;
   level: string;
   message: string;
+  data?: unknown;
   created_at: string;
 }
 
@@ -743,6 +744,19 @@ export const api = {
     request<{ items: ChatProgress[] }>(
       `/runs/${id}/events?after_id=${afterId}`,
     ),
+  streamRunEvents: async (id: string, afterId: number, onProgress: (event: ChatProgress) => void, signal: AbortSignal) => {
+    const response = await authorizedFetch(`/runs/${id}/events/stream?after_id=${afterId}`, {
+      headers: { Accept: "text/event-stream" },
+      signal,
+    });
+    if (!response.ok || !response.body) throw new Error(`Run activity stream failed (${response.status})`);
+    let complete = false;
+    await readEvents(response, (event, data) => {
+      if (event === "progress") onProgress(data as ChatProgress);
+      else if (event === "complete") complete = true;
+    }, signal);
+    return complete;
+  },
   cancelRun: (id: string) =>
     request<Run>(`/runs/${id}/cancel`, json({})),
   /** Pushes a contributor's prepared fix to its feature branch (Solution developer / Super admin). */

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { parseSseFrame, readEvents } from "./api";
+import { api, parseSseFrame, readEvents } from "./api";
 
 describe("parseSseFrame", () => {
   it("reads the event name and JSON data", () => {
@@ -30,6 +30,28 @@ describe("readEvents", () => {
     const onEvent = vi.fn();
     await readEvents(new Response(body), onEvent, new AbortController().signal);
     expect(onEvent.mock.calls).toEqual([["delta", { text: "Hello" }], ["done", { ok: true }]]);
+  });
+});
+
+describe("run activity stream", () => {
+  it("resumes after the supplied event id, forwards progress and reports completion", async () => {
+    window.localStorage.setItem("sdlc.access_token", "test-token");
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response(
+      'event: progress\ndata: {"id":14,"step":"fixing","level":"info","message":"Updated"}\n\n'
+      + 'event: complete\ndata: {"status":"ready_for_test"}\n\n',
+      { headers: { "content-type": "text/event-stream" } },
+    ));
+    vi.stubGlobal("fetch", fetchMock);
+    const onProgress = vi.fn();
+    try {
+      await expect(api.streamRunEvents("run-1", 12, onProgress, new AbortController().signal)).resolves.toBe(true);
+      expect(String(fetchMock.mock.calls[0][0])).toContain("/runs/run-1/events/stream?after_id=12");
+      expect(new Headers(fetchMock.mock.calls[0][1]?.headers).get("Authorization")).toBe("Bearer test-token");
+      expect(onProgress).toHaveBeenCalledWith({ id: 14, step: "fixing", level: "info", message: "Updated" });
+    } finally {
+      vi.unstubAllGlobals();
+      window.localStorage.removeItem("sdlc.access_token");
+    }
   });
 });
 

@@ -215,7 +215,37 @@ async function executeRun(runId: string, context: JobContext): Promise<void> {
     await checkpoint();
 
     const files = await trackedFiles(repoDir);
-    workspace = new RunWorkspace(repoDir, project.run_config, policy.protected_paths, runId);
+    workspace = new RunWorkspace(repoDir, project.run_config, policy.protected_paths, runId, undefined, async (activity) => {
+      if (activity.type === "file_changed") {
+        await emitRunEvent(runId, "file_change", `${activity.operation} ${activity.path}`, {
+          data: { kind: "file_change", operation: activity.operation, path: activity.path },
+        });
+      } else if (activity.type === "command_started") {
+        await emitRunEvent(runId, "sandbox", `Starting ${activity.name} in the sandbox.`, {
+          data: { kind: "command_started", name: activity.name, command: activity.command },
+        });
+      } else if (activity.type === "command_output") {
+        await emitRunEvent(runId, "sandbox_output", `${activity.name} · ${activity.stream}`, {
+          data: { kind: "command_output", name: activity.name, stream: activity.stream, output: activity.output },
+        });
+      } else if (activity.type === "command_output_truncated") {
+        await emitRunEvent(runId, "sandbox", "Live output was capped to keep the run activity log responsive.", {
+          level: "warning",
+          data: { kind: "command_output_truncated", name: activity.name },
+        });
+      } else {
+        await emitRunEvent(runId, "sandbox", `${activity.name} ${activity.status}${activity.exit_code === null ? "" : ` · exit ${activity.exit_code}`} · ${activity.duration_seconds}s`, {
+          level: activity.status === "failed" ? "warning" : "info",
+          data: {
+            kind: "command_finished",
+            name: activity.name,
+            status: activity.status,
+            exit_code: activity.exit_code,
+            duration_seconds: activity.duration_seconds,
+          },
+        });
+      }
+    });
     workspace.runConfig = await refineToolchain(keepOverrides(detectToolchain(files), project.run_config), workspace.readOptional, files);
     const config = workspace.runConfig;
     let branch = "";

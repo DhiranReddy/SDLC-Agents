@@ -90,3 +90,25 @@ it("filters run activity by message, step or level", async () => {
   fireEvent.change(filter, { target: { value: "unknown" } });
   expect(screen.getByText("No activity matches your filter.")).toBeInTheDocument();
 });
+
+it("shows streamed sandbox output and the latest operation for each changed file", async () => {
+  calls.events.mockResolvedValue([
+    {
+      id: 1, run_id: "original-run", step: "sandbox_output", level: "info", message: "test output",
+      data: { name: "test", stream: "stdout", output: "PASS: tests green\n" }, created_at: "2026-01-01T00:00:00Z",
+    },
+    {
+      id: 2, run_id: "original-run", step: "file_change", level: "info", message: "created src/login.ts",
+      data: { operation: "created", path: "src/login.ts" }, created_at: "2026-01-01T00:00:01Z",
+    },
+    {
+      id: 3, run_id: "original-run", step: "file_change", level: "info", message: "updated src/login.ts",
+      data: { operation: "updated", path: "src/login.ts" }, created_at: "2026-01-01T00:00:02Z",
+    },
+  ]);
+  render(<TooltipProvider><RunDetailPage /></TooltipProvider>);
+
+  expect(await screen.findByRole("log", { name: "Live sandbox output" })).toHaveTextContent("PASS: tests green");
+  expect(screen.getByText("src/login.ts")).toBeInTheDocument();
+  expect(screen.getByText("updated")).toBeInTheDocument();
+});

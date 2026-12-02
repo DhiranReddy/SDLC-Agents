@@ -30,6 +30,8 @@ export interface ExecResult {
   ok: boolean;
 }
 
+export type SandboxOutputStream = "stdout" | "stderr";
+
 export interface SandboxHandle {
   id: string;
   driver: string;
@@ -42,7 +44,11 @@ export interface SandboxDriver {
   exec(
     handle: SandboxHandle,
     command: string[],
-    options?: { timeout_seconds?: number; workdir?: string },
+    options?: {
+      timeout_seconds?: number;
+      workdir?: string;
+      onOutput?: (stream: SandboxOutputStream, chunk: string) => void;
+    },
   ): Promise<ExecResult>;
   putDirectory(handle: SandboxHandle, localPath: string, remotePath: string, options?: CopyOptions): Promise<void>;
   getDirectory(handle: SandboxHandle, remotePath: string, localPath: string): Promise<void>;

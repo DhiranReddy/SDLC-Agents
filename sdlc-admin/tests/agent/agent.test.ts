@@ -6,7 +6,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import test from "node:test";
 import type { SandboxDriver } from "../../src/sandbox/base.js";
-import { RunWorkspace } from "../../src/runs/workspace.js";
+import { RunWorkspace, type RunWorkspaceActivity } from "../../src/runs/workspace.js";
 import { detectToolchain } from "../../src/toolchain.js";
 import { controlServer, workspaceServer } from "../../src/agent/servers/fix.js";
 import { platformServer } from "../../src/agent/servers/platform.js";
@@ -46,6 +46,83 @@ test("an edit-only workspace never reaches the sandbox driver", async () => {
   const result = await workspace.run("test", "npm test");
   assert.equal(result.status, "skipped");
   assert.match(result.output, /no sandbox is available/);
+});
+
+test("sandbox output streams with redaction, and workspace edits are reported as they happen", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "sdlc-sandbox-stream-test-"));
+  const activities: RunWorkspaceActivity[] = [];
+  const driver: SandboxDriver = {
+    name: "test",
+    create: async () => ({ id: "container-1", driver: "test", workdir: "/workspace" }),
+    exec: async (_handle, _command, options) => {
+      options?.onOutput?.("stdout", `PASS: test completed\n${"x".repeat(9000)}`);
+      options?.onOutput?.("stderr", "API_");
+      options?.onOutput?.("stderr", "KEY=top");
+      options?.onOutput?.("stderr", "secret\n");
+      return { exit_code: 0, stdout: `PASS: test completed\n${"x".repeat(9000)}`, stderr: "API_KEY=topsecret\n", duration_seconds: 1, ok: true };
+    },
+    putDirectory: async () => {},
+    getDirectory: async () => {},
+    destroy: async () => {},
+  };
+  const workspace = new RunWorkspace(root, detectToolchain(["package.json"]), [], "run-1", driver, (activity) => {
+    activities.push(activity);
+  });
+  try {
+    await workspace.writeText("src/login.ts", "export const login = true;\n");
+    await workspace.writeText("src/login.ts", "export const login = false;\n");
+    await workspace.deleteFile("src/login.ts");
+    const result = await workspace.run("test", "npm test --password=topsecret");
+
+    assert.equal(result.status, "passed");
+    assert.equal(result.command, "npm test --password=[REDACTED]");
+    const fileChanges = activities.filter((activity): activity is Extract<RunWorkspaceActivity, { type: "file_changed" }> => activity.type === "file_changed");
+    assert.deepEqual(fileChanges.map((activity) => [activity.operation, activity.path]), [
+      ["created", "src/login.ts"],
+      ["updated", "src/login.ts"],
+      ["deleted", "src/login.ts"],
+    ]);
+    const start = activities.find((activity) => activity.type === "command_started");
+    assert.equal(start?.type === "command_started" ? start.command : "", "npm test --password=[REDACTED]");
+    const output = activities.filter((activity): activity is Extract<RunWorkspaceActivity, { type: "command_output" }> => activity.type === "command_output");
+    assert.equal(output.filter((activity) => activity.stream === "stdout").map((activity) => activity.output).join(""), `PASS: test completed\n${"x".repeat(9000)}`);
+    assert.equal(output.filter((activity) => activity.stream === "stderr").map((activity) => activity.output).join(""), "API_KEY=[REDACTED]\n");
+    assert.ok(output.every((activity) => activity.output.length <= 1_600));
+    assert.ok(activities.some((activity) => activity.type === "command_finished" && activity.status === "passed"));
+    assert.doesNotMatch(result.output, /topsecret/);
+  } finally {
+    await workspace.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("sandbox output is capped per run and the timeline records the cap", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "sdlc-sandbox-output-cap-test-"));
+  const activities: RunWorkspaceActivity[] = [];
+  const driver: SandboxDriver = {
+    name: "test",
+    create: async () => ({ id: "container-1", driver: "test", workdir: "/workspace" }),
+    exec: async (_handle, _command, options) => {
+      options?.onOutput?.("stdout", "x".repeat(90_000));
+      return { exit_code: 0, stdout: "", stderr: "", duration_seconds: 1, ok: true };
+    },
+    putDirectory: async () => {},
+    getDirectory: async () => {},
+    destroy: async () => {},
+  };
+  const workspace = new RunWorkspace(root, detectToolchain(["package.json"]), [], "run-1", driver, (activity) => {
+    activities.push(activity);
+  });
+  try {
+    await workspace.run("test", "npm test");
+    const output = activities.filter((activity): activity is Extract<RunWorkspaceActivity, { type: "command_output" }> => activity.type === "command_output");
+    assert.equal(output.map((activity) => activity.output).join("").length, 80_000);
+    assert.ok(output.every((activity) => activity.output.length <= 1_600));
+    assert.ok(activities.some((activity) => activity.type === "command_output_truncated"));
+  } finally {
+    await workspace.close();
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 test("edit_file matches LF snippets in CRLF files and keeps the file's CRLF line endings", async () => {

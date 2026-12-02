@@ -4,11 +4,22 @@ import { z } from "zod";
 import { authenticate, currentUser, requireRole } from "../auth/middleware.js";
 import { memberRoles, pullRequestRoles, pushRoles } from "../models.js";
 import { cancelRun, closePullRequest, getRun, listRunEvents, listRuns, pushPreparedRun, raisePullRequest, startFix } from "../runs/service.js";
+import { runStatus } from "../runs/events.js";
 import { bearer, errorResponse } from "./auth.js";
 
 const TAG = "Fix runs";
 const runStatuses = ["queued", "cloning", "preparing", "fixing", "verifying", "pushing", "needs_input", "prepared", "ready_for_test", "failed", "cancelled", "pr_raised", "merged", "closed"] as const;
 const runParams = z.object({ run_id: z.string().uuid() });
+const sseHeaders = {
+  "Content-Type": "text/event-stream; charset=utf-8",
+  "Cache-Control": "no-cache, no-transform",
+  Connection: "keep-alive",
+  "X-Accel-Buffering": "no",
+};
+
+function pendingHeaders(headers: Record<string, unknown>): Record<string, string | number | string[]> {
+  return Object.fromEntries(Object.entries(headers).filter(([, value]) => value !== undefined)) as Record<string, string | number | string[]>;
+}
 
 const checkOut = z.object({
   name: z.string(),
@@ -116,6 +127,51 @@ export async function runRoutes(fastify: FastifyInstance): Promise<void> {
       },
     },
   }, async (request) => ({ items: await listRunEvents(currentUser(request).org_id, request.params.run_id, request.query.after_id) }));
+
+  app.get("/runs/:run_id/events/stream", {
+    preHandler: authenticate,
+    schema: {
+      tags: [TAG],
+      summary: "Stream run activity as resumable Server-Sent Events",
+      description: "Use a fetch-based EventSource with a bearer token. Resume with after_id; progress events carry the numeric event id.",
+      security: bearer,
+      params: runParams,
+      querystring: z.object({ after_id: z.coerce.number().int().min(0).default(0) }),
+    },
+  }, async (request, reply) => {
+    const user = currentUser(request);
+    const { run_id: runId } = request.params;
+    let afterId = request.query.after_id;
+    await getRun(user.org_id, runId);
+    reply.hijack();
+    reply.raw.writeHead(200, { ...pendingHeaders(reply.getHeaders()), ...sseHeaders });
+    let closed = false;
+    reply.raw.on("close", () => { closed = true; });
+    let idle = 0;
+    while (!closed && !reply.raw.destroyed) {
+      try {
+        const events = await listRunEvents(user.org_id, runId, afterId);
+        for (const event of events) {
+          afterId = event.id;
+          reply.raw.write(`event: progress\nid: ${event.id}\ndata: ${JSON.stringify(event)}\n\n`);
+        }
+        idle = events.length ? 0 : idle + 1;
+        if (idle >= 15) {
+          idle = 0;
+          reply.raw.write(": keepalive\n\n");
+        }
+        const status = await runStatus(runId);
+        if (status && !["queued", "cloning", "preparing", "fixing", "verifying", "pushing"].includes(status)) {
+          reply.raw.write(`event: complete\ndata: ${JSON.stringify({ status })}\n\n`);
+          break;
+        }
+      } catch (error) {
+        request.log.warn({ err: error, run_id: runId }, "run event stream poll failed");
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+    if (!reply.raw.destroyed) reply.raw.end();
+  });
 
   app.post("/runs/:run_id/cancel", {
     preHandler: requireRole(memberRoles),
