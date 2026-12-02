@@ -1,7 +1,6 @@
 import { toast } from "sonner";
 
-export const API_URL =
-  process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
 const ACCESS_TOKEN_KEY = "sdlc.access_token";
 
@@ -119,6 +118,68 @@ export interface Project {
     pull_request_roles?: Role[];
   };
   repo_memory: string;
+}
+
+export interface PullRequestFeedback {
+  kind: "review" | "comment";
+  author: string | null;
+  body: string;
+  path: string | null;
+  line: number | null;
+  created_at: string | null;
+  url: string | null;
+}
+
+export interface ReleaseEvidence {
+  id: string;
+  version: string;
+  environment: string;
+  status: "succeeded" | "failed" | "rolled_back";
+  commit_sha: string | null;
+  deployment_url: string | null;
+  released_at: string;
+  created_at: string;
+  recorded_by: string | null;
+}
+
+export interface HealthEvidence {
+  id: string;
+  release_id: string | null;
+  service: string;
+  status: "healthy" | "degraded" | "unhealthy" | "unknown";
+  summary: string;
+  observed_at: string;
+  created_at: string;
+  recorded_by: string | null;
+}
+
+export interface DeliveryConfig {
+  workflow: string;
+  environments: string[];
+}
+
+export interface DeliveryInput {
+  operation: "deploy" | "rollback" | "health_check";
+  environment: string;
+  version: string;
+  commit_sha: string;
+}
+
+export interface DeliveryAction extends DeliveryInput {
+  id: string;
+  project_id: string;
+  workflow_id: string;
+  workflow_ref: string;
+  workflow_sha: string;
+  status: "pending" | "dispatching" | "queued" | "in_progress" | "completed" | "unknown" | "cancelled";
+  provider_run_id: string | null;
+  provider_url: string | null;
+  conclusion: string | null;
+  error: string | null;
+  requested_by_id: string | null;
+  approved_by_id: string | null;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface AccessibleRepository {
@@ -312,6 +373,7 @@ export interface Run {
     } | null;
   };
   instructions: string | null;
+  model_id?: string | null;
   base_branch: string;
   branch: string | null;
   commit_sha: string | null;
@@ -354,9 +416,7 @@ interface SessionTokenResponse {
 }
 
 function accessToken(): string | null {
-  return typeof window === "undefined"
-    ? null
-    : window.localStorage.getItem(ACCESS_TOKEN_KEY);
+  return typeof window === "undefined" ? null : window.localStorage.getItem(ACCESS_TOKEN_KEY);
 }
 
 export function clearSession(): void {
@@ -436,11 +496,7 @@ async function refreshSession(): Promise<SessionTokenResponse | null> {
 }
 
 /** Authenticated JSON request to the API; feature modules in src/lib build on this. */
-export async function request<T>(
-  path: string,
-  init: RequestInit = {},
-  retry = true,
-): Promise<T> {
+export async function request<T>(path: string, init: RequestInit = {}, retry = true): Promise<T> {
   const headers = new Headers(init.headers);
   if (init.body && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
@@ -474,13 +530,7 @@ async function errorDetail(response: Response): Promise<string> {
     const body = (await response.json()) as { detail?: unknown };
     if (typeof body.detail === "string") detail = body.detail;
     else if (Array.isArray(body.detail)) {
-      detail = body.detail
-        .map((item) =>
-          item && typeof item === "object" && "message" in item
-            ? String(item.message)
-            : String(item),
-        )
-        .join("; ");
+      detail = body.detail.map((item) => (item && typeof item === "object" && "message" in item ? String(item.message) : String(item))).join("; ");
     }
   } catch {
     // Keep the HTTP status when the server does not return JSON.
@@ -522,11 +572,7 @@ export function parseSseFrame(frame: string): { event: string; data: unknown } |
 }
 
 /** Reads Server-Sent Events frames ("event:" + JSON "data:") until the stream ends or is aborted. */
-export async function readEvents(
-  response: Response,
-  onEvent: (event: string, data: unknown) => void,
-  signal: AbortSignal,
-): Promise<void> {
+export async function readEvents(response: Response, onEvent: (event: string, data: unknown) => void, signal: AbortSignal): Promise<void> {
   if (!response.body) throw new Error("The server did not return a stream");
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
@@ -569,10 +615,8 @@ export const api = {
   providers: () => request<AuthProviders>("/auth/providers", {}, false),
   signUp: async (body: { name: string; email: string; password: string }) =>
     storeSession(await request<SessionTokenResponse>("/auth/signup", json(body), false)),
-  signIn: async (body: { email: string; password: string }) =>
-    storeSession(await request<SessionTokenResponse>("/auth/login", json(body), false)),
-  devSignIn: async (email: string) =>
-    storeSession(await request<SessionTokenResponse>("/auth/dev-login", json({ email }), false)),
+  signIn: async (body: { email: string; password: string }) => storeSession(await request<SessionTokenResponse>("/auth/login", json(body), false)),
+  devSignIn: async (email: string) => storeSession(await request<SessionTokenResponse>("/auth/dev-login", json({ email }), false)),
   me: () => request<CurrentUser>("/auth/me"),
   logoutAll: () => request<{ revoked_sessions: number }>("/auth/logout-all", json({})),
   logout: async () => {
@@ -582,29 +626,22 @@ export const api = {
       clearSession();
     }
   },
-  connections: () =>
-    request<{ items: Connection[] }>("/connections"),
-  authorizeConnection: (
-    provider: ConnectionProvider,
-    redirectTo = "/onboarding",
-  ) =>
-    request<{ authorize_url: string }>(
-      `/connections/${provider}/authorize?redirect_to=${encodeURIComponent(redirectTo)}`,
-    ),
-  deleteConnection: (provider: ConnectionProvider) =>
-    request<void>(`/connections/${provider}`, { method: "DELETE" }),
-  repositories: (provider: RepositoryProvider) =>
-    request<RepositoryListing>(`/connections/${provider}/repositories`),
+  connections: () => request<{ items: Connection[] }>("/connections"),
+  authorizeConnection: (provider: ConnectionProvider, redirectTo = "/onboarding") =>
+    request<{ authorize_url: string }>(`/connections/${provider}/authorize?redirect_to=${encodeURIComponent(redirectTo)}`),
+  deleteConnection: (provider: ConnectionProvider) => request<void>(`/connections/${provider}`, { method: "DELETE" }),
+  repositories: (provider: RepositoryProvider) => request<RepositoryListing>(`/connections/${provider}/repositories`),
   branches: (provider: RepositoryProvider, repositoryUrl: string) =>
-    request<{ items: string[]; default_branch: string | null }>(
-      `/connections/${provider}/branches?repository_url=${encodeURIComponent(repositoryUrl)}`,
-    ),
+    request<{ items: string[]; default_branch: string | null }>(`/connections/${provider}/branches?repository_url=${encodeURIComponent(repositoryUrl)}`),
   projects: () => request<{ items: Project[] }>("/list-onboarded-projects"),
-  updateProjectSettings: (id: string, body: {
-    default_branch: string;
-    policy: NonNullable<Project["policy"]>;
-    repo_memory: string;
-  }) => request<Project>(`/projects/${id}/settings`, { ...json(body), method: "PATCH" }),
+  updateProjectSettings: (
+    id: string,
+    body: {
+      default_branch: string;
+      policy: NonNullable<Project["policy"]>;
+      repo_memory: string;
+    },
+  ) => request<Project>(`/projects/${id}/settings`, { ...json(body), method: "PATCH" }),
   onboardProject: (body: {
     project_name: string;
     description?: string;
@@ -616,13 +653,7 @@ export const api = {
     request<Project>("/user-project-onboarding", {
       ...json(body),
     }),
-  connectTicketSystem: (body: {
-    project_id: string;
-    provider: TicketProvider;
-    project_key: string;
-    jira_site?: string;
-    azure_organization?: string;
-  }) =>
+  connectTicketSystem: (body: { project_id: string; provider: TicketProvider; project_key: string; jira_site?: string; azure_organization?: string }) =>
     request<{
       project_id: string;
       provider: TicketProvider;
@@ -631,55 +662,28 @@ export const api = {
       remote_project_name: string;
       acceptance_criteria_field: string | null;
     }>("/project-ticket-integration", json(body)),
-  channels: () =>
-    request<{ items: NotificationChannel[] }>("/notification-channels"),
-  createChannel: (body: {
-    kind: ChannelKind;
-    name: string;
-    target: string;
-    project_id?: string | null;
-    events?: string[];
-  }) =>
+  channels: () => request<{ items: NotificationChannel[] }>("/notification-channels"),
+  createChannel: (body: { kind: ChannelKind; name: string; target: string; project_id?: string | null; events?: string[] }) =>
     request<NotificationChannel>("/notification-channels", json(body)),
-  testChannel: (id: string) =>
-    request<{ sent: boolean }>(`/notification-channels/${id}/test`, json({})),
-  deleteChannel: (id: string) =>
-    request<void>(`/notification-channels/${id}`, { method: "DELETE" }),
-  notificationInbox: (limit = 50) =>
-    request<{ items: InboxNotification[]; unread: number }>(`/notifications/inbox?limit=${limit}`),
-  notificationPreferences: () =>
-    request<{ items: Array<{ event: NotificationEvent; enabled: boolean }> }>("/notifications/preferences"),
+  testChannel: (id: string) => request<{ sent: boolean }>(`/notification-channels/${id}/test`, json({})),
+  deleteChannel: (id: string) => request<void>(`/notification-channels/${id}`, { method: "DELETE" }),
+  notificationInbox: (limit = 50) => request<{ items: InboxNotification[]; unread: number }>(`/notifications/inbox?limit=${limit}`),
+  notificationPreferences: () => request<{ items: Array<{ event: NotificationEvent; enabled: boolean }> }>("/notifications/preferences"),
   updateNotificationPreferences: (enabled_events: NotificationEvent[]) =>
     request<{ items: Array<{ event: NotificationEvent; enabled: boolean }> }>("/notifications/preferences", { ...json({ enabled_events }), method: "PUT" }),
-  markNotificationRead: (id: string) =>
-    request<void>(`/notifications/inbox/${id}/read`, { method: "PATCH" }),
-  markAllNotificationsRead: () =>
-    request<void>("/notifications/inbox/read-all", json({})),
-  chatSessions: (search?: string) =>
-    request<{ items: ChatSession[] }>(`/chat/sessions${search?.trim() ? `?search=${encodeURIComponent(search.trim())}` : ""}`),
-  pinChatSession: (id: string, pinned: boolean) =>
-    request<ChatSession>(`/chat/sessions/${id}/pin`, { ...json({ pinned }), method: "PUT" }),
+  markNotificationRead: (id: string) => request<void>(`/notifications/inbox/${id}/read`, { method: "PATCH" }),
+  markAllNotificationsRead: () => request<void>("/notifications/inbox/read-all", json({})),
+  chatSessions: (search?: string) => request<{ items: ChatSession[] }>(`/chat/sessions${search?.trim() ? `?search=${encodeURIComponent(search.trim())}` : ""}`),
+  pinChatSession: (id: string, pinned: boolean) => request<ChatSession>(`/chat/sessions/${id}/pin`, { ...json({ pinned }), method: "PUT" }),
   chatOptions: () => request<ChatOptions>("/chat/options"),
   connectAnthropicModel: (api_key: string) =>
     request<{ connected: true; model_count: number }>("/model-connections/anthropic", { ...json({ api_key }), method: "PUT" }),
-  disconnectAnthropicModel: () =>
-    request<void>("/model-connections/anthropic", { method: "DELETE" }),
-  deleteChatSession: (id: string) =>
-    request<void>(`/chat/sessions/${id}`, { method: "DELETE" }),
-  createChatSession: () =>
-    request<{ session: ChatSession; messages: ChatMessage[] }>(
-      "/chat/sessions",
-      json({}),
-    ),
-  chatMessages: (id: string) =>
-    request<{ items: ChatMessage[] }>(
-      `/chat/sessions/${id}/messages?after_id=0`,
-    ),
+  disconnectAnthropicModel: () => request<void>("/model-connections/anthropic", { method: "DELETE" }),
+  deleteChatSession: (id: string) => request<void>(`/chat/sessions/${id}`, { method: "DELETE" }),
+  createChatSession: () => request<{ session: ChatSession; messages: ChatMessage[] }>("/chat/sessions", json({})),
+  chatMessages: (id: string) => request<{ items: ChatMessage[] }>(`/chat/sessions/${id}/messages?after_id=0`),
   sendChatMessage: (id: string, content: string, options: SendChatOptions = {}) =>
-    request<{ items: ChatMessage[] }>(
-      `/chat/sessions/${id}/messages`,
-      json({ content, ...options }),
-    ),
+    request<{ items: ChatMessage[] }>(`/chat/sessions/${id}/messages`, json({ content, ...options })),
   streamChat: async (
     sessionId: string,
     afterMessage: number,
@@ -690,26 +694,24 @@ export const api = {
     },
     signal: AbortSignal,
   ) => {
-    const response = await authorizedFetch(
-      `/chat/sessions/${sessionId}/stream?after_message=${afterMessage}&after_event=${afterEvent}`,
-      { headers: { Accept: "text/event-stream" }, signal },
-    );
+    const response = await authorizedFetch(`/chat/sessions/${sessionId}/stream?after_message=${afterMessage}&after_event=${afterEvent}`, {
+      headers: { Accept: "text/event-stream" },
+      signal,
+    });
     if (!response.ok || !response.body) {
       throw new Error(`Chat stream failed (${response.status})`);
     }
-    await readEvents(response, (event, value) => {
-      if (event === "message") handlers.onMessage(value as ChatMessage);
-      else if (event === "progress") handlers.onProgress(value as ChatProgress);
-    }, signal);
+    await readEvents(
+      response,
+      (event, value) => {
+        if (event === "message") handlers.onMessage(value as ChatMessage);
+        else if (event === "progress") handlers.onProgress(value as ChatProgress);
+      },
+      signal,
+    );
   },
   /** Sends a message and streams the agent's reply: text as it is written, tool steps, plans, then the stored reply. */
-  streamChatMessage: async (
-    sessionId: string,
-    content: string,
-    options: SendChatOptions,
-    handlers: ChatStreamHandlers,
-    signal: AbortSignal,
-  ) => {
+  streamChatMessage: async (sessionId: string, content: string, options: SendChatOptions, handlers: ChatStreamHandlers, signal: AbortSignal) => {
     const response = await authorizedFetch(`/chat/sessions/${sessionId}/messages/stream`, {
       method: "POST",
       headers: { Accept: "text/event-stream", "Content-Type": "application/json" },
@@ -718,20 +720,24 @@ export const api = {
     });
     if (!response.ok) throw new Error(await errorDetail(response));
     let finished = false;
-    await readEvents(response, (event, value) => {
-      if (event === "user") handlers.onUser?.(value as ChatMessage);
-      else if (event === "delta") handlers.onDelta?.((value as { text: string }).text);
-      else if (event === "tool") handlers.onTool?.(value as ChatToolEvent);
-      else if (event === "plan") handlers.onPlan?.(value as ChatMessage);
-      else if (event === "done") {
-        finished = true;
-        handlers.onDone?.(value as ChatMessage);
-      } else if (event === "error") {
-        finished = true;
-        const body = value as { message: string; reply: ChatMessage | null };
-        handlers.onError?.(body.message, body.reply);
-      }
-    }, signal);
+    await readEvents(
+      response,
+      (event, value) => {
+        if (event === "user") handlers.onUser?.(value as ChatMessage);
+        else if (event === "delta") handlers.onDelta?.((value as { text: string }).text);
+        else if (event === "tool") handlers.onTool?.(value as ChatToolEvent);
+        else if (event === "plan") handlers.onPlan?.(value as ChatMessage);
+        else if (event === "done") {
+          finished = true;
+          handlers.onDone?.(value as ChatMessage);
+        } else if (event === "error") {
+          finished = true;
+          const body = value as { message: string; reply: ChatMessage | null };
+          handlers.onError?.(body.message, body.reply);
+        }
+      },
+      signal,
+    );
     if (signal.aborted) throw new DOMException("The reply was stopped", "AbortError");
     if (!finished) {
       handlers.onError?.("The connection closed before the agent finished. Reload the conversation to see its reply.", null);
@@ -742,8 +748,7 @@ export const api = {
       `/chat/sessions/${sessionId}/attachments`,
       json({ file_name: file.name || "pasted-image.png", mime_type: file.type, data_base64: await fileToBase64(file) }),
     ),
-  deleteChatAttachment: (id: string) =>
-    request<void>(`/chat/attachments/${id}`, { method: "DELETE" }),
+  deleteChatAttachment: (id: string) => request<void>(`/chat/attachments/${id}`, { method: "DELETE" }),
   /** The file's bytes (the endpoint needs the bearer token, so <img src> cannot load it directly). */
   chatAttachmentBlob: async (id: string) => {
     const response = await authorizedFetch(`/chat/attachments/${id}`);
@@ -751,20 +756,19 @@ export const api = {
     return response.blob();
   },
   decidePlan: (sessionId: string, messageId: number, decision: "approve" | "reject", note?: string) =>
-    request<ChatMessage>(
-      `/chat/sessions/${sessionId}/plans/${messageId}/decision`,
-      json({ decision, ...(note ? { note } : {}) }),
-    ),
+    request<ChatMessage>(`/chat/sessions/${sessionId}/plans/${messageId}/decision`, json({ decision, ...(note ? { note } : {}) })),
   runs: () => request<{ items: Run[] }>("/runs?limit=100"),
   run: (id: string) => request<Run>(`/runs/${id}`),
-  startRun: (body:
-    | { project_id: string; ticket_id: string; instructions?: string }
-    | { project_id: string; user_request: { title: string; description: string; kind: "bug" | "feature" | "enhancement" | "task"; acceptance_criteria?: string[] }; instructions?: string }) =>
-    request<{ run_id: string; project: string; ticket_id: string; ticket_title: string; base_branch: string }>("/runs", json(body)),
-  runEvents: (id: string, afterId = 0) =>
-    request<{ items: ChatProgress[] }>(
-      `/runs/${id}/events?after_id=${afterId}`,
-    ),
+  startRun: (
+    body:
+      | { project_id: string; ticket_id: string; instructions?: string }
+      | {
+          project_id: string;
+          user_request: { title: string; description: string; kind: "bug" | "feature" | "enhancement" | "task"; acceptance_criteria?: string[] };
+          instructions?: string;
+        },
+  ) => request<{ run_id: string; project: string; ticket_id: string; ticket_title: string; base_branch: string }>("/runs", json(body)),
+  runEvents: (id: string, afterId = 0) => request<{ items: ChatProgress[] }>(`/runs/${id}/events?after_id=${afterId}`),
   streamRunEvents: async (id: string, afterId: number, onProgress: (event: ChatProgress) => void, signal: AbortSignal) => {
     const response = await authorizedFetch(`/runs/${id}/events/stream?after_id=${afterId}`, {
       headers: { Accept: "text/event-stream" },
@@ -772,25 +776,64 @@ export const api = {
     });
     if (!response.ok || !response.body) throw new Error(`Run activity stream failed (${response.status})`);
     let complete = false;
-    await readEvents(response, (event, data) => {
-      if (event === "progress") onProgress(data as ChatProgress);
-      else if (event === "complete") complete = true;
-    }, signal);
+    await readEvents(
+      response,
+      (event, data) => {
+        if (event === "progress") onProgress(data as ChatProgress);
+        else if (event === "complete") complete = true;
+      },
+      signal,
+    );
     return complete;
   },
-  cancelRun: (id: string) =>
-    request<Run>(`/runs/${id}/cancel`, json({})),
+  cancelRun: (id: string) => request<Run>(`/runs/${id}/cancel`, json({})),
   /** Pushes a contributor's prepared fix to its feature branch (Solution developer / Super admin). */
-  pushRun: (id: string) =>
-    request<Run>(`/runs/${id}/push`, json({})),
-  raisePullRequest: (id: string) =>
-    request<{ pr_url: string; pr_number: number | null; already_raised: boolean }>(
-      `/runs/${id}/pull-request`,
-      json({}),
-    ),
+  pushRun: (id: string) => request<Run>(`/runs/${id}/push`, json({})),
+  raisePullRequest: (id: string) => request<{ pr_url: string; pr_number: number | null; already_raised: boolean }>(`/runs/${id}/pull-request`, json({})),
   /** Closes (abandons) a pull request SDLC Agent raised, without merging (Super admin). */
-  closePullRequest: (id: string) =>
-    request<Run>(`/runs/${id}/close-pull-request`, json({})),
+  closePullRequest: (id: string) => request<Run>(`/runs/${id}/close-pull-request`, json({})),
+  pullRequestFeedback: (id: string) => request<{ run_id: string; pull_request_number: number; items: PullRequestFeedback[] }>(`/runs/${id}/review-feedback`),
+  followUpRun: (id: string, updateExisting = false) =>
+    request<{ run_id: string; source_run_id: string; review_feedback_count: number }>(`/runs/${id}/follow-up`, json({ approved: true, update_existing: updateExisting })),
+  syncRunTicket: (id: string, input: { comment?: string; status?: string }) =>
+    request<{ run_id: string; ticket_id: string; provider: TicketProvider; comment_posted: boolean; status: string | null }>(
+      `/runs/${id}/ticket-sync`,
+      json({ approved: true, ...input }),
+    ),
+  releaseEvidence: (projectId: string) => request<{ items: ReleaseEvidence[] }>(`/projects/${projectId}/releases`),
+  recordReleaseEvidence: (
+    projectId: string,
+    body: {
+      version: string;
+      environment: string;
+      status: ReleaseEvidence["status"];
+      commit_sha?: string;
+      deployment_url?: string;
+      released_at: string;
+    },
+  ) => request<ReleaseEvidence>(`/projects/${projectId}/releases`, json(body)),
+  healthEvidence: (projectId: string) => request<{ items: HealthEvidence[] }>(`/projects/${projectId}/health-evidence`),
+  deliveryConfig: (projectId: string) => request<{ config: DeliveryConfig | null; revision: number }>(`/projects/${projectId}/delivery-config`),
+  saveDeliveryConfig: (projectId: string, body: DeliveryConfig) =>
+    request<{ config: DeliveryConfig; revision: number }>(`/projects/${projectId}/delivery-config`, { ...json(body), method: "PUT" }),
+  deliveryActions: (projectId: string) => request<{ items: DeliveryAction[] }>(`/projects/${projectId}/delivery-actions`),
+  requestDelivery: (projectId: string, body: DeliveryInput) => request<DeliveryAction>(`/projects/${projectId}/delivery-actions`, json(body)),
+  approveDelivery: (projectId: string, actionId: string) =>
+    request<DeliveryAction>(`/projects/${projectId}/delivery-actions/${actionId}/approve`, json({ approved: true })),
+  refreshDelivery: (projectId: string, actionId: string) =>
+    request<DeliveryAction>(`/projects/${projectId}/delivery-actions/${actionId}/refresh`, json({})),
+  cancelDelivery: (projectId: string, actionId: string) =>
+    request<DeliveryAction>(`/projects/${projectId}/delivery-actions/${actionId}/cancel`, json({})),
+  recordHealthEvidence: (
+    projectId: string,
+    body: {
+      release_id?: string;
+      service: string;
+      status: HealthEvidence["status"];
+      summary: string;
+      observed_at: string;
+    },
+  ) => request<HealthEvidence>(`/projects/${projectId}/health-evidence`, json(body)),
 };
 
 /** Fetch every page of the run timeline; the server returns at most 500 events per request. */
