@@ -1,14 +1,12 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect } from "react";
+import { useErrorReference } from "@/lib/use-error-reference";
 import "./globals.css";
 
 /** Last-resort boundary for errors in the root layout itself; it replaces the whole document. */
 export default function GlobalError({ error, reset }: { error: Error & { digest?: string }; reset: () => void }) {
-  useEffect(() => {
-    console.error(error);
-  }, [error]);
+  const reference = useErrorReference(error);
 
   return (
     <html lang="en">
@@ -17,7 +15,7 @@ export default function GlobalError({ error, reset }: { error: Error & { digest?
           <h1 className="text-lg font-semibold tracking-tight">Something went wrong</h1>
           <p className="max-w-sm text-sm text-muted-foreground">
             The app hit an unexpected error. Try again, or return to the home page.
-            {error.digest && <span className="mt-1 block font-mono text-xs">Reference: {error.digest}</span>}
+            {reference && <span className="mt-1 block font-mono text-xs">Reference: {reference}</span>}
           </p>
           <div className="flex gap-2">
             <button type="button" onClick={reset} className="inline-flex h-9 items-center rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground outline-none hover:bg-primary/90 focus-visible:ring-3 focus-visible:ring-ring/50">Try again</button>

@@ -1,4 +1,4 @@
-import { authorizedFetch, request, responseBlob } from "./api";
+import { authorizedFetch, request, responseBlob, responseError } from "./api";
 
 export interface ExecutionEvidence {
   version: number; run_id: string; source_sha: string | null; status: string;
@@ -14,7 +14,7 @@ export const evidenceApi = {
   get: (runId: string) => request<ExecutionEvidence>(`/runs/${encodeURIComponent(runId)}/evidence`),
   artifact: async (runId: string, artifactId: string): Promise<Blob> => {
     const response = await authorizedFetch(`/runs/${encodeURIComponent(runId)}/evidence/artifacts/${encodeURIComponent(artifactId)}`);
-    if (!response.ok) throw new Error(response.status === 401 ? "Session expired. Sign in again." : "Artifact is unavailable or expired.");
+    if (!response.ok) throw await responseError(response, response.status === 401 ? "Session expired. Sign in again." : "Artifact is unavailable or expired.");
     return responseBlob(response);
   },
 };

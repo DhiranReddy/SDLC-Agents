@@ -1,5 +1,30 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { api, parseSseFrame, readEvents } from "./api";
+import { api, ApiError, parseSseFrame, readEvents, request } from "./api";
+
+describe("API support references", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    window.localStorage.clear();
+  });
+
+  it("keeps status and detail, prefers the body reference, and falls back to safe headers", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ detail: "Try later", code: "SERVICE_BUSY", request_id: "body-id" }), { status: 503, headers: { "x-request-id": "header-id" } }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ detail: "Try later", request_id: "unsafe\nreference" }), { status: 503, headers: { "x-request-id": "header-id" } }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ detail: "Original error" }), { status: 400 }));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(request("/test")).rejects.toMatchObject({ status: 503, code: "SERVICE_BUSY", requestId: "body-id", message: "Try later (Reference: body-id)" });
+    await expect(request("/test")).rejects.toMatchObject({ requestId: "header-id", message: "Try later (Reference: header-id)" });
+    await expect(request("/test")).rejects.toMatchObject({ status: 400, message: "Original error", requestId: undefined });
+    expect(new ApiError("Legacy", 422)).toMatchObject({ status: 422, message: "Legacy" });
+  });
+
+  it("normalizes network errors but preserves aborts", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValueOnce(new TypeError("Failed to fetch https://private?token=secret")).mockRejectedValueOnce(new DOMException("Stopped", "AbortError")));
+    await expect(request("/test")).rejects.toMatchObject({ status: 0, message: "Unable to reach the server. Check your connection and try again." });
+    await expect(request("/test")).rejects.toMatchObject({ name: "AbortError", message: "Stopped" });
+  });
+});
 
 describe("parseSseFrame", () => {
   it("reads the event name and JSON data", () => {

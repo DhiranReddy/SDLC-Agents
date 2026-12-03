@@ -1,4 +1,5 @@
 import { toast } from "sonner";
+import { safeErrorCode, safeRequestId } from "./error-reference";
 
 export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
@@ -541,7 +542,7 @@ interface SessionTokenResponse {
   user: Pick<CurrentUser, "id" | "email" | "name" | "picture_url" | "org" | "role">;
 }
 
-function accessToken(): string | null {
+export function accessToken(): string | null {
   return typeof window === "undefined" ? null : window.localStorage.getItem(ACCESS_TOKEN_KEY);
 }
 
@@ -574,7 +575,7 @@ function snapshot(sessionId = currentSessionId) {
 function assertContext(context: ReturnType<typeof snapshot>): void {
   const now = snapshot(context.sessionId);
   if (context.version !== now.version || context.stamp !== now.stamp || context.teamStamp !== now.teamStamp) {
-    throw new Error("The account or team changed. Please try again.");
+    throw new DOMException("The account or team changed. Please try again.", "AbortError");
   }
 }
 
@@ -682,7 +683,7 @@ async function refreshSession(): Promise<SessionTokenResponse | null> {
   }
   const promise = (async () => {
     const token = accessToken();
-    const response = await fetch(`${API_URL}/auth/refresh`, {
+    const response = await contextFetch(context, `${API_URL}/auth/refresh`, {
       method: "POST",
       credentials: "include",
       headers: { "Content-Type": "application/json" },
@@ -696,11 +697,11 @@ async function refreshSession(): Promise<SessionTokenResponse | null> {
     if (currentIdentity && session.user && (session.user.id !== currentIdentity.userId || session.user.org.id !== currentIdentity.teamId)) {
       clearSession();
       invalidateContext();
-      throw new Error("The account or team changed. Please sign in again.");
+      throw new DOMException("The account or team changed. Please sign in again.", "AbortError");
     }
     if (accessToken() !== token) {
       const currentToken = accessToken();
-      if (!currentToken) throw new Error("The account or team changed. Please try again.");
+      if (!currentToken) throw new DOMException("The account or team changed. Please try again.", "AbortError");
       return { ...session, access_token: currentToken };
     }
     return storeSession(session);
@@ -716,7 +717,26 @@ async function refreshSession(): Promise<SessionTokenResponse | null> {
 
 /** Authenticated JSON request to the API; feature modules in src/lib build on this. */
 export class ApiError extends Error {
-  constructor(message: string, public readonly status: number) { super(message); }
+  public readonly requestId?: string;
+  public readonly code?: string;
+
+  constructor(message: string, public readonly status: number, requestId?: string, code?: string) {
+    const reference = safeRequestId(requestId);
+    super(reference ? `${message} (Reference: ${reference})` : message);
+    this.name = "ApiError";
+    this.requestId = reference;
+    this.code = safeErrorCode(code);
+  }
+}
+
+async function contextFetch(context: ReturnType<typeof snapshot>, input: string, init: RequestInit): Promise<Response> {
+  try {
+    return await fetch(input, init);
+  } catch (error) {
+    assertContext(context);
+    if (init.signal?.aborted || (error !== null && typeof error === "object" && "name" in error && error.name === "AbortError")) throw error;
+    throw new ApiError("Unable to reach the server. Check your connection and try again.", 0);
+  }
 }
 
 export async function request<T>(path: string, init: RequestInit = {}, retry = true): Promise<T> {
@@ -728,7 +748,7 @@ export async function request<T>(path: string, init: RequestInit = {}, retry = t
   const token = accessToken();
   if (token) headers.set("Authorization", `Bearer ${token}`);
 
-  const response = await fetch(`${API_URL}${path}`, {
+  const response = await contextFetch(context, `${API_URL}${path}`, {
     ...init,
     headers,
     credentials: "include",
@@ -746,9 +766,9 @@ export async function request<T>(path: string, init: RequestInit = {}, retry = t
     if (token) handleSessionExpired();
   }
   if (!response.ok) {
-    const detail = await errorDetail(response);
+    const error = await responseError(response);
     assertContext(context);
-    throw new ApiError(detail, response.status);
+    throw error;
   }
   if (response.status === 204) return undefined as T;
   const result = (await response.json()) as T;
@@ -756,10 +776,16 @@ export async function request<T>(path: string, init: RequestInit = {}, retry = t
   return result;
 }
 
-async function errorDetail(response: Response): Promise<string> {
-  let detail = response.statusText || "Request failed";
+export async function responseError(response: Response, fallback = response.statusText || "Request failed"): Promise<ApiError> {
+  const context = responseContexts.get(response);
+  if (context) assertContext(context);
+  let detail = fallback;
+  let requestId = safeRequestId(response.headers.get("x-request-id"));
+  let code: string | undefined;
   try {
-    const body = (await response.json()) as { detail?: unknown };
+    const body = (await response.json()) as { detail?: unknown; request_id?: unknown; code?: unknown };
+    requestId = safeRequestId(body.request_id) ?? requestId;
+    code = safeErrorCode(body.code);
     if (typeof body.detail === "string") detail = body.detail;
     else if (Array.isArray(body.detail)) {
       detail = body.detail.map((item) => (item && typeof item === "object" && "message" in item ? String(item.message) : String(item))).join("; ");
@@ -767,7 +793,8 @@ async function errorDetail(response: Response): Promise<string> {
   } catch {
     // Keep the HTTP status when the server does not return JSON.
   }
-  return detail;
+  if (context) assertContext(context);
+  return new ApiError(detail, response.status, requestId, code);
 }
 
 /** fetch with the bearer token, refreshing the session once on 401; the caller reads the body. */
@@ -776,7 +803,7 @@ export async function authorizedFetch(path: string, init: RequestInit = {}): Pro
   const makeRequest = (token: string | null) => {
     const headers = new Headers(init.headers);
     if (token) headers.set("Authorization", `Bearer ${token}`);
-    return fetch(`${API_URL}${path}`, { ...init, headers, credentials: "include", cache: "no-store" });
+    return contextFetch(context, `${API_URL}${path}`, { ...init, headers, credentials: "include", cache: "no-store" });
   };
   const token = accessToken();
   let response = await makeRequest(token);
@@ -985,9 +1012,8 @@ export const api = {
       headers: { Accept: "text/event-stream" },
       signal,
     });
-    if (!response.ok || !response.body) {
-      throw new Error(`Chat stream failed (${response.status})`);
-    }
+    if (!response.ok) throw await responseError(response, `Chat stream failed (${response.status})`);
+    if (!response.body) throw new Error("The server did not return a stream");
     await readEvents(
       response,
       (event, value) => {
@@ -1005,7 +1031,7 @@ export const api = {
       body: JSON.stringify({ content, ...options }),
       signal,
     });
-    if (!response.ok) throw new Error(await errorDetail(response));
+    if (!response.ok) throw await responseError(response);
     let finished = false;
     await readEvents(
       response,
@@ -1043,7 +1069,7 @@ export const api = {
   /** The file's bytes (the endpoint needs the bearer token, so <img src> cannot load it directly). */
   chatAttachmentBlob: async (id: string) => {
     const response = await authorizedFetch(`/chat/attachments/${id}`);
-    if (!response.ok) throw new Error(await errorDetail(response));
+    if (!response.ok) throw await responseError(response);
     return responseBlob(response);
   },
   decidePlan: (sessionId: string, messageId: number, decision: "approve" | "reject", note?: string) =>
@@ -1065,7 +1091,8 @@ export const api = {
       headers: { Accept: "text/event-stream" },
       signal,
     });
-    if (!response.ok || !response.body) throw new Error(`Run activity stream failed (${response.status})`);
+    if (!response.ok) throw await responseError(response, `Run activity stream failed (${response.status})`);
+    if (!response.body) throw new Error("The server did not return a stream");
     let complete = false;
     await readEvents(
       response,
