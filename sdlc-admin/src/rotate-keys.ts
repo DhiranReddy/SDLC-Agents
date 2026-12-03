@@ -9,6 +9,7 @@ export const ENCRYPTED_COLUMNS = [
   { table: "user_model_connections", columns: ["api_key_ciphertext"] },
   { table: "notification_channels", columns: ["target_ciphertext"] },
   { table: "workspace_mcp_servers", columns: ["headers_ciphertext"] },
+  { table: "team_creation_invites", columns: ["token_ciphertext"] },
 ] as const;
 
 export interface RotationReport {
@@ -31,14 +32,15 @@ export async function rotateKeys(options: { dryRun?: boolean; log?: (message: st
       const report = { table, column, checked: 0, reencrypted: 0 };
       try {
         await client.query("BEGIN");
+        const idColumn = table === "team_creation_invites" ? "invite_id" : "id";
         const rows = await client.query<{ id: string; value: string }>(
-          `SELECT id, ${column} AS value FROM ${table} WHERE ${column} IS NOT NULL FOR UPDATE`,
+          `SELECT ${idColumn} AS id, ${column} AS value FROM ${table} WHERE ${column} IS NOT NULL FOR UPDATE`,
         );
         for (const row of rows.rows) {
           report.checked += 1;
           if (!needsReencryption(row.value)) continue;
           const fresh = encryptSecret(decryptSecret(row.value));
-          if (!options.dryRun) await client.query(`UPDATE ${table} SET ${column} = $2 WHERE id = $1`, [row.id, fresh]);
+          if (!options.dryRun) await client.query(`UPDATE ${table} SET ${column} = $2 WHERE ${idColumn} = $1`, [row.id, fresh]);
           report.reencrypted += 1;
         }
         await client.query(options.dryRun ? "ROLLBACK" : "COMMIT");

@@ -63,9 +63,14 @@ export async function createInvite(
   actor: AuthenticatedUser,
   input: { email: string; role: UserRole },
 ): Promise<Invite & { invite_url: string }> {
-  const email = input.email.trim().toLowerCase();
   const token = randomToken();
-  const invite = await inTransaction(async (client) => {
+  return inTransaction((client) => createInviteInTransaction(client, actor, input, token));
+}
+
+export async function createInviteInTransaction(
+  client: Queryable, actor: AuthenticatedUser, input: { email: string; role: UserRole }, token: string,
+): Promise<Invite & { invite_url: string }> {
+    const email = input.email.trim().toLowerCase();
     const team = await client.query<{ personal_owner_id: string | null }>("SELECT personal_owner_id FROM orgs WHERE id = $1", [actor.org_id]);
     if (!team.rows[0]) throw notFound("Team not found");
     if (team.rows[0].personal_owner_id) throw forbidden("Create a team before inviting members; your personal workspace is private");
@@ -87,11 +92,14 @@ export async function createInvite(
     await audit(actor.org_id, actor.email, "team.invite_create",
       { invite_id: created.rows[0].id, email, role: input.role, replaced: replaced.rowCount ?? 0 }, client);
     const row = await client.query<InviteRow>(`${inviteSelect} WHERE i.id = $1`, [created.rows[0].id]);
-    return toInvite(row.rows[0]);
-  });
-  return { ...invite, invite_url: inviteUrl(token) };
+    return { ...toInvite(row.rows[0]), invite_url: inviteUrl(token) };
 }
 
+export async function creationInvite(db: Queryable, id: string, token: string): Promise<Invite & { invite_url: string }> {
+  const row = await db.query<InviteRow>(`${inviteSelect} WHERE i.id = $1 AND i.token_hash = $2`, [id, sha256(token)]);
+  if (!row.rows[0]) throw notFound("Invitation not found");
+  return { ...toInvite(row.rows[0]), invite_url: inviteUrl(token) };
+}
 export async function listInvites(orgId: string, db: Queryable = pool): Promise<Invite[]> {
   const result = await db.query<InviteRow>(
     `${inviteSelect} WHERE i.org_id = $1 AND i.accepted_at IS NULL AND i.revoked_at IS NULL ORDER BY i.created_at DESC`,

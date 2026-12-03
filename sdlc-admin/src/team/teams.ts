@@ -1,8 +1,13 @@
 import type pg from "pg";
+import { createHmac } from "node:crypto";
 import { audit } from "../audit.js";
+import { randomToken, sha256 } from "../auth/tokens.js";
+import { settings } from "../config.js";
 import { inTransaction, pool, type Queryable } from "../db.js";
-import { badRequest, conflict, forbidden, notFound } from "../errors.js";
+import { badRequest, conflict, forbidden, notConfigured, notFound } from "../errors.js";
 import type { AuthenticatedUser, UserRole } from "../models.js";
+import { createInviteInTransaction, creationInvite, type Invite } from "./invites.js";
+import { decryptSecret, encryptSecret } from "../secrets.js";
 
 export interface Team {
   id: string;
@@ -96,6 +101,59 @@ export async function createTeam(user: AuthenticatedUser, name: string): Promise
   });
   const teams = await listMyTeams({ ...user, org_id: orgId, role: "super_admin" });
   return teams.find((team) => team.id === orgId)!;
+}
+
+export type SetupInvite = Invite & { invite_url: string; delivery: "not_sent" | "emailed" | "share_link" };
+
+/** Idempotent team setup; recoverable invitation tokens are encrypted at rest. */
+export async function createTeamSetup(
+  user: AuthenticatedUser, input: { name: string; request_id: string; invitations: Array<{ email: string; role: UserRole }> },
+): Promise<{ team: Team; invitations: SetupInvite[]; created: boolean }> {
+  const name = teamName(input.name);
+  const invitations = input.invitations.map((invite) => ({ email: invite.email.trim().toLowerCase(), role: invite.role }));
+  if (new Set(invitations.map((i) => i.email)).size !== invitations.length) throw badRequest("Each invitation email must be unique");
+  if (invitations.some((i) => i.email === user.email.toLowerCase())) throw badRequest("You are already the team Super admin");
+  const legacyTokenFor = (email: string) => {
+    const secret = settings.SECURITY_JWT_SECRET;
+    if (!secret || Buffer.from(secret, "base64").length < 32) throw notConfigured("security.jwt_secret");
+    return createHmac("sha256", Buffer.from(secret, "base64"))
+      .update(`team-invite:${user.id}:${input.request_id}:${email}`).digest("base64url");
+  };
+  const hash = sha256(JSON.stringify({ name, invitations }));
+  const result = await inTransaction(async (client) => {
+    await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`team-create:${user.id}:${input.request_id}`]);
+    const previous = await client.query<{ org_id: string; input_hash: string }>(
+      "SELECT org_id, input_hash FROM team_creation_requests WHERE user_id = $1 AND request_id = $2", [user.id, input.request_id],
+    );
+    if (previous.rows[0]) {
+      if (previous.rows[0].input_hash !== hash) throw conflict("This creation request was already used with different details");
+      const membership = await client.query("SELECT 1 FROM team_memberships WHERE org_id = $1 AND user_id = $2 AND is_active AND role = 'super_admin'", [previous.rows[0].org_id, user.id]);
+      if (!membership.rowCount) throw forbidden("You are no longer a Super admin of this team");
+      await client.query("UPDATE auth_sessions SET active_org_id = $2 WHERE id = $1 AND user_id = $3", [user.session_id, previous.rows[0].org_id, user.id]);
+      return { orgId: previous.rows[0].org_id, created: false };
+    }
+    const org = await client.query<{ id: string }>("INSERT INTO orgs (name, created_by_id) VALUES ($1, $2) RETURNING id", [name, user.id]);
+    const orgId = org.rows[0].id;
+    await client.query("INSERT INTO team_memberships (org_id, user_id, role, added_by_id) VALUES ($1, $2, 'super_admin', $2)", [orgId, user.id]);
+    await client.query("UPDATE auth_sessions SET active_org_id = $2 WHERE id = $1 AND user_id = $3", [user.session_id, orgId, user.id]);
+    await client.query("INSERT INTO team_creation_requests (user_id, request_id, input_hash, org_id) VALUES ($1, $2, $3, $4)", [user.id, input.request_id, hash, orgId]);
+    await audit(orgId, user.email, "team.create", { name }, client);
+    for (const invite of invitations) {
+      const token = randomToken();
+      const created = await createInviteInTransaction(client, { ...user, org_id: orgId, role: "super_admin" }, invite, token);
+      await client.query("INSERT INTO team_creation_invites (user_id, request_id, invite_id, token_ciphertext) VALUES ($1, $2, $3, $4)", [user.id, input.request_id, created.id, encryptSecret(token)]);
+    }
+    return { orgId, created: true };
+  });
+  const rows = await pool.query<{ invite_id: string; email: string; delivery: SetupInvite["delivery"]; token_ciphertext: string | null }>(
+    `SELECT c.invite_id, i.email, c.delivery, c.token_ciphertext FROM team_creation_invites c JOIN org_invites i ON i.id = c.invite_id
+     WHERE c.user_id = $1 AND c.request_id = $2 ORDER BY i.created_at, i.id`, [user.id, input.request_id],
+  );
+  const output = await Promise.all(rows.rows.map(async (row) => ({ ...await creationInvite(pool, row.invite_id, row.token_ciphertext ? decryptSecret(row.token_ciphertext) : legacyTokenFor(row.email)), delivery: row.delivery })));
+  const teams = await listMyTeams({ ...user, org_id: result.orgId, role: "super_admin" });
+  const team = teams.find((item) => item.id === result.orgId);
+  if (!team) throw forbidden("You are no longer a member of this team");
+  return { team, invitations: output, created: result.created };
 }
 
 export async function switchTeam(user: AuthenticatedUser, orgId: string): Promise<{ org_id: string; role: UserRole }> {

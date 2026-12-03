@@ -10,6 +10,9 @@ import cookie from "@fastify/cookie";
 import { serializerCompiler, validatorCompiler } from "fastify-type-provider-zod";
 import { authRoutes } from "../../src/routes/auth.js";
 import { teamRoutes } from "../../src/routes/team.js";
+import { buildApp } from "../../src/main.js";
+import { decryptSecret } from "../../src/secrets.js";
+import { sha256 } from "../../src/auth/tokens.js";
 import type { AuthenticatedUser, UserRole } from "../../src/models.js";
 import { listAudit, parseAuditCursor } from "../../src/team/audit-log.js";
 import { acceptInvite, createInvite, listInvites, lookupInvite, revokeInvite } from "../../src/team/invites.js";
@@ -45,6 +48,7 @@ const tokenOf = (url: string) => new URL(url).searchParams.get("token")!;
 
 let org: string;
 let admin: AuthenticatedUser;
+let fullApp: ReturnType<typeof buildApp> | undefined;
 
 before(async () => {
   org = await createOrg("Team test");
@@ -54,7 +58,8 @@ before(async () => {
 after(async () => {
   await pool.query("DELETE FROM audit_log WHERE org_id = ANY($1::uuid[]) OR actor LIKE $2", [orgIds, `%-${tag}@team-test.example`]);
   await pool.query("DELETE FROM orgs WHERE id = ANY($1::uuid[])", [orgIds]);
-  await pool.end();
+  if (fullApp) await fullApp.close();
+  else await pool.end();
 });
 
 test("role rules: no self-demotion or self-deactivation, and one active super admin always remains", () => {
@@ -198,8 +203,8 @@ test("Google Workspace accounts get separate personal workspaces rather than aut
       kind: "google", subject: `${name}-${tag}`, email: email(name), name,
       picture: null, hosted_domain: `${tag}.workspace.example`,
     });
-    const result = await pool.query<{ org_id: string; personal_owner_id: string; members: number }>(
-      `SELECT u.org_id, o.personal_owner_id,
+    const result = await pool.query<{ org_id: string; personal_owner_id: string; members: number; onboarding_step: string }>(
+      `SELECT u.org_id, o.personal_owner_id, u.onboarding_step,
               (SELECT count(*)::int FROM team_memberships WHERE org_id = o.id) AS members
        FROM users u JOIN orgs o ON o.id = u.org_id WHERE u.id = $1`,
       [identity.id],
@@ -207,9 +212,36 @@ test("Google Workspace accounts get separate personal workspaces rather than aut
     orgIds.push(result.rows[0].org_id);
     assert.equal(result.rows[0].personal_owner_id, identity.id);
     assert.equal(result.rows[0].members, 1);
+    assert.equal(result.rows[0].onboarding_step, "source");
     users.push(result.rows[0].org_id);
   }
   assert.notEqual(users[0], users[1]);
+});
+
+test("fresh dev onboarding creates a team without invitations using the production app", async () => {
+  fullApp = buildApp();
+  const login = await fullApp.inject({
+    method: "POST", url: "/auth/dev-login",
+    payload: { email: email("fresh-browser") },
+  });
+  assert.equal(login.statusCode, 200, login.body);
+  const { access_token: accessToken, user } = login.json();
+  orgIds.push(user.org.id);
+  const headers = { authorization: `Bearer ${accessToken}` };
+  const progress = await fullApp.inject({ method: "GET", url: "/auth/onboarding", headers });
+  assert.deepEqual(progress.json(), { step: "source" });
+  const setup = { name: "Browser validation team", request_id: randomUUID(), invitations: [] };
+  const created = await fullApp.inject({ method: "POST", url: "/teams", headers, payload: setup });
+  assert.equal(created.statusCode, 201, created.body);
+  assert.deepEqual(created.json().invitations, []);
+  orgIds.push(created.json().id);
+  const me = await fullApp.inject({ method: "GET", url: "/auth/me", headers });
+  assert.equal(me.statusCode, 200, me.body);
+  assert.equal(me.json().org.id, created.json().id);
+  const personal = await fullApp.inject({ method: "GET", url: "/teams/personal-projects", headers });
+  assert.deepEqual(personal.json(), { items: [] });
+  const finished = await fullApp.inject({ method: "PATCH", url: "/auth/onboarding", headers, payload: { step: "complete" } });
+  assert.equal(finished.statusCode, 200, finished.body);
 });
 
 test("account team creation, personal role labels, session isolation and team-admin audit gates", async () => {
@@ -238,6 +270,10 @@ test("account team creation, personal role labels, session isolation and team-ad
     assert.equal(personal.json().org.is_personal, true);
     assert.equal(personal.json().permissions.create_team, true);
     assert.equal(personal.json().permissions.manage_team, false);
+    assert.equal((await app.inject({ method: "GET", url: "/team/audit", headers })).statusCode, 403);
+    assert.equal((await app.inject({ method: "GET", url: "/auth/onboarding", headers })).json().step, "complete");
+    assert.equal((await app.inject({ method: "PATCH", url: "/auth/onboarding", headers, payload: { step: "jira" } })).json().step, "jira");
+    assert.equal((await app.inject({ method: "GET", url: "/auth/onboarding", headers: otherHeaders })).json().step, "jira");
     const deniedInvite = await app.inject({ method: "POST", url: "/team/invites", headers, payload: { email: email("no-personal-invite"), role: "developer" } });
     assert.equal(deniedInvite.statusCode, 403);
 
@@ -247,6 +283,34 @@ test("account team creation, personal role labels, session isolation and team-ad
     assert.equal(selected.json().org.id, devTeam);
     assert.equal(selected.json().role, "developer");
     assert.equal(selected.json().permissions.manage_team, false);
+    const requestId = randomUUID();
+    const setup = { name: "Retry-safe team", request_id: requestId, invitations: [
+      { email: email("setup-dev"), role: "developer" },
+      { email: email("setup-admin"), role: "super_admin" },
+      { email: email("setup-contributor"), role: "contributor" },
+    ] };
+    const initial = await app.inject({ method: "POST", url: "/teams", headers, payload: setup });
+    assert.equal(initial.statusCode, 201, initial.body);
+    orgIds.push(initial.json().id);
+    assert.equal(initial.json().invitations.length, 3);
+    const firstInvite = initial.json().invitations[0];
+    const stored = await pool.query<{ token_ciphertext: string; token_hash: string }>(
+      `SELECT c.token_ciphertext, i.token_hash FROM team_creation_invites c
+       JOIN org_invites i ON i.id = c.invite_id WHERE c.invite_id = $1`, [firstInvite.id],
+    );
+    const token = tokenOf(firstInvite.invite_url);
+    assert.notEqual(stored.rows[0].token_ciphertext, token);
+    assert.equal(decryptSecret(stored.rows[0].token_ciphertext), token);
+    assert.equal(stored.rows[0].token_hash, sha256(token));
+    const retry = await app.inject({ method: "POST", url: "/teams", headers, payload: setup });
+    assert.equal(retry.statusCode, 201, retry.body);
+    assert.equal(retry.json().id, initial.json().id);
+    assert.deepEqual(retry.json().invitations.map((i: { invite_url: string }) => i.invite_url), initial.json().invitations.map((i: { invite_url: string }) => i.invite_url));
+    const mismatch = await app.inject({ method: "POST", url: "/teams", headers, payload: { ...setup, name: "Different name" } });
+    assert.equal(mismatch.statusCode, 409);
+    const duplicate = await app.inject({ method: "POST", url: "/teams", headers, payload: { ...setup, request_id: randomUUID(), invitations: [setup.invitations[0], setup.invitations[0]] } });
+    assert.equal(duplicate.statusCode, 400);
+    await app.inject({ method: "POST", url: "/teams/switch", headers, payload: { team_id: devTeam } });
     const untouched = await app.inject({ method: "GET", url: "/auth/me", headers: otherHeaders });
     assert.equal(untouched.json().org.id, homeTeam.rows[0].active_org_id);
     for (const url of ["/team/audit", "/team/activity", "/team/activity/sessions", "/team/activity/prompts"]) {
