@@ -48,6 +48,8 @@ const notificationLabels: Record<NotificationEvent, string> = {
   pr_raised: "Pull request raised",
   pr_merged: "Pull request merged",
   pr_closed: "Pull request closed",
+  review_approved: "Changes approved",
+  review_changes_requested: "Changes requested",
 };
 
 function SectionHeader({ icon: Icon, title, description, action }: { icon: LucideIcon; title: string; description?: ReactNode; action?: ReactNode }) {

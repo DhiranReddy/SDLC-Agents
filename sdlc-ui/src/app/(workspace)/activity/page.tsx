@@ -160,13 +160,13 @@ export default function ActivityPage() {
             <TabsList aria-label="Activity details" className="h-9">
               <TabsTrigger value="sessions" className="px-3"><LogIn /> Sessions</TabsTrigger>
               <TabsTrigger value="prompts" className="px-3"><MessageSquareText /> Prompts</TabsTrigger>
-              <TabsTrigger value="actions" className="px-3"><History /> Actions</TabsTrigger>
+              {!user.org.is_personal && <TabsTrigger value="actions" className="px-3"><History /> Actions</TabsTrigger>}
             </TabsList>
             <TabsContent value="sessions"><SessionsTab active={tab === "sessions"} members={memberOptions} /></TabsContent>
             <TabsContent value="prompts"><PromptsTab active={tab === "prompts"} members={memberOptions} /></TabsContent>
-            <TabsContent value="actions">
+            {!user.org.is_personal && <TabsContent value="actions">
               <AuditLog active={tab === "actions"} members={memberOptions} description="What members did in this team, newest first." />
-            </TabsContent>
+            </TabsContent>}
           </Tabs>
         </div>
       )}
