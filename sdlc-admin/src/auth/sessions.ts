@@ -48,7 +48,7 @@ export async function createSession(
  * Presenting an already-rotated token revokes the whole session, since it indicates theft.
  */
 export async function rotateSession(refreshToken: string | undefined): Promise<IssuedSession> {
-  if (!refreshToken) throw unauthorized("No refresh token; sign in again");
+  if (!refreshToken) throw unauthorized("No refresh token; sign in again", "REFRESH_TOKEN_MISSING");
   const hash = sha256(refreshToken);
   const outcome = await inTransaction(async (client): Promise<IssuedSession | { error: string }> => {
     const current = await client.query<{ id: string; user_id: string; expires_at: Date; absolute_expires_at: Date; revoked_at: Date | null; is_active: boolean }>(

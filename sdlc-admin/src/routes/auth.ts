@@ -21,7 +21,7 @@ import { listMyTeams, resolveActiveTeam } from "../team/teams.js";
 export const REFRESH_COOKIE = "sdlc_refresh";
 const TAG = "Authentication";
 
-export const errorResponse = z.object({ detail: z.unknown() });
+export const errorResponse = z.object({ detail: z.unknown(), code: z.string().optional(), request_id: z.string().optional() });
 export const bearer = [{ bearerAuth: [] }];
 
 const signInMethod = z.enum(["google", "github", "password"]);

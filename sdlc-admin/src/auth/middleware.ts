@@ -4,6 +4,7 @@ import { forbidden, unauthorized } from "../errors.js";
 import { roleLabels, type AuthenticatedUser, type UserRole } from "../models.js";
 import { resolveActiveTeam } from "../team/teams.js";
 import { verifyAccessToken } from "./tokens.js";
+import { traceContext } from "../observability/context.js";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -31,6 +32,8 @@ export async function authenticate(request: FastifyRequest): Promise<void> {
   // Removed from the current team: move the user to another team (or a new personal one).
   const team = row.role ? { org_id: row.org_id, role: row.role } : await resolveActiveTeam(row.id, row.session_id);
   request.user = { ...row, ...team };
+  const context = traceContext.getStore();
+  if (context) Object.assign(context, { user_id: row.id, team_id: team.org_id });
   await pool.query(
     `INSERT INTO team_session_activity (session_id, org_id)
      SELECT id, active_org_id FROM auth_sessions WHERE id = $1 AND active_org_id = $2
