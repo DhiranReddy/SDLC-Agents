@@ -34,6 +34,9 @@ test("API documents the full flow and rejects unauthenticated or invalid request
       "/ticket-automation/proposals", "/ticket-automation/proposals/{proposal_id}/approve", "/ticket-automation/proposals/{proposal_id}/reject",
       "/projects/{project_id}/delivery-config", "/projects/{project_id}/delivery-actions",
       "/projects/{project_id}/delivery-actions/{action_id}/approve", "/projects/{project_id}/delivery-actions/{action_id}/refresh",
+      "/runs/{run_id}/readiness", "/runs/{run_id}/readiness/refresh",
+      "/projects/{project_id}/release-bundles", "/projects/{project_id}/release-bundles/{bundle_id}/publish",
+      "/projects/{project_id}/delivery-analytics", "/webhooks/monitoring/{project_id}",
     ]) {
       assert.ok(paths.includes(expected), `missing ${expected}`);
     }
@@ -49,7 +52,10 @@ test("API documents the full flow and rejects unauthenticated or invalid request
 
     const anonymous = await app.inject({ method: "GET", url: "/list-onboarded-projects" });
     assert.equal(anonymous.statusCode, 401);
-    for (const url of ["/connections/github-app", "/ticket-automation/proposals", "/recovery/runs"]) {
+    for (const url of ["/connections/github-app", "/ticket-automation/proposals", "/recovery/runs",
+      "/projects/00000000-0000-4000-8000-000000000001/release-bundles",
+      "/projects/00000000-0000-4000-8000-000000000001/delivery-analytics",
+      "/runs/00000000-0000-4000-8000-000000000001/readiness"]) {
       assert.equal((await app.inject({ method: "GET", url })).statusCode, 401, `${url} must require authentication`);
     }
     const anonymousRunStream = await app.inject({ method: "GET", url: "/runs/00000000-0000-4000-8000-000000000001/events/stream" });
