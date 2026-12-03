@@ -14,21 +14,14 @@ export interface OAuthIdentity {
   email: string;
   name: string | null;
   picture: string | null;
-  /** Google Workspace domain; users from the same domain share an org. Never set for GitHub. */
+  /** Verified Google Workspace domain; never used to enroll users into a team. */
   hosted_domain: string | null;
 }
 
 const column: Record<OAuthIdentityKind, "google_sub" | "github_id"> = { google: "google_sub", github: "github_id" };
 const label: Record<OAuthIdentityKind, string> = { google: "Google", github: "GitHub" };
 
-async function createOrg(client: pg.PoolClient, hostedDomain: string | null, fallbackName: string): Promise<{ orgId: string; role: string }> {
-  if (hostedDomain) {
-    await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`org-domain:${hostedDomain}`]);
-    const org = await client.query<{ id: string }>("SELECT id FROM orgs WHERE domain = $1", [hostedDomain]);
-    if (org.rows[0]) return { orgId: org.rows[0].id, role: "developer" };
-    const created = await client.query<{ id: string }>("INSERT INTO orgs (name, domain) VALUES ($1, $1) RETURNING id", [hostedDomain]);
-    return { orgId: created.rows[0].id, role: "super_admin" };
-  }
+async function createOrg(client: pg.PoolClient, fallbackName: string): Promise<{ orgId: string; role: string }> {
   const created = await client.query<{ id: string }>("INSERT INTO orgs (name) VALUES ($1) RETURNING id", [fallbackName.slice(0, 200)]);
   return { orgId: created.rows[0].id, role: "super_admin" };
 }
@@ -72,12 +65,13 @@ export async function upsertOAuthUser(identity: OAuthIdentity): Promise<{ id: st
     }
     if (match) await retireUnverifiedAccount(client, match.id, match.org_id, identity.email);
 
-    const { orgId, role } = await createOrg(client, identity.hosted_domain, identity.name ?? identity.email);
+    const { orgId, role } = await createOrg(client, `${identity.name ?? identity.email}'s workspace`);
     const created = await client.query<{ id: string }>(
       `INSERT INTO users (org_id, ${idColumn}, email, name, picture_url, role, email_verified)
        VALUES ($1, $2, $3, $4, $5, $6, true) RETURNING id`,
       [orgId, identity.subject, identity.email, identity.name, identity.picture, role],
     );
+    await client.query("UPDATE orgs SET personal_owner_id = $2, created_by_id = $2 WHERE id = $1", [orgId, created.rows[0].id]);
     await audit(orgId, identity.email, "user.signup", { role, method: identity.kind }, client);
     return { id: created.rows[0].id, is_new: true };
   });
@@ -121,12 +115,13 @@ export async function createPasswordUser(input: { email: string; password: strin
     await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`user-email:${input.email}`]);
     const taken = await client.query("SELECT 1 FROM users WHERE lower(email) = $1", [input.email]);
     if (taken.rowCount) throw conflict("An account with this email already exists. Sign in instead.");
-    const { orgId, role } = await createOrg(client, null, `${input.name}'s workspace`);
+    const { orgId, role } = await createOrg(client, `${input.name}'s workspace`);
     const created = await client.query<{ id: string }>(
       `INSERT INTO users (org_id, email, name, role, password_hash, email_verified)
        VALUES ($1, $2, $3, $4, $5, false) RETURNING id`,
       [orgId, input.email, input.name, role, passwordHash],
     );
+    await client.query("UPDATE orgs SET personal_owner_id = $2, created_by_id = $2 WHERE id = $1", [orgId, created.rows[0].id]);
     await audit(orgId, input.email, "user.signup", { role, method: "password" }, client);
     return { id: created.rows[0].id };
   });

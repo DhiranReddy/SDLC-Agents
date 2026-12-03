@@ -9,14 +9,27 @@ export interface Team {
   name: string;
   role: UserRole;
   is_current: boolean;
+  is_personal: boolean;
   member_count: number;
   project_count: number;
   created_at: string;
 }
 
-/** The team the user works in and their role there, repairing users.org_id when that membership is gone. */
-export async function resolveActiveTeam(userId: string): Promise<{ org_id: string; role: UserRole }> {
-  return inTransaction((client) => repairActiveTeam(client, userId));
+/** Resolve a session's selected team, or repair a legacy home reference when no session is supplied. */
+export async function resolveActiveTeam(userId: string, sessionId?: string): Promise<{ org_id: string; role: UserRole }> {
+  return inTransaction(async (client) => {
+    if (!sessionId) return repairActiveTeam(client, userId);
+    const current = await client.query<{ org_id: string; role: UserRole }>(
+      `SELECT m.org_id, m.role FROM auth_sessions s
+       JOIN team_memberships m ON m.user_id = s.user_id AND m.org_id = s.active_org_id AND m.is_active
+       WHERE s.id = $1 AND s.user_id = $2`,
+      [sessionId, userId],
+    );
+    if (current.rows[0]) return current.rows[0];
+    const next = await personalTeam(client, userId);
+    await client.query("UPDATE auth_sessions SET active_org_id = $2 WHERE id = $1 AND user_id = $3", [sessionId, next.org_id, userId]);
+    return next;
+  });
 }
 
 /** Moves the user to another active team (or a new personal one) unless their current team membership is still active. */
@@ -31,25 +44,31 @@ async function repairActiveTeam(client: pg.PoolClient, userId: string, excludeOr
     "SELECT org_id, role FROM team_memberships WHERE user_id = $1 AND is_active AND org_id IS DISTINCT FROM $2 ORDER BY created_at LIMIT 1",
     [userId, excludeOrgId],
   );
-  const next = other.rows[0] ?? (await createPersonalTeam(client, userId));
+  const next = other.rows[0] ?? (await personalTeam(client, userId));
   await client.query("UPDATE users SET org_id = $2, role = $3 WHERE id = $1", [userId, next.org_id, next.role]);
   return next;
 }
 
-async function createPersonalTeam(client: pg.PoolClient, userId: string): Promise<{ org_id: string; role: UserRole }> {
-  const user = await client.query<{ name: string | null; email: string }>("SELECT name, email FROM users WHERE id = $1", [userId]);
-  const label = user.rows[0]?.name ?? user.rows[0]?.email ?? "My";
+export async function personalTeam(client: Queryable, userId: string): Promise<{ org_id: string; role: UserRole }> {
+  const user = await client.query<{ name: string | null; email: string }>("SELECT name, email FROM users WHERE id = $1 FOR UPDATE", [userId]);
+  if (!user.rows[0]) throw notFound("User not found");
+  const label = user.rows[0].name ?? user.rows[0].email;
   const org = await client.query<{ id: string }>(
-    "INSERT INTO orgs (name, created_by_id) VALUES ($1, $2) RETURNING id",
-    [`${label}'s team`.slice(0, 200), userId],
+    `INSERT INTO orgs (name, created_by_id, personal_owner_id) VALUES ($1, $2, $2)
+     ON CONFLICT (personal_owner_id) DO UPDATE SET personal_owner_id = EXCLUDED.personal_owner_id RETURNING id`,
+    [`${label}'s workspace`.slice(0, 200), userId],
   );
-  await client.query("INSERT INTO team_memberships (org_id, user_id, role) VALUES ($1, $2, 'super_admin')", [org.rows[0].id, userId]);
+  await client.query(
+    `INSERT INTO team_memberships (org_id, user_id, role) VALUES ($1, $2, 'super_admin')
+     ON CONFLICT (org_id, user_id) DO UPDATE SET role = 'super_admin', is_active = true`,
+    [org.rows[0].id, userId],
+  );
   return { org_id: org.rows[0].id, role: "super_admin" };
 }
 
 export async function listMyTeams(user: AuthenticatedUser, db: Queryable = pool): Promise<Team[]> {
-  const result = await db.query<{ id: string; name: string; role: UserRole; member_count: number; project_count: number; created_at: Date }>(
-    `SELECT o.id, o.name, m.role, o.created_at,
+  const result = await db.query<{ id: string; name: string; role: UserRole; is_personal: boolean; member_count: number; project_count: number; created_at: Date }>(
+    `SELECT o.id, o.name, m.role, o.created_at, (o.personal_owner_id = m.user_id) IS TRUE AS is_personal,
             (SELECT count(*)::int FROM team_memberships x WHERE x.org_id = o.id AND x.is_active) AS member_count,
             (SELECT count(*)::int FROM projects p WHERE p.org_id = o.id) AS project_count
      FROM team_memberships m JOIN orgs o ON o.id = m.org_id
@@ -65,14 +84,13 @@ function teamName(name: string): string {
   return trimmed;
 }
 
-/** Creates a team with the user as its super admin and switches them into it. Super admins only (checked by the route). */
+/** Account-level capability: create a team and select it for this session only. */
 export async function createTeam(user: AuthenticatedUser, name: string): Promise<Team> {
-  if (user.role !== "super_admin") throw forbidden("Only a Super admin can create teams");
   const clean = teamName(name);
   const orgId = await inTransaction(async (client) => {
     const org = await client.query<{ id: string }>("INSERT INTO orgs (name, created_by_id) VALUES ($1, $2) RETURNING id", [clean, user.id]);
     await client.query("INSERT INTO team_memberships (org_id, user_id, role, added_by_id) VALUES ($1, $2, 'super_admin', $2)", [org.rows[0].id, user.id]);
-    await client.query("UPDATE users SET org_id = $2, role = 'super_admin' WHERE id = $1", [user.id, org.rows[0].id]);
+    await client.query("UPDATE auth_sessions SET active_org_id = $2 WHERE id = $1 AND user_id = $3", [user.session_id, org.rows[0].id, user.id]);
     await audit(org.rows[0].id, user.email, "team.create", { name: clean }, client);
     return org.rows[0].id;
   });
@@ -87,7 +105,7 @@ export async function switchTeam(user: AuthenticatedUser, orgId: string): Promis
       [orgId, user.id],
     );
     if (!membership.rows[0]) throw forbidden("You are not a member of that team");
-    await client.query("UPDATE users SET org_id = $2, role = $3 WHERE id = $1", [user.id, orgId, membership.rows[0].role]);
+    await client.query("UPDATE auth_sessions SET active_org_id = $2 WHERE id = $1 AND user_id = $3", [user.session_id, orgId, user.id]);
     await audit(orgId, user.email, "team.switch", { from_team_id: user.org_id }, client);
     return { org_id: orgId, role: membership.rows[0].role };
   });
@@ -130,8 +148,9 @@ export async function removeMember(actor: AuthenticatedUser, memberId: string): 
 export async function deleteTeam(actor: AuthenticatedUser, confirmName: string): Promise<{ deleted_team_id: string; current_team_id: string }> {
   if (actor.role !== "super_admin") throw forbidden("Only a Super admin can delete a team");
   return inTransaction(async (client) => {
-    const team = await client.query<{ name: string }>("SELECT name FROM orgs WHERE id = $1 FOR UPDATE", [actor.org_id]);
+    const team = await client.query<{ name: string; personal_owner_id: string | null }>("SELECT name, personal_owner_id FROM orgs WHERE id = $1 FOR UPDATE", [actor.org_id]);
     if (!team.rows[0]) throw notFound("Team not found");
+    if (team.rows[0].personal_owner_id) throw conflict("Your personal workspace cannot be deleted as a team");
     if (team.rows[0].name.trim().toLowerCase() !== confirmName.trim().toLowerCase()) {
       throw badRequest(`Type the team name "${team.rows[0].name}" to confirm`);
     }
@@ -144,6 +163,7 @@ export async function deleteTeam(actor: AuthenticatedUser, confirmName: string):
     for (const { id } of affected.rows) {
       const next = await repairActiveTeam(client, id, actor.org_id);
       if (id === actor.id) actorTeam = next.org_id;
+      await client.query("UPDATE auth_sessions SET active_org_id = $2 WHERE user_id = $1 AND active_org_id = $3", [id, next.org_id, actor.org_id]);
       // Connections belong to the person, not the team: keep them by moving them to the user's new current team.
       await client.query("UPDATE oauth_connections SET org_id = $2 WHERE user_id = $1 AND org_id = $3", [id, next.org_id, actor.org_id]);
     }

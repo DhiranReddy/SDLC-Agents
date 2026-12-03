@@ -2,6 +2,14 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { after, before, test } from "node:test";
 import { pool } from "../../src/db.js";
+import { createSession } from "../../src/auth/sessions.js";
+import { upsertOAuthUser } from "../../src/auth/identities.js";
+import { listSessions, memberActivity } from "../../src/team/activity.js";
+import Fastify from "fastify";
+import cookie from "@fastify/cookie";
+import { serializerCompiler, validatorCompiler } from "fastify-type-provider-zod";
+import { authRoutes } from "../../src/routes/auth.js";
+import { teamRoutes } from "../../src/routes/team.js";
 import type { AuthenticatedUser, UserRole } from "../../src/models.js";
 import { listAudit, parseAuditCursor } from "../../src/team/audit-log.js";
 import { acceptInvite, createInvite, listInvites, lookupInvite, revokeInvite } from "../../src/team/invites.js";
@@ -24,7 +32,12 @@ async function createUser(orgId: string, name: string, role: UserRole, verified 
     "INSERT INTO users (org_id, email, name, role, password_hash, email_verified) VALUES ($1, $2, $3, $4, 'test', $5) RETURNING id",
     [orgId, address, name, role, verified],
   );
-  return { id: result.rows[0].id, org_id: orgId, email: address, name, role, session_id: randomUUID() };
+  const session = await pool.query<{ id: string }>(
+    `INSERT INTO auth_sessions (user_id, refresh_token_hash, expires_at, absolute_expires_at, active_org_id)
+     VALUES ($1, $2, now() + interval '1 day', now() + interval '1 day', $3) RETURNING id`,
+    [result.rows[0].id, randomUUID().replaceAll("-", "").padEnd(64, "0"), orgId],
+  );
+  return { id: result.rows[0].id, org_id: orgId, email: address, name, role, session_id: session.rows[0].id };
 }
 
 const status = (code: number) => (error: unknown) => (error as { statusCode?: number }).statusCode === code;
@@ -59,10 +72,6 @@ test("role rules: no self-demotion or self-deactivation, and one active super ad
 
 test("member updates are team-scoped, enforce the rules and are audited; deactivation applies to this team only", async () => {
   const dev = await createUser(org, "dev", "developer");
-  await pool.query(
-    "INSERT INTO auth_sessions (user_id, refresh_token_hash, expires_at, absolute_expires_at) VALUES ($1, $2, now() + interval '1 day', now() + interval '1 day')",
-    [dev.id, randomUUID().replaceAll("-", "").padEnd(64, "0")],
-  );
   await assert.rejects(updateMember(admin, admin.id, { role: "developer" }), status(409));
 
   const deactivated = await updateMember(admin, dev.id, { is_active: false });
@@ -144,7 +153,9 @@ test("invite lifecycle: lookup, email match, expiry, revoke and acceptance into 
   const joined = await acceptInvite(invitee, finalToken);
   assert.deepEqual([joined.org_id, joined.role], [org, "developer"]);
   const moved = await pool.query<{ org_id: string; role: string }>("SELECT org_id, role FROM users WHERE id = $1", [invitee.id]);
-  assert.deepEqual(moved.rows[0], { org_id: org, role: "developer" });
+  assert.deepEqual(moved.rows[0], { org_id: invitee.org_id, role: "super_admin" }, "invitation acceptance does not change the account's home or other sessions");
+  const selected = await pool.query<{ active_org_id: string }>("SELECT active_org_id FROM auth_sessions WHERE id = $1", [invitee.session_id]);
+  assert.equal(selected.rows[0].active_org_id, org);
   // Users can belong to several teams: the previous team, its role and its chats are kept.
   const teams = await listMyTeams({ ...invitee, org_id: org, role: "developer" });
   assert.deepEqual(teams.map((team) => [team.id, team.role, team.is_current]).sort(), [[invitee.org_id, "super_admin", false], [org, "developer", true]].sort());
@@ -162,7 +173,9 @@ test("teams: create, switch, list, and removal moves the user to another team", 
   orgIds.push(created.id);
   assert.deepEqual([created.name, created.role, created.is_current, created.member_count], ["Payments squad", "super_admin", true, 1]);
   await assert.rejects(createTeam(owner, "x"), status(400));
-  await assert.rejects(createTeam({ ...owner, role: "developer" }, "Not allowed"), status(403));
+  const developerTeam = await createTeam({ ...owner, role: "developer" }, "Independent team");
+  orgIds.push(developerTeam.id);
+  assert.equal(developerTeam.role, "super_admin");
 
   const back = await switchTeam({ ...owner, org_id: created.id }, owner.org_id);
   assert.deepEqual(back, { org_id: owner.org_id, role: "super_admin" });
@@ -176,6 +189,117 @@ test("teams: create, switch, list, and removal moves the user to another team", 
   assert.notEqual(fallback.org_id, org);
   assert.equal(fallback.role, "super_admin");
   orgIds.push(fallback.org_id);
+});
+
+test("Google Workspace accounts get separate personal workspaces rather than automatic domain enrollment", async () => {
+  const users = [];
+  for (const name of ["google-one", "google-two"]) {
+    const identity = await upsertOAuthUser({
+      kind: "google", subject: `${name}-${tag}`, email: email(name), name,
+      picture: null, hosted_domain: `${tag}.workspace.example`,
+    });
+    const result = await pool.query<{ org_id: string; personal_owner_id: string; members: number }>(
+      `SELECT u.org_id, o.personal_owner_id,
+              (SELECT count(*)::int FROM team_memberships WHERE org_id = o.id) AS members
+       FROM users u JOIN orgs o ON o.id = u.org_id WHERE u.id = $1`,
+      [identity.id],
+    );
+    orgIds.push(result.rows[0].org_id);
+    assert.equal(result.rows[0].personal_owner_id, identity.id);
+    assert.equal(result.rows[0].members, 1);
+    users.push(result.rows[0].org_id);
+  }
+  assert.notEqual(users[0], users[1]);
+});
+
+test("account team creation, personal role labels, session isolation and team-admin audit gates", async () => {
+  const home = await createOrg("Session home");
+  const owner = await createUser(home, "session-owner", "super_admin");
+  const first = await createSession(owner.id, {});
+  const second = await createSession(owner.id, {});
+  const homeTeam = await pool.query<{ active_org_id: string }>("SELECT active_org_id FROM auth_sessions WHERE id = $1", [first.session_id]);
+  orgIds.push(homeTeam.rows[0].active_org_id);
+  const devTeam = await createOrg("Developer membership");
+  await pool.query("INSERT INTO team_memberships (org_id, user_id, role) VALUES ($1, $2, 'developer')", [devTeam, owner.id]);
+
+  const app = Fastify({ logger: false });
+  app.setValidatorCompiler(validatorCompiler);
+  app.setSerializerCompiler(serializerCompiler);
+  await app.register(cookie);
+  await app.register(authRoutes);
+  await app.register(teamRoutes);
+  const headers = { authorization: `Bearer ${first.access_token}` };
+  const otherHeaders = { authorization: `Bearer ${second.access_token}` };
+  try {
+    const personal = await app.inject({ method: "GET", url: "/auth/me", headers });
+    assert.equal(personal.statusCode, 200, personal.body);
+    assert.equal(personal.json().account_role, "admin_user");
+    assert.equal(personal.json().role_label, "Admin user");
+    assert.equal(personal.json().org.is_personal, true);
+    assert.equal(personal.json().permissions.create_team, true);
+    assert.equal(personal.json().permissions.manage_team, false);
+    const deniedInvite = await app.inject({ method: "POST", url: "/team/invites", headers, payload: { email: email("no-personal-invite"), role: "developer" } });
+    assert.equal(deniedInvite.statusCode, 403);
+
+    const switched = await app.inject({ method: "POST", url: "/teams/switch", headers, payload: { team_id: devTeam } });
+    assert.equal(switched.statusCode, 200, switched.body);
+    const selected = await app.inject({ method: "GET", url: "/auth/me", headers });
+    assert.equal(selected.json().org.id, devTeam);
+    assert.equal(selected.json().role, "developer");
+    assert.equal(selected.json().permissions.manage_team, false);
+    const untouched = await app.inject({ method: "GET", url: "/auth/me", headers: otherHeaders });
+    assert.equal(untouched.json().org.id, homeTeam.rows[0].active_org_id);
+    for (const url of ["/team/audit", "/team/activity", "/team/activity/sessions", "/team/activity/prompts"]) {
+      assert.equal((await app.inject({ method: "GET", url, headers })).statusCode, 403, url);
+    }
+
+    const created = await app.inject({ method: "POST", url: "/teams", headers, payload: { name: "Developer's independent team" } });
+    assert.equal(created.statusCode, 201, created.body);
+    orgIds.push(created.json().id);
+    assert.equal(created.json().role, "super_admin");
+    const selectedNew = await app.inject({ method: "GET", url: "/auth/me", headers });
+    assert.equal(selectedNew.json().org.id, created.json().id);
+    assert.equal(selectedNew.json().role_label, "Super admin");
+    await pool.query("INSERT INTO audit_log (org_id, actor, action) VALUES ($1, $2, 'isolation.other_team')", [home, owner.email]);
+    const audit = await app.inject({ method: "GET", url: "/team/audit", headers });
+    assert.equal(audit.statusCode, 200, audit.body);
+    assert.ok(audit.json().items.length);
+    assert.ok(audit.json().items.every((item: { action: string }) => item.action !== "isolation.other_team"));
+    const stillUntouched = await app.inject({ method: "GET", url: "/auth/me", headers: otherHeaders });
+    assert.equal(stillUntouched.json().org.id, homeTeam.rows[0].active_org_id);
+    await pool.query("DELETE FROM team_memberships WHERE org_id = $1 AND user_id = $2", [created.json().id, owner.id]);
+    const repaired = await app.inject({ method: "GET", url: "/auth/me", headers });
+    assert.equal(repaired.json().org.id, homeTeam.rows[0].active_org_id);
+    assert.equal(repaired.json().role_label, "Admin user");
+    await app.inject({ method: "POST", url: "/teams/switch", headers, payload: { team_id: devTeam } });
+    await pool.query("DELETE FROM team_memberships WHERE org_id = $1 AND user_id = $2", [devTeam, owner.id]);
+    const refreshed = await app.inject({ method: "POST", url: "/auth/refresh", payload: { refresh_token: first.refresh_token } });
+    assert.equal(refreshed.statusCode, 200, refreshed.body);
+    assert.equal(refreshed.json().user.org.id, homeTeam.rows[0].active_org_id);
+  } finally {
+    await app.close();
+  }
+});
+
+test("team session reports exclude account-wide and other-team sessions and inactive members", async () => {
+  const here = await createOrg("Activity here");
+  const elsewhere = await createOrg("Activity elsewhere");
+  const user = await createUser(here, "activity-user", "developer");
+  const session = await createSession(user.id, {});
+  const personal = await pool.query<{ active_org_id: string }>("SELECT active_org_id FROM auth_sessions WHERE id = $1", [session.session_id]);
+  orgIds.push(personal.rows[0].active_org_id);
+  await pool.query("INSERT INTO team_memberships (org_id, user_id, role) VALUES ($1, $2, 'super_admin')", [elsewhere, user.id]);
+  await pool.query("INSERT INTO team_session_activity (session_id, org_id, active_seconds) VALUES ($1, $2, 120)", [user.session_id, elsewhere]);
+  assert.equal((await listSessions(here, { limit: 50 })).items.length, 0);
+  assert.equal((await memberActivity(here, 30))[0].sessions, 0);
+  await pool.query("INSERT INTO team_session_activity (session_id, org_id, active_seconds) VALUES ($1, $2, 60)", [session.session_id, here]);
+  const listed = await listSessions(here, { limit: 50 });
+  assert.equal(listed.items.length, 1);
+  assert.equal(listed.items[0].id, session.session_id);
+  assert.equal(listed.items[0].duration_minutes, 1);
+  assert.equal((await memberActivity(here, 30))[0].sessions, 1);
+  await pool.query("UPDATE team_memberships SET is_active = false WHERE org_id = $1 AND user_id = $2", [here, user.id]);
+  assert.equal((await listSessions(here, { limit: 50 })).items.length, 0);
 });
 test("deleting a team needs a super admin and the team name, and keeps members' accounts and connections", async () => {
   const boss = await createUser(await createOrg("Boss home"), "boss", "super_admin");

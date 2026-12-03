@@ -193,7 +193,11 @@ export async function usageSummary(user: AuthenticatedUser, days: number, db: Qu
   const month = monthStart(now);
   const [projectNames, userNames, statuses, org, monthTokens] = await Promise.all([
     db.query<{ id: string; name: string }>("SELECT id, name FROM projects WHERE org_id = $1 AND id = ANY($2::uuid[])", [user.org_id, projectIds]),
-    db.query<{ id: string; label: string }>("SELECT id, COALESCE(name, email) AS label FROM users WHERE org_id = $1 AND id = ANY($2::uuid[])", [user.org_id, userIds]),
+    db.query<{ id: string; label: string }>(
+      `SELECT u.id, COALESCE(u.name, u.email) AS label FROM users u
+       JOIN team_memberships m ON m.user_id = u.id AND m.org_id = $1 WHERE u.id = ANY($2::uuid[])`,
+      [user.org_id, userIds],
+    ),
     db.query<{ status: string; count: number }>(
       `SELECT status, count(*)::int AS count FROM agent_runs
        WHERE org_id = $1 AND created_at >= $2 AND ($3::uuid IS NULL OR requested_by_id = $3)

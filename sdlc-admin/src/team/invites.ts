@@ -66,6 +66,9 @@ export async function createInvite(
   const email = input.email.trim().toLowerCase();
   const token = randomToken();
   const invite = await inTransaction(async (client) => {
+    const team = await client.query<{ personal_owner_id: string | null }>("SELECT personal_owner_id FROM orgs WHERE id = $1", [actor.org_id]);
+    if (!team.rows[0]) throw notFound("Team not found");
+    if (team.rows[0].personal_owner_id) throw forbidden("Create a team before inviting members; your personal workspace is private");
     const member = await client.query(
       "SELECT 1 FROM team_memberships m JOIN users u ON u.id = m.user_id WHERE m.org_id = $1 AND lower(u.email) = $2",
       [actor.org_id, email],
@@ -149,6 +152,8 @@ export async function acceptInvite(user: AuthenticatedUser, token: string): Prom
     if (invite.accepted_at) throw new AppError(410, "This invitation has already been used");
     if (invite.revoked_at) throw new AppError(410, "This invitation was revoked; ask a super admin for a new one");
     if (invite.expires_at.getTime() <= Date.now()) throw new AppError(410, "This invitation has expired; ask a super admin for a new one");
+    const privateTeam = await client.query("SELECT 1 FROM orgs WHERE id = $1 AND personal_owner_id IS NOT NULL", [invite.org_id]);
+    if (privateTeam.rowCount) throw forbidden("Personal workspaces cannot be joined");
 
     const me = await client.query<{ email: string; email_verified: boolean }>("SELECT email, email_verified FROM users WHERE id = $1 FOR UPDATE", [user.id]);
     const current = me.rows[0];
@@ -164,7 +169,7 @@ export async function acceptInvite(user: AuthenticatedUser, token: string): Prom
       "INSERT INTO team_memberships (org_id, user_id, role, added_by_id) VALUES ($1, $2, $3, $4)",
       [invite.org_id, user.id, invite.role, invite.invited_by_id],
     );
-    await client.query("UPDATE users SET org_id = $2, role = $3 WHERE id = $1", [user.id, invite.org_id, invite.role]);
+    await client.query("UPDATE auth_sessions SET active_org_id = $2 WHERE id = $1 AND user_id = $3", [user.session_id, invite.org_id, user.id]);
     await client.query("UPDATE org_invites SET accepted_at = now() WHERE id = $1", [invite.id]);
     await audit(invite.org_id, current.email, "team.invite_accept", { invite_id: invite.id, role: invite.role }, client);
     return { org_id: invite.org_id, org_name: invite.org_name, role: invite.role };

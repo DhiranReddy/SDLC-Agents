@@ -19,6 +19,7 @@ const teamOut = z.object({
   name: z.string(),
   role: z.enum(userRoles),
   is_current: z.boolean(),
+  is_personal: z.boolean(),
   member_count: z.number(),
   project_count: z.number(),
   created_at: z.string(),
@@ -188,11 +189,11 @@ export async function teamRoutes(fastify: FastifyInstance): Promise<void> {
   }, async (request) => ({ items: await listMyTeams(currentUser(request)) }));
 
   app.post("/teams", {
-    preHandler: requireRole(superAdmin),
+    preHandler: authenticate,
     schema: {
       tags: [TAG],
       summary: "Create a team",
-      description: "Super admin only (in your current team). You become the new team's Super admin and it becomes your current team.",
+      description: "Any signed-in account can create a team. You become its Super admin; only this session switches to it.",
       security: bearer,
       body: z.object({ name: z.string().trim().min(2).max(100) }),
       response: { 201: teamOut, 400: errorResponse, 403: errorResponse },
@@ -216,7 +217,7 @@ export async function teamRoutes(fastify: FastifyInstance): Promise<void> {
     schema: {
       tags: [TAG],
       summary: "Switch your current team",
-      description: "Projects, chats, runs and your role all follow the current team.",
+      description: "Projects, chats, runs and your role follow this session's selected team. Other sessions are unchanged.",
       security: bearer,
       body: z.object({ team_id: z.string().uuid() }),
       response: { 200: z.object({ team_id: z.string().uuid(), role: z.enum(userRoles) }), 403: errorResponse },
@@ -293,8 +294,8 @@ export async function teamRoutes(fastify: FastifyInstance): Promise<void> {
     preHandler: requireRole(superAdmin),
     schema: {
       tags: [TAG],
-      summary: "Sign-in sessions of team members, newest first",
-      description: "Super admin only. Signed in at, last active, duration, how it ended, IP and browser. Pass next_before as `before` to page.",
+      summary: "Sessions used in this team, newest first",
+      description: "Super admin only. Reports first/last use and approximate active time in this team, not account-wide sign-in history. Historical account sessions without team attribution are excluded. Pass next_before as `before` to page.",
       security: bearer,
       querystring: z.object({
         user_id: z.string().uuid().optional(),
