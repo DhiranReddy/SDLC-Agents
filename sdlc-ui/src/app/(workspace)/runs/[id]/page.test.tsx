@@ -275,7 +275,13 @@ it("shows streamed sandbox output and the latest operation for each changed file
     </TooltipProvider>,
   );
 
+  const terminal = await screen.findByRole("tab", { name: "Terminal" });
+  fireEvent.mouseDown(terminal, { button: 0, ctrlKey: false });
+  fireEvent.click(terminal);
   expect(await screen.findByRole("log", { name: "Live sandbox output" })).toHaveTextContent("PASS: tests green");
+  const files = screen.getByRole("tab", { name: "Files" });
+  fireEvent.mouseDown(files, { button: 0, ctrlKey: false });
+  fireEvent.click(files);
   expect(screen.getByText("src/login.ts")).toBeInTheDocument();
   expect(screen.getByText("updated")).toBeInTheDocument();
 });

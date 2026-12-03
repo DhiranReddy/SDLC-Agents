@@ -100,8 +100,33 @@ test("sign in, skip onboarding, chat, start a fix run and open it", async ({ pag
     await checkAccessibility(page);
   });
 
+  await test.step("inspect real workspace tabs and explicit missing-infrastructure states", async () => {
+    await page.getByRole("tab", { name: "Terminal", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Sandbox output", exact: true })).toBeVisible();
+    await page.getByRole("tab", { name: "Files", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Live file changes", exact: true })).toBeVisible();
+    const previewResponse = page.waitForResponse((response) => response.url().endsWith(`/runs/${runId}/preview`) && response.request().method() === "GET");
+    await page.getByRole("tab", { name: "Preview", exact: true }).click();
+    expect((await previewResponse).status()).toBe(200);
+    await expect(page.getByText(/A published commit is required/)).toBeVisible();
+    await expect(page.getByRole("button", { name: "Start isolated preview" })).toBeDisabled();
+    await checkAccessibility(page);
+    await page.getByRole("tab", { name: "Evidence", exact: true }).click();
+    const evidenceResponse = page.waitForResponse((response) => response.url().endsWith(`/runs/${runId}/evidence`) && response.request().method() === "GET");
+    await page.getByRole("button", { name: "Load evidence", exact: true }).click();
+    expect((await evidenceResponse).status()).toBe(200);
+    await expect(page.getByText("No retained artifacts for this commit.")).toBeVisible();
+    await checkAccessibility(page);
+    await page.getByRole("tab", { name: "Intelligence", exact: true }).click();
+    await page.getByLabel("Search query", { exact: true }).fill("profile");
+    await page.getByRole("button", { name: "Search repository", exact: true }).click();
+    await expect(page.getByText("No repository index found for this run and commit, or it has expired", { exact: true })).toBeVisible();
+    await checkAccessibility(page);
+  });
+
   await test.step("review requirements and a bounded line-level diff", async () => {
     await expect(page.getByText("Requirements checklist", { exact: true })).toBeVisible();
+    await page.getByRole("tab", { name: "Diff", exact: true }).click();
     await page.getByRole("button", { name: "Load diff", exact: true }).click();
     await expect(page.getByText(/No diff snapshot is available yet/)).toBeVisible();
     // The disabled worker creates no code. Inject only the display snapshot; API persistence is covered by pipeline tests.

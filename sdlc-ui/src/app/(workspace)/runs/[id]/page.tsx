@@ -29,13 +29,11 @@ import {
   ListChecks,
   MessageSquareText,
   Sparkles,
-  Terminal,
   Ticket,
   Zap,
 } from "lucide-react";
 import { toast } from "sonner";
 import { allRunEvents, api, type ChatProgress, type PullRequestFeedback, type Run } from "@/lib/api";
-import { cn } from "@/lib/utils";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
   AlertDialog,
@@ -49,7 +47,6 @@ import {
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Input } from "@/components/ui/input";
@@ -58,7 +55,8 @@ import { Spinner } from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { RunDetailSkeleton } from "../../../components/page-skeletons";
 import { RetryRunDialog } from "../../../components/retry-run-dialog";
-import { RequirementsReview, RunDiffReview } from "../../../components/run-review";
+import { RequirementsReview } from "../../../components/run-review";
+import { LiveWorkspace } from "../../../components/live-workspace";
 import { PrReadiness } from "../../../components/pr-readiness";
 import { Eyebrow, IconTile, isActiveRun, Page, RunBadge, runStatusLabel } from "../../../components/ui";
 import { useWorkspace } from "../../../components/workspace-shell";
@@ -109,10 +107,6 @@ function DetailRow({ icon: Icon, label, children }: { icon: LucideIcon; label: s
   );
 }
 
-function isRecordData(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 export default function RunDetailPage() {
   const { id } = useParams<{ id: string }>();
   return <RunDetail key={id} id={id} />;
@@ -125,7 +119,6 @@ function RunDetail({ id }: { id: string }) {
   const [run, setRun] = useState<Run | null>(null);
   const [events, setEvents] = useState<ChatProgress[]>([]);
   const [timelineLoadedFor, setTimelineLoadedFor] = useState<string | null>(null);
-  const [activityFilter, setActivityFilter] = useState("");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -336,30 +329,6 @@ function RunDetail({ id }: { id: string }) {
   const requester = run.requested_by ? `${run.requested_by.name ?? run.requested_by.email}${isMine ? " (you)" : ""}` : null;
   const added = run.changed_files.reduce((sum, file) => sum + file.added, 0);
   const removed = run.changed_files.reduce((sum, file) => sum + file.removed, 0);
-  const query = activityFilter.trim().toLowerCase();
-  const visibleEvents = query ? events.filter((event) => `${event.step} ${event.level} ${event.message}`.toLowerCase().includes(query)) : events;
-  const sandboxOutput = events.flatMap((event) => {
-    if (event.step !== "sandbox_output" || !isRecordData(event.data)) return [];
-    const data = event.data;
-    const output = data.output;
-    if (typeof output !== "string") return [];
-    return [
-      {
-        id: event.id,
-        name: typeof data.name === "string" ? data.name : "command",
-        stream: data.stream === "stderr" ? "stderr" : "stdout",
-        output,
-        created_at: event.created_at,
-      },
-    ];
-  });
-  const liveFiles = new Map<string, { id: number; path: string; operation: string }>();
-  for (const event of events) {
-    if (event.step === "file_change" && isRecordData(event.data) && typeof event.data.path === "string" && typeof event.data.operation === "string") {
-      liveFiles.set(event.data.path, { id: event.id, path: event.data.path, operation: event.data.operation });
-    }
-  }
-  const liveFileChanges = [...liveFiles.values()].sort((a, b) => b.id - a.id);
 
   return (
     <Page>
@@ -679,6 +648,8 @@ function RunDetail({ id }: { id: string }) {
         </Alert>
       )}
 
+      <LiveWorkspace run={run} events={events} canExecute={permissions.push_branch} />
+
       <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)]">
         <div className="flex min-w-0 flex-col gap-6">
           <SectionCard title="What the agent found" icon={Sparkles}>
@@ -692,7 +663,6 @@ function RunDetail({ id }: { id: string }) {
           </SectionCard>
 
           <RequirementsReview run={run} />
-          <RunDiffReview key={`${run.id}:${run.status}`} runId={run.id} />
           {run.pr_number && <PrReadiness key={run.id} runId={run.id} projectId={run.project_id} />}
 
           <SectionCard
@@ -858,94 +828,6 @@ function RunDetail({ id }: { id: string }) {
             </dl>
           </SectionCard>
 
-          <SectionCard
-            title="Sandbox output"
-            icon={Terminal}
-            action={<Badge variant={isActiveRun(run.status) ? "secondary" : "outline"}>{isActiveRun(run.status) ? "Live" : "Captured"}</Badge>}
-          >
-            {sandboxOutput.length ? (
-              <div
-                role="log"
-                aria-label="Live sandbox output"
-                aria-live="off"
-                className="max-h-80 space-y-3 overflow-auto rounded-lg bg-muted/50 p-3 font-mono text-xs"
-              >
-                {sandboxOutput.slice(-80).map((entry) => (
-                  <div key={entry.id}>
-                    <p className={cn("mb-1 text-[10px] uppercase tracking-wide", entry.stream === "stderr" ? "text-destructive" : "text-muted-foreground")}>
-                      {entry.name} · {entry.stream} · {new Date(entry.created_at).toLocaleTimeString()}
-                    </p>
-                    <pre className="whitespace-pre-wrap break-words text-foreground">{entry.output}</pre>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <p className="text-sm text-muted-foreground">
-                {isActiveRun(run.status) ? "Sandbox output will stream here as commands run." : "No sandbox output was recorded for this run."}
-              </p>
-            )}
-          </SectionCard>
-
-          <SectionCard
-            title="Live file changes"
-            icon={FileDiff}
-            action={<span className="text-xs text-muted-foreground tabular-nums">{liveFileChanges.length} files</span>}
-          >
-            {liveFileChanges.length ? (
-              <ul className="space-y-2">
-                {liveFileChanges.map((file) => (
-                  <li key={file.path} className="flex min-w-0 items-center justify-between gap-3">
-                    <code className="truncate text-xs">{file.path}</code>
-                    <Badge variant={file.operation === "deleted" ? "destructive" : "secondary"}>{file.operation}</Badge>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="text-sm text-muted-foreground">
-                {isActiveRun(run.status) ? "Files will appear here as the agent creates, edits or deletes them." : "No live file changes were recorded."}
-              </p>
-            )}
-          </SectionCard>
-
-          <SectionCard title="Activity" icon={Activity}>
-            {events.length ? (
-              <div className="space-y-4">
-                <Input
-                  aria-label="Filter activity"
-                  placeholder="Filter activity"
-                  value={activityFilter}
-                  onChange={(event) => setActivityFilter(event.target.value)}
-                />
-                {visibleEvents.length ? (
-                  <ol className="relative ml-1.5 border-l pl-5">
-                    {visibleEvents.map((event) => {
-                      const isError = event.level === "error";
-                      return (
-                        <li key={event.id} className="relative pb-5 last:pb-0">
-                          <span
-                            aria-hidden="true"
-                            className={cn(
-                              "absolute top-1.5 -left-[25px] size-2.5 rounded-full ring-4 ring-card",
-                              isError ? "bg-destructive" : "bg-brand-accent",
-                            )}
-                          />
-                          <p className={cn("text-sm font-medium capitalize", isError && "text-destructive")}>{event.step.replaceAll("_", " ")}</p>
-                          <p className={cn("mt-0.5 text-sm text-pretty text-muted-foreground", isError && "text-destructive")}>{event.message}</p>
-                          <time dateTime={event.created_at} className="mt-1 block text-xs text-muted-foreground tabular-nums">
-                            {new Date(event.created_at).toLocaleTimeString()}
-                          </time>
-                        </li>
-                      );
-                    })}
-                  </ol>
-                ) : (
-                  <p className="text-sm text-muted-foreground">No activity matches your filter.</p>
-                )}
-              </div>
-            ) : (
-              <p className="text-sm text-muted-foreground">No activity recorded yet.</p>
-            )}
-          </SectionCard>
         </div>
       </div>
     </Page>
