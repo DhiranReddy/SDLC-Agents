@@ -1,4 +1,5 @@
 import type { AgentResult } from "../agent/loop.js";
+import path from "node:path";
 import { settings } from "../config.js";
 
 export interface RunLimits {
@@ -13,7 +14,7 @@ export function runLimits(source: Pick<typeof settings, "RUN_MAX_TOKENS" | "RUN_
 
 /** A per-run cap was hit; the message is shown to the user as the run's failure reason. */
 export class RunLimitExceeded extends Error {
-  constructor(readonly limit: "tokens" | "wall_time" | "tool_calls", message: string) {
+  constructor(readonly limit: "tokens" | "wall_time" | "tool_calls" | "edit_failures", message: string) {
     super(message);
   }
 }
@@ -31,6 +32,7 @@ export class RunGuard {
   readonly usage = { input_tokens: 0, output_tokens: 0 };
   readonly toolCalls = { count: 0 };
   readonly deadline: number;
+  private readonly failedEdits = new Map<string, number>();
 
   constructor(readonly limits: RunLimits = runLimits(), startedAt = Date.now()) {
     this.deadline = startedAt + limits.maxWallSeconds * 1000;
@@ -44,6 +46,23 @@ export class RunGuard {
   checkTime(now = Date.now()): void {
     if (now > this.deadline) {
       throw new RunLimitExceeded("wall_time", `Run stopped: it reached the time limit of ${duration(this.limits.maxWallSeconds)} per run (run.max_wall_seconds).`);
+    }
+  }
+
+  /** Reads do not reset failures; only a successful mutation of the same file shows progress. */
+  recordToolResult(name: string, input: unknown, isError: boolean): void {
+    if (!["edit_file", "replace_lines", "write_file", "delete_file"].includes(name)) return;
+    if (typeof input !== "object" || input === null || !("path" in input) || typeof input.path !== "string") return;
+    const file = path.posix.normalize(input.path.trim().replaceAll("\\", "/"));
+    if (!isError) {
+      this.failedEdits.delete(file);
+      return;
+    }
+    if (name !== "edit_file" && name !== "replace_lines") return;
+    const failures = (this.failedEdits.get(file) ?? 0) + 1;
+    this.failedEdits.set(file, failures);
+    if (failures >= 3) {
+      throw new RunLimitExceeded("edit_failures", `Run stopped: ${file} had 3 failed edits without a successful write. The model could not apply the change safely. Use a fresh read_file revision with replace_lines rather than repeating failed snippets.`);
     }
   }
 

@@ -6,6 +6,7 @@ import path from "node:path";
 import { after, before, test } from "node:test";
 import { E2E_DEFAULTS, seedE2E, type SeedResult } from "../../scripts/e2e-seed.js";
 import type { ModelProvider } from "../../src/agent/providers/types.js";
+import type Anthropic from "@anthropic-ai/sdk";
 import { modelCredentials } from "../../src/agent/credentials.js";
 import { platformServer } from "../../src/agent/servers/platform.js";
 import { McpToolbox } from "../../src/agent/toolbox.js";
@@ -148,6 +149,111 @@ test("bugs, features and enhancements reach a real local Git branch after indepe
     assert.equal((await git(["--git-dir", remote, "show", `${run.branch}:calc.js`])).trim(), "export const add = (a, b) => a + b;");
   }
   assert.equal((await git(["--git-dir", remote, "show", "main:calc.js"])).trim(), "export const add = (a, b) => a - b;", "the base branch must remain untouched");
+});
+
+test("an exact-text mismatch recovers through a revision-checked line edit, verifies and publishes", async () => {
+  const fixed = "export const add = (a, b) => a + b;\n";
+  const delegate = fixtureProvider(fixed);
+  let step = 0;
+  const provider: ModelProvider = {
+    id: "fake",
+    async stream(turn) {
+      step++;
+      if (step === 2) {
+        return {
+          content: [
+            { type: "tool_use", id: "mismatch", name: "edit_file", input: { path: "calc.js", old_text: "1  export const add = (a, b) => a - b;", new_text: fixed } },
+            { type: "tool_use", id: "recover-read", name: "read_file", input: { path: "calc.js", start_line: 1, end_line: 1 } },
+          ],
+          stop_reason: "tool_use", usage: { input_tokens: 10, output_tokens: 5 },
+        };
+      }
+      const last = turn.messages.at(-1)?.content;
+      const results: Anthropic.Messages.ToolResultBlockParam[] = [];
+      if (Array.isArray(last)) {
+        for (const block of last) if (block.type === "tool_result") results.push(block);
+      }
+      if (step === 3) {
+        assert.equal(results.find((block) => block.tool_use_id === "mismatch")?.is_error, true);
+        const read = results.find((block) => block.tool_use_id === "recover-read");
+        const revision = JSON.stringify(read?.content).match(/revision: ([a-f0-9]{64})/)?.[1];
+        assert.ok(revision);
+        const response = await delegate.stream(turn);
+        response.content = response.content.map((block) => block.type === "tool_use" && block.id === "edit"
+          ? { ...block, name: "replace_lines", input: { path: "calc.js", start_line: 1, end_line: 1, revision, new_text: fixed } }
+          : block);
+        return response;
+      }
+      if (step === 4) assert.equal(results.find((block) => block.tool_use_id === "edit")?.is_error, false);
+      return delegate.stream(turn);
+    },
+  };
+  const started = await startFix(user, {
+    project_id: fixture.project_id, model: "fixture-model",
+    user_request: { title: "Recover exact-text edit", kind: "bug", description: "Correct addition safely.", acceptance_criteria: ["2 + 3 = 5"] },
+  });
+  await executeRun(started.run_id, await claimFixtureRun(started.run_id), {
+    repositoryAccess: async () => ({ remote }), provider,
+    workspaceFactory: (directory, config, protectedPaths, runId, _driver, activity) =>
+      new RunWorkspace(directory, config, protectedPaths, runId, fixtureDriver(directory), activity),
+  });
+  const run = await getRun(user.org_id, started.run_id);
+  assert.equal(run.status, "ready_for_test", run.error ?? "");
+  assert.ok(run.check_results.some((check) => check.name === "test" && check.status === "passed"));
+  assert.equal(await git(["--git-dir", remote, "show", `${run.branch}:calc.js`]), fixed);
+});
+
+test("repeated edit/read loops stop early for ordinary and SDK-managed providers without publishing", async () => {
+  for (const managed of [false, true]) {
+    let failedEdits = 0;
+    let reads = 0;
+    const badInput = { path: "calc.js", old_text: "a snippet that does not exist", new_text: "replacement" };
+    const provider: ModelProvider = {
+      id: managed ? "copilot" : "openai_compatible",
+      async stream(turn) {
+        if (managed) {
+          for (let index = 0; index < 5; index++) {
+            const result = await turn.callTool!("edit_file", badInput);
+            failedEdits++;
+            await turn.onToolCall?.("edit_file", badInput, result, `bad-${index}`);
+            const read = await turn.callTool!("read_file", { path: "calc.js" });
+            reads++;
+            await turn.onToolCall?.("read_file", { path: "calc.js" }, read, `read-${index}`);
+          }
+          throw new Error("SDK-managed edit loop was not stopped");
+        }
+        assert.ok(failedEdits < 4, "The model must stop before another request after three failed edits");
+        failedEdits++;
+        reads++;
+        return {
+          content: [
+            { type: "tool_use", id: `bad-${failedEdits}`, name: "edit_file", input: badInput },
+            { type: "tool_use", id: `read-${reads}`, name: "read_file", input: { path: "calc.js" } },
+          ],
+          stop_reason: "tool_use", usage: { input_tokens: 10, output_tokens: 5 },
+        };
+      },
+    };
+    const refsBefore = await git(["--git-dir", remote, "for-each-ref", "--format=%(refname)", "refs/heads"]);
+    const started = await startFix(user, {
+      project_id: fixture.project_id, model: "fixture-model",
+      user_request: { title: `Stop ${managed ? "managed" : "ordinary"} edit loop`, kind: "bug", description: "Correct addition safely." },
+    });
+    await executeRun(started.run_id, await claimFixtureRun(started.run_id), {
+      repositoryAccess: async () => ({ remote }), provider,
+      workspaceFactory: (directory, config, protectedPaths, runId, _driver, activity) =>
+        new RunWorkspace(directory, config, protectedPaths, runId, fixtureDriver(directory), activity),
+    });
+    const run = await getRun(user.org_id, started.run_id);
+    assert.equal(run.status, "failed");
+    assert.match(run.error ?? "", /calc\.js had 3 failed edits without a successful write/);
+    assert.equal(failedEdits, 3);
+    assert.equal(run.attempts, 1, "An edit loop must not restart with a fresh failure counter");
+    assert.equal(run.commit_sha, null);
+    assert.equal(await git(["--git-dir", remote, "for-each-ref", "--format=%(refname)", "refs/heads"]), refsBefore);
+    const events = await pool.query<{ message: string }>("SELECT message FROM run_events WHERE run_id=$1 AND step='fixing'", [run.id]);
+    assert.equal(events.rows.filter((event) => event.message.startsWith("read_file:")).length, 2);
+  }
 });
 
 async function withSharedProject(

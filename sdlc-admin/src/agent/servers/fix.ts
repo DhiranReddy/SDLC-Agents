@@ -49,7 +49,7 @@ export function workspaceServer(workspace: RunWorkspace): McpServer {
   }));
 
   server.registerTool("read_file", {
-    description: "Reads a text file with line numbers. Use start_line/end_line for large files.",
+    description: "Reads a text file with display-only line numbers and a file revision for replace_lines. Defaults to 200 lines; use targeted start_line/end_line ranges (at most 800 lines) instead of repeatedly reading whole files.",
     inputSchema: {
       path: z.string(),
       start_line: z.number().int().min(1).optional(),
@@ -57,12 +57,12 @@ export function workspaceServer(workspace: RunWorkspace): McpServer {
     },
   }, guarded(async ({ path, start_line, end_line }: { path: string; start_line?: number; end_line?: number }) => {
     const start = start_line ?? 1;
-    const requestedEnd = end_line ?? start + 799;
-    const { lines, total } = await workspace.readLines(path, start, requestedEnd);
+    const requestedEnd = end_line ?? start + 199;
+    const { lines, total, revision } = await workspace.readLines(path, start, requestedEnd);
     const end = Math.min(requestedEnd, total);
     const width = String(end).length;
     const body = lines.map((line, index) => `${String(start + index).padStart(width)}  ${line}`).join("\n");
-    return ok(`${path} (lines ${start}-${end} of ${total})\n${body}`);
+    return ok(`${path} (lines ${start}-${end} of ${total})\nrevision: ${revision}\nLine numbers are display-only: exclude them from edits. For replace_lines, use this revision and the displayed line range.\n${body}`);
   }));
 
   server.registerTool("search_code", {
@@ -85,7 +85,7 @@ export function workspaceServer(workspace: RunWorkspace): McpServer {
   }));
 
   server.registerTool("edit_file", {
-    description: "Replaces an exact snippet in a file. old_text must match exactly (including indentation) and be unique unless replace_all is true.",
+    description: "Replaces an exact snippet in a file. old_text must match exactly (including indentation, without read_file's display line numbers) and be unique unless replace_all is true. On a mismatch, read the affected range and use replace_lines with its revision instead of repeating the failed snippet.",
     inputSchema: {
       path: z.string(),
       old_text: z.string().min(1),
@@ -100,10 +100,24 @@ export function workspaceServer(workspace: RunWorkspace): McpServer {
       new_text = new_text.replace(/\r?\n/g, "\r\n");
     }
     const count = current.split(old_text).length - 1;
-    if (!count) return fail(`old_text was not found in ${path}; read the file again and copy the exact text`);
+    if (!count) return fail(`old_text was not found in ${path}. Do not repeat this snippet. Read the affected range with read_file, then use replace_lines with its revision and line numbers, or copy exact text without display line numbers.`);
     if (count > 1 && !replace_all) return fail(`old_text appears ${count} times in ${path}; include more context or set replace_all`);
     await workspace.writeText(path, replace_all ? current.split(old_text).join(new_text) : current.replace(old_text, () => new_text));
     return ok(`Edited ${path} (${replace_all ? count : 1} replacement${count > 1 && replace_all ? "s" : ""}).`);
+  }));
+
+  server.registerTool("replace_lines", {
+    description: "Safely replaces an inclusive range of complete lines using the exact file revision returned by read_file. Use this after an edit_file mismatch; no old_text copy is needed. Refuses stale revisions, invalid ranges and protected paths. new_text must not include display line numbers; an empty string deletes the range. Read again before another replacement.",
+    inputSchema: {
+      path: z.string(),
+      start_line: z.number().int().min(1),
+      end_line: z.number().int().min(1),
+      revision: z.string().regex(/^[a-f0-9]{64}$/),
+      new_text: z.string(),
+    },
+  }, guarded(async ({ path, start_line, end_line, revision, new_text }: { path: string; start_line: number; end_line: number; revision: string; new_text: string }) => {
+    await workspace.replaceLines(path, start_line, end_line, revision, new_text);
+    return ok(`Replaced lines ${start_line}-${end_line} in ${path}. Read the file again before another line-range edit.`);
   }));
 
   server.registerTool("delete_file", {

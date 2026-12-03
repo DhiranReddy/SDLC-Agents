@@ -92,6 +92,22 @@ test("the wall-time cap fails the run from shouldStop with a clear reason", asyn
   }
 });
 
+test("edit recovery counts survive reads and path aliases, but reset after successful same-file mutations", () => {
+  const guard = new RunGuard();
+  guard.recordToolResult("edit_file", { path: "src/login.html" }, true);
+  guard.recordToolResult("read_file", { path: "src/login.html" }, false);
+  guard.recordToolResult("write_file", { path: "other.html" }, false);
+  guard.recordToolResult("replace_lines", { path: ".\\src\\login.html" }, true);
+  assert.throws(() => guard.recordToolResult("edit_file", { path: "src/login.html" }, true),
+    (error: unknown) => error instanceof RunLimitExceeded && error.limit === "edit_failures" && /3 failed edits/.test(error.message));
+
+  guard.recordToolResult("replace_lines", { path: "src/login.html" }, false);
+  guard.recordToolResult("edit_file", { path: "src/login.html" }, true);
+  guard.recordToolResult("edit_file", { path: "src/login.html" }, true);
+  guard.recordToolResult("write_file", { path: "src/login.html" }, false);
+  assert.doesNotThrow(() => guard.recordToolResult("edit_file", { path: "src/login.html" }, true));
+});
+
 test("SDK-managed tools preserve successful stop tools and do not execute later writes", async () => {
   const counter = { runs: 0 };
   const toolbox = await pingToolbox(counter);

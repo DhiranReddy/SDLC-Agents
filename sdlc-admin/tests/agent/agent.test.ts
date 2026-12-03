@@ -143,6 +143,80 @@ test("edit_file matches LF snippets in CRLF files and keeps the file's CRLF line
   }
 });
 
+test("revision-checked line edits recover from mismatches without copying display line numbers", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "sdlc-line-edit-test-"));
+  const workspace = new RunWorkspace(root, detectToolchain(["login.html"]), [], "line-edit", {} as SandboxDriver);
+  const toolbox = await McpToolbox.connect([workspaceServer(workspace)]);
+  try {
+    for (const newline of ["\n", "\r\n", "\r"]) {
+      for (const trailing of ["", newline]) {
+        const original = ["<form>", "  <button disabled>Login</button>", "</form>"].join(newline) + trailing;
+        await writeFile(path.join(root, "login.html"), original);
+        const failed = await toolbox.call("edit_file", {
+          path: "login.html", old_text: "2    <button disabled>Login</button>", new_text: "  <button>Login</button>",
+        });
+        assert.equal(failed.is_error, true);
+        assert.match(failed.text, /replace_lines/);
+        assert.equal(await readFile(path.join(root, "login.html"), "utf8"), original);
+
+        const read = await toolbox.call("read_file", { path: "login.html", start_line: 2, end_line: 2 });
+        assert.equal(read.is_error, false, read.text);
+        const revision = read.text.match(/revision: ([a-f0-9]{64})/)?.[1];
+        assert.ok(revision);
+        const edited = await toolbox.call("replace_lines", {
+          path: "login.html", start_line: 2, end_line: 2, revision, new_text: "  <button>Login</button>\n  <p>Welcome</p>",
+        });
+        assert.equal(edited.is_error, false, edited.text);
+        const expected = ["<form>", "  <button>Login</button>", "  <p>Welcome</p>", "</form>"].join(newline) + trailing;
+        assert.equal(await readFile(path.join(root, "login.html"), "utf8"), expected);
+
+        const stale = await toolbox.call("replace_lines", { path: "login.html", start_line: 2, end_line: 2, revision, new_text: "stale edit" });
+        assert.equal(stale.is_error, true);
+        assert.match(stale.text, /changed since read_file/);
+        assert.equal(await readFile(path.join(root, "login.html"), "utf8"), expected);
+
+        const fresh = await toolbox.call("read_file", { path: "login.html", start_line: 2, end_line: 3 });
+        const deleted = await toolbox.call("replace_lines", {
+          path: "login.html", start_line: 2, end_line: 3,
+          revision: fresh.text.match(/revision: ([a-f0-9]{64})/)?.[1], new_text: "",
+        });
+        assert.equal(deleted.is_error, false, deleted.text);
+        assert.equal(await readFile(path.join(root, "login.html"), "utf8"), ["<form>", "</form>"].join(newline) + trailing);
+      }
+    }
+  } finally {
+    await toolbox.close();
+    await workspace.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("line replacements refuse invalid ranges and protected or escaping paths without changing files", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "sdlc-line-edit-guard-test-"));
+  const workspace = new RunWorkspace(root, detectToolchain(["login.html"]), [".env"], "line-edit-guard", {} as SandboxDriver);
+  const toolbox = await McpToolbox.connect([workspaceServer(workspace)]);
+  try {
+    for (const file of ["login.html", ".env"]) await writeFile(path.join(root, file), "first\nsecond\n");
+    const read = await toolbox.call("read_file", { path: "login.html" });
+    const revision = read.text.match(/revision: ([a-f0-9]{64})/)?.[1];
+    for (const range of [
+      { path: "login.html", start_line: 2, end_line: 1 },
+      { path: "login.html", start_line: 1, end_line: 3 },
+      { path: "login.html", start_line: 1, end_line: 801 },
+      { path: ".env", start_line: 1, end_line: 1 },
+      { path: "../outside.html", start_line: 1, end_line: 1 },
+    ]) {
+      const result = await toolbox.call("replace_lines", { ...range, revision, new_text: "replacement" });
+      assert.equal(result.is_error, true, JSON.stringify(range));
+      for (const file of ["login.html", ".env"]) assert.equal(await readFile(path.join(root, file), "utf8"), "first\nsecond\n");
+    }
+  } finally {
+    await toolbox.close();
+    await workspace.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("the agent edits code only through MCP tools, within the repository and outside protected paths", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "sdlc-mcp-test-"));
   try {
@@ -197,15 +271,21 @@ test("read_file can read bounded ranges of files larger than the full-read limit
   const toolbox = await McpToolbox.connect([workspaceServer(workspace)]);
   try {
     await writeFile(path.join(root, "large.ts"), Array.from({ length: 10_000 }, (_, i) => `line ${i + 1} ${"x".repeat(80)}`).join("\n"));
+    const initial = await toolbox.call("read_file", { path: "large.ts" });
+    assert.equal(initial.is_error, false, initial.text);
+    assert.match(initial.text, /lines 1-200 of 10000/);
+    assert.doesNotMatch(initial.text, /line 201 /);
     const result = await toolbox.call("read_file", { path: "large.ts", start_line: 9000, end_line: 9002 });
     assert.equal(result.is_error, false, result.text);
     assert.match(result.text, /lines 9000-9002 of 10000/);
     assert.match(result.text, /9001 {2}line 9001/);
     assert.doesNotMatch(result.text, /line 8999|line 9003/);
+    assert.equal(result.text.match(/revision: ([a-f0-9]{64})/)?.[1], initial.text.match(/revision: ([a-f0-9]{64})/)?.[1]);
     assert.equal((await toolbox.call("read_file", { path: "large.ts", start_line: 3, end_line: 2 })).is_error, true);
   } finally {
     await toolbox.close();
     await workspace.close();
+    await rm(root, { recursive: true, force: true });
   }
 });
 

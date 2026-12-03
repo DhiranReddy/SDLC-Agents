@@ -1,6 +1,7 @@
 import { mkdir, readFile, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { createReadStream } from "node:fs";
 import { createInterface } from "node:readline";
+import { createHash } from "node:crypto";
 import path from "node:path";
 import { settings } from "../config.js";
 import { git, trackedFiles } from "../repo.js";
@@ -104,7 +105,7 @@ export class RunWorkspace {
     return data.toString("utf8");
   }
 
-  async readLines(input: string, start: number, end: number): Promise<{ lines: string[]; total: number }> {
+  async readLines(input: string, start: number, end: number): Promise<{ lines: string[]; total: number; revision: string }> {
     const relative = this.relative(input);
     if (!Number.isInteger(start) || !Number.isInteger(end) || start < 1 || end < start || end - start >= 800) {
       throw new WorkspaceError("Read between 1 and 800 lines, with end_line at or after start_line");
@@ -112,6 +113,10 @@ export class RunWorkspace {
     const info = await stat(this.absolute(relative));
     if (!info.isFile()) throw new WorkspaceError(`file not found: ${relative}`);
     const stream = createReadStream(this.absolute(relative), { encoding: "utf8" });
+    const revision = createHash("sha256");
+    stream.on("data", (chunk: string | Buffer) => {
+      revision.update(chunk);
+    });
     const reader = createInterface({ input: stream, crlfDelay: Infinity });
     const lines: string[] = [];
     let total = 0;
@@ -130,7 +135,25 @@ export class RunWorkspace {
       reader.close();
       stream.destroy();
     }
-    return { lines, total };
+    return { lines, total, revision: revision.digest("hex") };
+  }
+
+  async replaceLines(input: string, start: number, end: number, revision: string, replacement: string): Promise<void> {
+    const relative = this.relative(input);
+    this.assertWritable(relative);
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start < 1 || end < start || end - start >= 800) {
+      throw new WorkspaceError("Replace between 1 and 800 lines, with end_line at or after start_line");
+    }
+    const current = await this.readText(relative);
+    if (createHash("sha256").update(current).digest("hex") !== revision) {
+      throw new WorkspaceError(`${relative} changed since read_file; read the affected range again and use its new revision`);
+    }
+    const lines = current.match(/[^\r\n]*(?:\r\n|\r|\n|$)/g)?.filter(Boolean) ?? [];
+    if (end > lines.length) throw new WorkspaceError(`${relative} has ${lines.length} lines; read the file again and use an existing line range`);
+    const newline = current.match(/\r\n|\r|\n/)?.[0] ?? "\n";
+    let text = replacement.replace(/\r\n|\r|\n/g, newline);
+    if (text && /[\r\n]$/.test(lines[end - 1]) && !/[\r\n]$/.test(text)) text += newline;
+    await this.writeText(relative, lines.slice(0, start - 1).join("") + text + lines.slice(end).join(""));
   }
 
   /** Reads a file for detection logic; null when missing or unreadable. */
