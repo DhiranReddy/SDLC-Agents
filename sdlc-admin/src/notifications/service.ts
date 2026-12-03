@@ -106,6 +106,8 @@ interface RunRow {
   changed_files: Array<{ path: string; added: number; removed: number }>;
   check_results: Array<{ name: string; status: string }>;
   pr_url: string | null;
+  revision: string | null;
+  personal: boolean;
 }
 
 /**
@@ -116,21 +118,33 @@ interface RunRow {
 export async function notifyRun(runId: string, event: NotificationEvent, extra: { question?: string } = {}, db: Queryable = pool): Promise<void> {
   const run = await db.query<RunRow>(
     `SELECT r.id, r.org_id, r.project_id, p.name AS project_name, u.id AS requester_id, u.email AS requester_email, r.ticket_snapshot, r.branch,
-            r.base_branch, r.summary, r.error, r.test_instructions, r.changed_files, r.check_results, r.pr_url
-     FROM agent_runs r JOIN projects p ON p.id = r.project_id LEFT JOIN users u ON u.id = r.requested_by_id WHERE r.id = $1`,
+            r.base_branch, r.summary, r.error, r.test_instructions, r.changed_files, r.check_results, r.pr_url,
+            run_review_revision(r) AS revision, (o.personal_owner_id IS NOT NULL) AS personal
+     FROM agent_runs r JOIN projects p ON p.id = r.project_id JOIN orgs o ON o.id = r.org_id
+     LEFT JOIN users u ON u.id = r.requested_by_id WHERE r.id = $1`,
     [runId],
   );
   const row = run.rows[0];
   if (!row) return;
-  if (row.requester_id) {
+  const revisionKey = row.revision ?? "event";
+  const recipients = await db.query<{ id: string; email: string; reviewer: boolean }>(
+    `SELECT u.id, u.email, ($3::boolean AND (($4 = 'fix_prepared' AND m.role IN ('developer', 'super_admin'))
+      OR ($4 = 'fix_ready' AND m.role = 'super_admin'))) AS reviewer
+     FROM team_memberships m JOIN users u ON u.id = m.user_id AND u.is_active
+     WHERE m.org_id = $1 AND m.is_active AND (
+       u.id = $2 OR ($3::boolean AND (($4 = 'fix_prepared' AND m.role IN ('developer', 'super_admin'))
+         OR ($4 = 'fix_ready' AND m.role = 'super_admin'))))`,
+    [row.org_id, row.requester_id, !row.personal, event],
+  );
+  for (const recipient of recipients.rows) {
     const preference = await db.query<{ enabled: boolean }>(
       "SELECT enabled FROM user_notification_preferences WHERE user_id = $1 AND event = $2",
-      [row.requester_id, event],
+      [recipient.id, event],
     );
     if (preference.rows[0]?.enabled ?? true) {
       await db.query(
-        "INSERT INTO user_notifications (user_id, run_id, event) VALUES ($1, $2, $3) ON CONFLICT (user_id, run_id, event) DO NOTHING",
-        [row.requester_id, runId, event],
+        "INSERT INTO user_notifications (user_id, run_id, event, revision_key) VALUES ($1, $2, $3, $4) ON CONFLICT (user_id, run_id, event, revision_key) DO NOTHING",
+        [recipient.id, runId, event, revisionKey],
       );
     }
   }
@@ -140,10 +154,6 @@ export async function notifyRun(runId: string, event: NotificationEvent, extra: 
     [row.org_id, event, row.project_id],
   );
   const provider = mailProvider();
-  const requester = settings.NOTIFICATIONS_EMAIL_REQUESTER && provider !== "log" ? row.requester_email?.toLowerCase() ?? null : null;
-  const requesterCovered = requester !== null && channels.rows.some((channel) =>
-    (channel.kind === "gmail" || channel.kind === "outlook") && decryptSecret(channel.target_ciphertext).toLowerCase().split(",").includes(requester));
-  if (!channels.rows.length && (!requester || requesterCovered)) return;
   const files = row.changed_files ?? [];
   const data: RunNotificationData = {
     event,
@@ -163,23 +173,41 @@ export async function notifyRun(runId: string, event: NotificationEvent, extra: 
     test_steps: (row.test_instructions ?? "").split("\n").filter((line) => line.trim()),
     acceptance_criteria: (row.ticket_snapshot.acceptance_criteria ?? "").split("\n").map((line) => line.replace(/^[-*\d.)\s]+/, "").trim()).filter(Boolean),
     pr_url: row.pr_url,
-    run_url: `${settings.APP_FRONTEND_URL}/runs/${row.id}`,
+    run_url: `${settings.APP_FRONTEND_URL}/runs/${row.id}?team=${encodeURIComponent(row.org_id)}`,
   };
+  const handoffData: RunNotificationData = {
+    ...data, ticket_title: "Review required", ticket_url: null, summary: null, error: null, question: null,
+    test_steps: [], acceptance_criteria: [], checks: [], changes: null,
+  };
+  const channelData = !row.personal && ["fix_prepared", "fix_ready", "review_approved", "review_changes_requested"].includes(event) ? handoffData : data;
   for (const channel of channels.rows) {
     const notification = await db.query<{ id: string }>(
-      "INSERT INTO notifications (channel_id, run_id, event) VALUES ($1, $2, $3) RETURNING id",
-      [channel.id, runId, event],
+      `INSERT INTO notifications (channel_id, run_id, event, revision_key) VALUES ($1, $2, $3, $4)
+       ON CONFLICT (channel_id, run_id, event, revision_key) WHERE revision_key <> '' DO NOTHING RETURNING id`,
+      [channel.id, runId, event, revisionKey],
     );
-    await enqueueJob("notify", { notification_id: notification.rows[0].id, channel_id: channel.id, data }, { maxAttempts: 5 }, db);
+    if (notification.rows[0]) await enqueueJob("notify", { notification_id: notification.rows[0].id, channel_id: channel.id, data: channelData }, { maxAttempts: 5 }, db);
   }
-  if (requester && !requesterCovered) {
-    await enqueueJob("notify_requester", { to: requester, provider, data }, { maxAttempts: 5 }, db);
+  if (provider !== "log") for (const recipient of recipients.rows) {
+    if (!recipient.reviewer && !settings.NOTIFICATIONS_EMAIL_REQUESTER) continue;
+    const covered = channels.rows.some((channel) => (channel.kind === "gmail" || channel.kind === "outlook")
+      && decryptSecret(channel.target_ciphertext).toLowerCase().split(",").includes(recipient.email.toLowerCase()));
+    if (covered) continue;
+    const delivery = await db.query<{ id: string }>(
+      `INSERT INTO user_notification_deliveries (user_id, run_id, event, revision_key)
+       VALUES ($1, $2, $3, $4) ON CONFLICT (user_id, run_id, event, revision_key) DO NOTHING RETURNING id`,
+      [recipient.id, runId, event, revisionKey],
+    );
+    if (!delivery.rows[0]) continue;
+    const emailData = recipient.reviewer ? handoffData : data;
+    await enqueueJob("notify_requester", { delivery_id: delivery.rows[0].id, provider, data: emailData }, { maxAttempts: 5 }, db);
   }
 }
 
 export interface InboxItem {
   id: string;
   run_id: string;
+  org_id: string;
   event: NotificationEvent;
   project: string;
   ticket_id: string;
@@ -212,45 +240,86 @@ export async function updateNotificationPreferences(user: AuthenticatedUser, ena
   return notificationPreferences(user.id);
 }
 
-export async function listInbox(userId: string, beforeId?: string, limit = 50): Promise<InboxItem[]> {
+export async function listInbox(user: AuthenticatedUser | string, beforeId?: string, limit = 50): Promise<InboxItem[]> {
+  const userId = typeof user === "string" ? user : user.id;
+  const orgId = typeof user === "string" ? null : user.org_id;
+  const sessionId = typeof user === "string" ? null : user.session_id;
   const result = await pool.query<Omit<InboxItem, "created_at" | "read_at"> & { created_at: Date; read_at: Date | null }>(
-    `SELECT n.id::text, n.run_id::text, n.event, p.name AS project, r.ticket_snapshot->>'ticket_id' AS ticket_id,
+    `SELECT n.id::text, n.run_id::text, r.org_id::text, n.event, p.name AS project, r.ticket_snapshot->>'ticket_id' AS ticket_id,
             r.ticket_snapshot->>'title' AS ticket_title, n.created_at, n.read_at
      FROM user_notifications n JOIN agent_runs r ON r.id = n.run_id JOIN projects p ON p.id = r.project_id
-     WHERE n.user_id = $1 AND ($2::bigint IS NULL OR n.id < $2::bigint)
+     JOIN users u ON u.id = n.user_id AND u.is_active
+     JOIN team_memberships m ON m.user_id = u.id AND m.org_id = r.org_id AND m.is_active
+     WHERE n.user_id = $1 AND r.org_id = COALESCE($4::uuid, u.org_id) AND ($2::bigint IS NULL OR n.id < $2::bigint)
+       AND ($5::uuid IS NULL OR EXISTS (SELECT 1 FROM auth_sessions s WHERE s.id = $5 AND s.user_id = u.id
+         AND s.active_org_id = r.org_id AND s.revoked_at IS NULL AND s.expires_at > now()))
      ORDER BY n.id DESC LIMIT $3`,
-    [userId, beforeId ?? null, Math.min(Math.max(limit, 1), 100)],
+    [userId, beforeId ?? null, Math.min(Math.max(limit, 1), 100), orgId, sessionId],
   );
   return result.rows.map((row) => ({ ...row, created_at: row.created_at.toISOString(), read_at: row.read_at?.toISOString() ?? null }));
 }
 
-export async function unreadInboxCount(userId: string): Promise<number> {
+export async function unreadInboxCount(user: AuthenticatedUser | string): Promise<number> {
+  const userId = typeof user === "string" ? user : user.id;
+  const orgId = typeof user === "string" ? null : user.org_id;
+  const sessionId = typeof user === "string" ? null : user.session_id;
   const result = await pool.query<{ count: string }>(
-    "SELECT count(*)::text AS count FROM user_notifications WHERE user_id = $1 AND read_at IS NULL",
-    [userId],
+    `SELECT count(*)::text AS count FROM user_notifications n JOIN agent_runs r ON r.id = n.run_id
+     JOIN users u ON u.id = n.user_id AND u.is_active
+     JOIN team_memberships m ON m.user_id = u.id AND m.org_id = r.org_id AND m.is_active
+     WHERE n.user_id = $1 AND r.org_id = COALESCE($2::uuid, u.org_id) AND n.read_at IS NULL
+       AND ($3::uuid IS NULL OR EXISTS (SELECT 1 FROM auth_sessions s WHERE s.id = $3 AND s.user_id = u.id
+         AND s.active_org_id = r.org_id AND s.revoked_at IS NULL AND s.expires_at > now()))`,
+    [userId, orgId, sessionId],
   );
   return Number(result.rows[0]?.count ?? 0);
 }
 
 export async function markInboxRead(user: AuthenticatedUser, id?: string): Promise<void> {
-  if (id) {
-    await pool.query("UPDATE user_notifications SET read_at = COALESCE(read_at, now()) WHERE id = $1::bigint AND user_id = $2", [id, user.id]);
-  } else {
-    await pool.query("UPDATE user_notifications SET read_at = now() WHERE user_id = $1 AND read_at IS NULL", [user.id]);
-  }
+  await pool.query(
+    `UPDATE user_notifications n SET read_at = COALESCE(n.read_at, now())
+     FROM agent_runs r, team_memberships m, users u
+     WHERE n.run_id = r.id AND r.org_id = $2 AND n.user_id = $1 AND ($3::bigint IS NULL OR n.id = $3::bigint)
+       AND m.org_id = r.org_id AND m.user_id = n.user_id AND m.is_active AND u.id = n.user_id AND u.is_active
+       AND EXISTS (SELECT 1 FROM auth_sessions s WHERE s.id = $4 AND s.user_id = u.id
+         AND s.active_org_id = r.org_id AND s.revoked_at IS NULL AND s.expires_at > now())`,
+    [user.id, user.org_id, id ?? null, user.session_id],
+  );
 }
 
 registerJobHandler("notify_requester", {
   run: async (payload) => {
-    await deliver(payload.provider as "gmail" | "outlook", String(payload.to), buildMessage(payload.data as RunNotificationData));
+    if (!payload.delivery_id) return;
+    const result = await pool.query<{ email: string }>(
+      `SELECT u.email FROM user_notification_deliveries d
+       JOIN agent_runs r ON r.id = d.run_id JOIN orgs o ON o.id = r.org_id
+       JOIN users u ON u.id = d.user_id AND u.is_active
+       JOIN team_memberships m ON m.user_id = u.id AND m.org_id = r.org_id AND m.is_active
+       WHERE d.id = $1 AND d.status = 'pending' AND
+         (u.id = r.requested_by_id OR (o.personal_owner_id IS NULL AND
+           ((d.event = 'fix_prepared' AND m.role IN ('developer', 'super_admin')) OR (d.event = 'fix_ready' AND m.role = 'super_admin'))))`,
+      [payload.delivery_id],
+    );
+    if (!result.rows[0]) {
+      await pool.query("UPDATE user_notification_deliveries SET status = 'skipped' WHERE id = $1 AND status = 'pending'", [payload.delivery_id]);
+      return;
+    }
+    await deliver(payload.provider as "gmail" | "outlook", result.rows[0].email, buildMessage(payload.data as RunNotificationData));
+    await pool.query("UPDATE user_notification_deliveries SET status = 'sent', error = NULL WHERE id = $1", [payload.delivery_id]);
+  },
+  onAbandoned: async (payload, error) => {
+    if (payload.delivery_id) await pool.query("UPDATE user_notification_deliveries SET status = 'failed', error = $2 WHERE id = $1", [payload.delivery_id, error.slice(0, 2000)]);
   },
 });
 
 registerJobHandler("notify", {
   run: async (payload) => {
     const channel = await pool.query<{ kind: ChannelKind; target_ciphertext: string }>(
-      "SELECT kind, target_ciphertext FROM notification_channels WHERE id = $1",
-      [payload.channel_id],
+      `SELECT c.kind, c.target_ciphertext FROM notification_channels c
+       JOIN notifications n ON n.channel_id = c.id JOIN agent_runs r ON r.id = n.run_id AND r.org_id = c.org_id
+       WHERE c.id = $1 AND n.id = $2 AND c.is_enabled AND n.status = 'pending' AND n.event = ANY(c.events)
+         AND (c.project_id IS NULL OR c.project_id = r.project_id)`,
+      [payload.channel_id, payload.notification_id],
     );
     const row = channel.rows[0];
     if (!row) return;

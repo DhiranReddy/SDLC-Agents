@@ -21,6 +21,7 @@ import { ticketBrief } from "../tickets/service.js";
 import { detectToolchain, keepOverrides, refineToolchain, type RunConfig } from "../toolchain.js";
 import { commitSubject, fixBranchName, matchesAny } from "../utils.js";
 import { hasRole, pushRoles, type UserRole } from "../models.js";
+import { assertCurrentApproval } from "./team-review.js";
 import { activeStatuses, emitRunEvent, postAssistantMessage, runStatus, setRunStatus, type RunStatus } from "./events.js";
 import { RunGuard } from "./guardrails.js";
 import { assertWithinBudget } from "../usage/service.js";
@@ -63,8 +64,10 @@ interface RunRow {
   chat_session_id: string | null;
   requested_by_email: string | null;
   push_requested_by_id: string | null;
+  push_approved_revision: string | null;
   pusher_email: string | null;
   fix_patch: string | null;
+  check_results: Array<{ name: string; status: string; command: string | null; exit_code: number | null }>;
   submitted_fix: SubmittedFix | null;
   model_id: string | null;
   requested_by_id: string | null;
@@ -182,8 +185,8 @@ interface RunDependencies {
 export async function executeRun(runId: string, context: JobContext, dependencies: RunDependencies = {}): Promise<void> {
   const loaded = await pool.query<RunRow>(
     `SELECT r.id, r.org_id, r.project_id, r.status, r.ticket_snapshot, r.instructions, r.base_branch, r.chat_session_id,
-            u.email AS requested_by_email, r.push_requested_by_id, pu.email AS pusher_email,
-            r.fix_patch, r.submitted_fix, r.model_id, r.requested_by_id, r.review_target
+            u.email AS requested_by_email, r.push_requested_by_id, r.push_approved_revision, pu.email AS pusher_email,
+            r.fix_patch, r.check_results, r.submitted_fix, r.model_id, r.requested_by_id, r.review_target
      FROM agent_runs r LEFT JOIN users u ON u.id = r.requested_by_id
      LEFT JOIN users pu ON pu.id = r.push_requested_by_id
      WHERE r.id = $1`,
@@ -220,6 +223,14 @@ export async function executeRun(runId: string, context: JobContext, dependencie
     const { project, repository, integration } = await loadProject(run.project_id);
     const policy = project.policy;
     const publisherId = run.push_requested_by_id ?? run.requested_by_id;
+    const workspaceType = await pool.query<{ personal: boolean }>(
+      "SELECT personal_owner_id IS NOT NULL AS personal FROM orgs WHERE id = $1", [run.org_id],
+    );
+    if (!workspaceType.rows[0]) throw new Error("The run's workspace no longer exists");
+    const personal = workspaceType.rows[0].personal;
+    if (run.push_requested_by_id && !run.push_approved_revision) {
+      if (!personal) throw new Error("The shared prepared fix requires an explicit revision approval before publication");
+    }
     const publisherRole = async () => {
       const membership = await pool.query<{ role: UserRole }>(
         `SELECT m.role FROM team_memberships m JOIN users u ON u.id = m.user_id
@@ -239,6 +250,8 @@ export async function executeRun(runId: string, context: JobContext, dependencie
       await assertProjectRole({ org_id: run.org_id, role: currentRole }, run.project_id, "push");
     };
     const target = run.review_target;
+    const requiresTeamReview = !personal && !run.push_requested_by_id && !target;
+    const mustPrepare = !canPush || requiresTeamReview;
     const assertReviewTarget = async () => {
       if (!target) return;
       const membership = await pool.query<{ role: UserRole }>(
@@ -382,8 +395,10 @@ export async function executeRun(runId: string, context: JobContext, dependencie
         await setWorkerStatus("verifying", own ? {} : { resumed_from_run_id: resumable.id });
         await checkpoint();
         const reused = await verifyChange(workspace, policy, checkpoint);
-        await setWorkerStatus("verifying", { check_results: reused.checks, changed_files: reused.stats.files,
-          review_diff: captureReviewDiff(await exportPatch(repoDir)) });
+        if (!own || !run.push_approved_revision) {
+          await setWorkerStatus("verifying", { check_results: reused.checks, changed_files: reused.stats.files,
+            review_diff: captureReviewDiff(await exportPatch(repoDir)) });
+        }
         for (const check of reused.checks) {
           await emitRunEvent(runId, "verifying", `${check.name}: ${check.status}`, { level: check.status === "failed" ? "warning" : "info", data: { output: check.output.slice(-2000) } });
         }
@@ -391,10 +406,12 @@ export async function executeRun(runId: string, context: JobContext, dependencie
           submitted = resumable.submitted_fix;
           verification = reused;
         } else {
+          if (own && run.push_approved_revision) throw new Error("The approved fix no longer passes checks; prepare and review a new run");
           await discardChanges(repoDir);
           await emitRunEvent(runId, "fixing", "The earlier fix no longer passes the checks; preparing a new one.", { level: "warning" });
         }
       } else {
+        if (own && run.push_approved_revision) throw new Error("The approved fix no longer applies; prepare and review a new run");
         await emitRunEvent(runId, "fixing", "The earlier fix no longer applies to the latest code; preparing a new one.", { level: "warning" });
       }
     }
@@ -471,19 +488,26 @@ export async function executeRun(runId: string, context: JobContext, dependencie
       messages.push({ role: "user", content: `Independent verification failed. Fix these problems, re-run the checks, and call submit_fix again.\n\n${failureReport(verification.checks)}` });
     }
     if (!submitted || !verification?.passed) throw new Error("The fix could not be verified");
+    if (run.push_approved_revision) {
+      const signature = (checks: typeof run.check_results) => JSON.stringify(checks.map(({ name, status, command, exit_code }) => ({ name, status, command, exit_code })));
+      if (signature(verification.checks) !== signature(run.check_results)) {
+        throw new Error("The checks changed since review; prepare and review a new run");
+      }
+    }
     await checkpoint();
 
     // Saved before pushing, so a failure from here on can be retried without repeating the AI work.
     const patch = await exportPatch(repoDir);
+    if (run.push_approved_revision && patch !== run.fix_patch) throw new Error("The approved saved patch changed during verification; prepare and review a new run");
     if (Buffer.byteLength(patch) <= MAX_SAVED_PATCH_BYTES) {
       await setWorkerStatus("verifying", { fix_patch: patch, submitted_fix: submitted });
-    } else if (!canPush) {
-      throw new Error("The fix is too large to save for a later push; ask a Solution developer or Super admin to run it instead");
+    } else if (mustPrepare) {
+      throw new Error("The fix is too large to save for review and a later push");
     } else {
       await setWorkerStatus("verifying", { fix_patch: null, submitted_fix: submitted });
     }
 
-    if (!canPush) {
+    if (mustPrepare) {
       const manual = submitted.test_instructions.trim();
       await setWorkerStatus("prepared", {
         branch: null,
@@ -493,12 +517,14 @@ export async function executeRun(runId: string, context: JobContext, dependencie
         input_tokens: usage.input_tokens,
         output_tokens: usage.output_tokens,
       });
-      await emitRunEvent(runId, "prepared", `Fix prepared and saved (not pushed). Current permissions allow preparation only; an authorized Solution developer or Super admin can push it with run id ${runId}.`);
+      await emitRunEvent(runId, "prepared", `Fix prepared and saved (not pushed). ${requiresTeamReview ? "Review and approve the saved revision before pushing." : "An authorized Solution developer or Super admin can push it."}`);
       const checksLine = verification.checks.map((check) => `${check.name} ${check.status}`).join(" | ");
       await postAssistantMessage(run.chat_session_id, [
         `📦 Fix prepared for ${ticket.ticket_id}: ${ticket.title}`,
         "",
-        "Your current team/project permissions allow preparing fixes but not pushing them. The change is checked and saved; nothing was pushed.",
+        requiresTeamReview
+          ? "The change is checked and saved; nothing was pushed. A team developer or Super admin must review and approve this exact revision before pushing."
+          : "Your current team/project permissions allow preparing fixes but not pushing them. The change is checked and saved; nothing was pushed.",
         "",
         `**Run ID:** \`${runId}\``,
         `**Changes:** ${verification.stats.files.length} files (+${verification.stats.added} / -${verification.stats.removed})`,
@@ -508,7 +534,7 @@ export async function executeRun(runId: string, context: JobContext, dependencie
         "",
         `**What changed:** ${submitted.summary}`,
         "",
-        `Share the run ID with a Solution developer or Super admin. They can push the feature branch with **push run ${runId}** (the AI does not run again), and a Super admin can then raise the PR.`,
+        `Share the run ID with a Solution developer or Super admin. They can review and push the feature branch with **push run ${runId}** (the AI does not run again), and a Super admin can then review and raise the PR.`,
       ].join("\n"), runId);
       await notifyRun(runId, "fix_prepared");
       return;
@@ -531,6 +557,11 @@ export async function executeRun(runId: string, context: JobContext, dependencie
     if (!commit) throw new Error("The fix produced no changes");
     await checkpoint();
     await assertPublicationPermission();
+    if (run.push_approved_revision) {
+      const current = await pool.query<{ revision: string | null }>("SELECT run_review_revision(r) AS revision FROM agent_runs r WHERE id = $1", [runId]);
+      if (current.rows[0]?.revision !== run.push_approved_revision) throw new Error("The approved revision changed before publication");
+      await assertCurrentApproval(pool, runId, run.push_approved_revision);
+    }
     await checkpoint();
     const publicationAuth = dependencies.repositoryAccess ? auth : await (async () => {
       const current = await scmClientFor(repository);
@@ -550,6 +581,9 @@ export async function executeRun(runId: string, context: JobContext, dependencie
       summary: submitted.summary,
       root_cause: submitted.root_cause,
       test_instructions: instructions,
+      check_results: verification.checks,
+      changed_files: verification.stats.files,
+      review_diff: captureReviewDiff(patch),
       // Discard the executable patch; only the bounded, redacted review snapshot remains.
       fix_patch: null,
       ...(target ? { pr_number: target.pr_number, pr_url: target.pr_url } : {}),

@@ -6,6 +6,7 @@ import { adminRoles, memberRoles, pullRequestRoles, pushRoles } from "../models.
 import { cancelRun, closePullRequest, getRun, getRunDiff, listRunEvents, listRuns, pushPreparedRun, raisePullRequest, retryRun, startFix } from "../runs/service.js";
 import { runStatus } from "../runs/events.js";
 import { listRecoveryRuns, recoveryHistory, stopAbandonedRun } from "../runs/recovery.js";
+import { getTeamReview, submitTeamReview } from "../runs/team-review.js";
 import { userRequestKinds } from "../tickets/common.js";
 import { bearer, errorResponse } from "./auth.js";
 
@@ -70,6 +71,8 @@ const runOut = z.object({
   pr_raised_by_email: z.string().nullable(),
   pr_closed_by_email: z.string().nullable(),
   has_saved_fix: z.boolean(),
+  review_revision: z.string().nullable(),
+  review_status: z.enum(["pending", "approved", "changes_requested"]).nullable(),
   requirements_evidence: z.object({
     truncated: z.boolean(),
     items: z.array(z.object({
@@ -89,6 +92,11 @@ const recoveryRunOut = z.object({
   created_at: z.string(), last_progress_at: z.string(), stale: z.boolean(), has_live_job: z.boolean(), can_stop: z.boolean(),
   job_id: z.number().nullable(), job_status: z.enum(["queued", "running", "done", "dead"]).nullable(), attempts: z.number().nullable(),
 });
+const reviewItem = z.object({
+  id: z.string(), revision: z.string(), reviewer_user_id: z.string().uuid(),
+  decision: z.enum(["approved", "changes_requested"]), comment: z.string().nullable(), created_at: z.string(),
+});
+const reviewOut = z.object({ revision: z.string().nullable(), can_review: z.boolean(), decision: reviewItem.nullable(), items: z.array(reviewItem) });
 
 export async function runRoutes(fastify: FastifyInstance): Promise<void> {
   const app = fastify.withTypeProvider<ZodTypeProvider>();
@@ -164,7 +172,7 @@ export async function runRoutes(fastify: FastifyInstance): Promise<void> {
     schema: {
       tags: [TAG],
       summary: "Start code work for a ticket or direct user request",
-      description: "Any team member. A ticket integration is optional. Contributors' changes stop at status `prepared` (checked and saved, not pushed); a Solution developer or Super admin pushes them with POST /runs/{id}/push.",
+      description: "Any team member. A ticket integration is optional. Shared-team changes stop at `prepared` until a Solution developer or Super admin reviews and approves the saved revision and explicitly pushes it. Personal workspaces retain their existing workflow.",
       security: bearer,
       body: startRunBody,
       response: {
@@ -202,12 +210,25 @@ export async function runRoutes(fastify: FastifyInstance): Promise<void> {
     },
   }, async (request) => getRunDiff(currentUser(request).org_id, request.params.run_id));
 
+  app.get("/runs/:run_id/review", {
+    preHandler: authenticate,
+    schema: { tags: [TAG], summary: "Review state and history", security: bearer, params: runParams,
+      response: { 200: reviewOut, 403: errorResponse, 404: errorResponse } },
+  }, async (request) => getTeamReview(currentUser(request), request.params.run_id));
+
+  app.post("/runs/:run_id/review", {
+    preHandler: authenticate,
+    schema: { tags: [TAG], summary: "Record a decision on the exact saved revision", security: bearer, params: runParams,
+      body: z.object({ revision: z.string().min(1).max(128), decision: z.enum(["approved", "changes_requested"]), comment: z.string().max(4000).optional() }),
+      response: { 200: reviewOut, 403: errorResponse, 404: errorResponse, 409: errorResponse } },
+  }, async (request) => submitTeamReview(currentUser(request), request.params.run_id, request.body));
+
   app.post("/runs/:run_id/retry", {
     preHandler: requireRole(memberRoles),
     schema: {
       tags: [TAG],
-      summary: "Retry failed, cancelled or awaiting-input work with its original model and requirements",
-      description: "Requires explicit approval. Starts a separate branch, never updates an existing PR. Ticket work is re-read. Omitting instructions preserves previous guidance; an empty string clears it. Awaiting-input runs require an answer.",
+      summary: "Retry or revise a run with its original model and requirements",
+      description: "Requires explicit approval. A prepared or ready run can be revised only after changes are requested on its current review. Starts a separate branch, never updates an existing PR. Ticket work is re-read. Awaiting-input runs require an answer.",
       security: bearer,
       params: runParams,
       body: z.object({ approved: z.boolean(), instructions: z.string().max(8000).optional() }),
@@ -255,6 +276,8 @@ export async function runRoutes(fastify: FastifyInstance): Promise<void> {
     let idle = 0;
     while (!closed && !reply.raw.destroyed) {
       try {
+        await authenticate(request);
+        if (currentUser(request).org_id !== user.org_id || currentUser(request).id !== user.id) break;
         const events = await listRunEvents(user.org_id, runId, afterId);
         for (const event of events) {
           afterId = event.id;
@@ -274,6 +297,7 @@ export async function runRoutes(fastify: FastifyInstance): Promise<void> {
         if (events.length === 500) continue;
       } catch (error) {
         request.log.warn({ err: error, run_id: runId }, "run event stream poll failed");
+        break;
       }
       await new Promise((resolve) => setTimeout(resolve, 1000));
     }
@@ -289,8 +313,8 @@ export async function runRoutes(fastify: FastifyInstance): Promise<void> {
     preHandler: requireRole(pushRoles),
     schema: {
       tags: [TAG],
-      summary: "Push a fix a contributor prepared (by run id)",
-      description: "Solution developer or Super admin. Re-applies the saved, checked change to a fresh clone and pushes the feature branch; the AI does not run again.",
+      summary: "Push a reviewed, prepared fix (by run id)",
+      description: "Solution developer or Super admin. Shared teams require approval of the exact saved revision. Re-applies the saved, checked change to a fresh clone and pushes the feature branch; the AI does not run again.",
       security: bearer,
       params: runParams,
       response: { 200: runOut, 403: errorResponse, 404: errorResponse, 409: errorResponse },

@@ -4,6 +4,7 @@ import { after, before, test } from "node:test";
 import { E2E_DEFAULTS, seedE2E, type SeedResult } from "../../scripts/e2e-seed.js";
 import { platformServer } from "../../src/agent/servers/platform.js";
 import { McpToolbox } from "../../src/agent/toolbox.js";
+import { createSession } from "../../src/auth/sessions.js";
 import { createChatSession } from "../../src/chat/service.js";
 import { pool } from "../../src/db.js";
 import { buildApp } from "../../src/main.js";
@@ -20,7 +21,8 @@ const originalFetch = globalThis.fetch;
 
 before(async () => {
   fixture = await seedE2E({ E2E_EMAIL: `retry-${randomUUID()}@example.test`, E2E_PROJECT: "Contextual retry" });
-  user = { id: fixture.user_id, org_id: fixture.org_id, email: fixture.email, name: null, role: "super_admin", session_id: randomUUID() };
+  const session = await createSession(fixture.user_id, {});
+  user = { id: fixture.user_id, org_id: fixture.org_id, email: fixture.email, name: null, role: "super_admin", session_id: session.session_id };
   globalThis.fetch = async () => { throw new Error("Retry tests must never contact live providers"); };
   sourceChatId = (await createChatSession(user)).session.id;
   const source = await startFix(user, {
@@ -95,7 +97,7 @@ test("clarification requires an answer and preserves project concurrency, tenant
     if (result.status === "fulfilled") await cancelRun(user, result.value.run_id);
   }
   await pool.query("UPDATE agent_runs SET status = 'ready_for_test' WHERE id = $1", [sourceId]);
-  await assert.rejects(retryRun(user, sourceId, { approved: true }), /Only failed, cancelled or awaiting-input/);
+  await assert.rejects(retryRun(user, sourceId, { approved: true }), /Only the requester or a team developer/);
   await pool.query("UPDATE agent_runs SET status = 'failed' WHERE id = $1", [sourceId]);
 });
 

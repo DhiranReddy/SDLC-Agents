@@ -177,6 +177,7 @@ All routes except sign-in, invite lookup, webhooks and health need `Authorizatio
 | `POST /auth/verify-email` · `/resend`, `/auth/password/forgot` · `/reset` · `/change` | Public / user    | Email verification and passwords                                                 |
 | `POST /auth/refresh` · `/logout` · `/logout-all`                                      | User             | Rotate the access token (httpOnly refresh cookie); sign out                      |
 | `GET /auth/me`                                                                        | User             | Profile, current team, `role`, `role_label`, `permissions`, `teams`, connections |
+| `GET` · `PATCH /auth/onboarding`                                                      | User             | Resume account setup, save the current step, or complete personal-only setup |
 | `POST /auth/dev-login`                                                                | Development only | Access token without an OAuth provider (for Swagger)                             |
 
 ### Teams, members and activity
@@ -185,6 +186,7 @@ All routes except sign-in, invite lookup, webhooks and health need `Authorizatio
 | --------------------------------------------------------- | ------------- | ------------------------------------------------------------------------------------ |
 | `GET /teams`                                              | User          | Teams you belong to, with your role in each                                          |
 | `POST /teams`                                             | User          | Create a team (you become its Super admin; this session selects it)                 |
+| `GET /teams/personal-projects` · `POST /teams/personal-projects/enable` | User / target team Super admin | Explicitly enable selected own personal repositories in a new team after provider access checks |
 | `POST /teams/switch`                                      | User          | Switch your current team                                                             |
 | `PATCH /team` · `DELETE /team`                            | Super admin   | Rename / delete the current team (`confirm_name` required)                           |
 | `GET /team/members`                                       | User          | Members of the current team                                                          |
@@ -195,6 +197,8 @@ All routes except sign-in, invite lookup, webhooks and health need `Authorizatio
 | `GET /team/activity`                                      | Super admin   | Team health (runs, success rate, run time, tokens, failures) and per-member activity |
 | `GET /team/activity/sessions` · `/prompts`                | Super admin   | Team-attributed session activity and prompts sent in this team                       |
 
+Team roles are independent: a Contributor in one team can create another as its Superadmin. `POST /teams` accepts a client `request_id` and invitation rows for retry-safe team creation. The creator is always Superadmin; invitees must accept an email-matched invitation. Private workspaces cannot be joined or expose shared-team audit trails. Enabling personal projects does not copy chats, ticket history or private ticket integrations.
+
 ### Connections, projects and optional tickets
 
 | Method & path                                                    | Who                | Purpose                                                          |
@@ -202,6 +206,7 @@ All routes except sign-in, invite lookup, webhooks and health need `Authorizatio
 | `GET /connections` · `DELETE /connections/:provider`             | User               | Your GitHub / Azure DevOps / Atlassian connections               |
 | `GET /connections/:provider/authorize` · `/callback`             | User               | OAuth connect (tokens stored encrypted, refreshed automatically) |
 | `GET /connections/:provider/repositories` · `/branches`          | Super admin        | Repositories and branches for the onboarding picker              |
+| `GET /connections/atlassian/projects`                           | Super admin        | Paginated Jira project discovery across the current user's authorized OAuth sites |
 | `GET/PUT/DELETE /connections/github-app`                        | Super admin        | Inspect, associate or disconnect the team's GitHub App installation |
 | `POST /user-project-onboarding` · `GET /list-onboarded-projects` | Super admin / user | Onboard a repository; list the team's projects                   |
 | `POST /project-ticket-integration`                               | Super admin        | Link a project to Jira or Azure Boards                           |
@@ -227,11 +232,12 @@ All routes except sign-in, invite lookup, webhooks and health need `Authorizatio
 | `GET /runs` · `GET /runs/:id` · `GET /runs/:id/events` | Member                          | Dashboard, detail (who requested / pushed / raised / closed) and timeline                                   |
 | `GET /runs/:id/events/stream`                          | Member                          | Authenticated, resumable SSE stream of run activity                                                         |
 | `GET /runs/:id/diff`                                   | Member                          | Bounded redacted file/line review snapshot; no remote reads                                                  |
+| `GET /runs/:id/review` · `POST /runs/:id/review`         | Member / eligible team reviewer | Read review history; approve or request changes for the exact saved/published revision |
 | `GET /recovery/runs` · `GET /runs/:id/recovery`          | Super admin                     | Team-scoped queue diagnostics and retained job/recovery history                                              |
 | `POST /runs/:id/recover`                               | Super admin                     | Explicitly stop abandoned work with expired leases, without replay or remote writes                         |
 | `POST /runs`                                           | Member                          | Start a fix (the chat agent uses the same operation)                                                        |
 | `POST /runs/:id/cancel`                                | Member (contributors: own runs) | Cancel a run in progress                                                                                    |
-| `POST /runs/:id/push`                                  | Super admin, Solution developer | Push a contributor's **prepared** fix without running the AI again                                          |
+| `POST /runs/:id/push`                                  | Super admin, Solution developer | Push a **prepared** team fix after revision-specific approval, without running the AI again                 |
 | `POST /runs/:id/pull-request`                          | Super admin                     | Raise the PR into the base branch (the run page calls this after the user confirms)                         |
 | `POST /runs/:id/close-pull-request`                    | Super admin                     | Close / abandon a PR SDLC Agent raised, without merging (branch kept)                                       |
 | `GET /runs/:id/review-feedback`                        | Member                          | Read current GitHub review summaries/inline comments or Azure Repos PR threads                              |
@@ -239,6 +245,10 @@ All routes except sign-in, invite lookup, webhooks and health need `Authorizatio
 | `POST /runs/:id/ticket-sync`                           | Super admin, Solution developer | Post an approved ticket comment and/or status transition (requires `{ "approved": true }`)                  |
 
 Review feedback is read-only until a member explicitly starts a follow-up. By default this prepares a separate branch. With `update_existing: true`, users with push permission approve appending verified commits to the original same-repository PR branch; a working sandbox, current permission and unchanged PR head are required, and history is never rewritten. No replies are posted to reviewers. Ticket comment/status synchronization performs external writes only when explicitly requested with `approved: true`; Jira status names must match an available transition, while Azure Boards updates `System.State`. These operations are audited.
+
+Shared-team publication uses explicit review decisions: Developers/Superadmins approve prepared changes before pushing; Superadmins approve the published revision before raising a PR. Changed revisions invalidate previous decisions. Requesting changes requires a comment and permits a confirmed new run retaining the original request/model and reviewer guidance; it does not overwrite the old branch or PR. Personal-only work does not require shared-team approval.
+
+The inbox, unread counts and read operations are scoped to the selected team and active membership. Prepared work notifies eligible reviewers; published branches notify team Superadmins. Review decisions notify the requester. Recipient email jobs are deduplicated and membership-checked again before sending; inbox persistence is independent of mail success. Provider delivery is at-least-once, so a crash after sending can still cause a duplicate email. Configure a real mail provider and run the worker for actual delivery. SSE activity also revalidates the session/team while streaming.
 
 ### Approval-gated ticket automation
 

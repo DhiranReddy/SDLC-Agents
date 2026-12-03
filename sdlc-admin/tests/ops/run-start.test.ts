@@ -10,6 +10,7 @@ import { cancelRun, pushPreparedRun, raisePullRequest, startFix } from "../../sr
 import { getProjectSummary, updateProjectSettings } from "../../src/projects.js";
 import { listInbox, markInboxRead, notificationPreferences, unreadInboxCount, updateNotificationPreferences } from "../../src/notifications/service.js";
 import { encryptSecret } from "../../src/secrets.js";
+import { createSession } from "../../src/auth/sessions.js";
 
 const tag = randomUUID().replaceAll("-", "");
 const functionName = `test_enqueue_failure_${tag}`;
@@ -21,7 +22,8 @@ const writes: string[] = [];
 
 before(async () => {
   fixture = await seedE2E({ E2E_EMAIL: `run-start-${tag}@example.test`, E2E_PROJECT: `Run start ${tag}`, E2E_BOARDS_URL: "https://boards.test" });
-  user = { id: fixture.user_id, org_id: fixture.org_id, email: fixture.email, name: null, role: "super_admin", session_id: randomUUID() };
+  const session = await createSession(fixture.user_id, {});
+  user = { id: fixture.user_id, org_id: fixture.org_id, email: fixture.email, name: null, role: "super_admin", session_id: session.session_id };
   await pool.query(
     "INSERT INTO notification_channels (org_id, kind, name, target_ciphertext, events) VALUES ($1, 'slack', 'test', $2, ARRAY['fix_started'])",
     [fixture.org_id, encryptSecret("https://example.test/hook")],

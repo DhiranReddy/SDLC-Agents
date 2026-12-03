@@ -133,6 +133,16 @@ Every account starts as **Admin user** in a private personal workspace, independ
 
 Migration `0026_personal_workspaces_and_session_teams.sql` gives existing accounts a new private workspace while preserving existing teams, memberships, conversations and signed-in sessions' selected teams. Existing data remains available by selecting its original team; historical account-wide sessions are not copied into team activity. Review any previously automatic domain memberships manually; this migration does not guess which existing memberships were intentional.
 
+### Guided setup and team reviews
+
+New accounts resume an account-level setup flow: connect GitHub/Azure DevOps and select repositories, optionally connect Jira, then create a team and invite members or continue privately. Repository and ticket steps can be skipped and completed later. Existing accounts are not forced to restart setup. The personal account label is **Admin user**; membership in another team never prevents creating a new team as its Superadmin.
+
+Team creation shows the creator as a locked Superadmin and accepts multiple invitation rows with independent roles. Other people join only after accepting an email-matched invitation. Private projects, connections and conversations are not implicitly shared with a new team.
+
+Use the **Teams** dropdown to select a personal workspace or team. **Team review** lists prepared changes and published branches awaiting review. Contributors' prepared changes require a Developer/Superadmin approval before a separate push action. Published team revisions require Superadmin approval before a separate PR action. Approvals are tied to the exact saved/published revision; changes requested can be addressed through a confirmed new run without overwriting an existing PR.
+
+Reviewers receive team-scoped in-app notifications and queued email notifications when a mail provider is configured. Email delivery failures are retried independently of the inbox; log-only development mail is not actual delivery. Notification links recheck team membership before switching context. Live workspace events show real file changes and command output; diffs and verification results remain bounded evidence, not proof that every requirement passed.
+
 ## Local setup from scratch
 
 ### Prerequisites

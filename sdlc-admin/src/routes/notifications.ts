@@ -68,6 +68,7 @@ export async function notificationRoutes(fastify: FastifyInstance): Promise<void
           items: z.array(z.object({
             id: z.string(),
             run_id: z.string().uuid(),
+            org_id: z.string().uuid(),
             event: z.enum(notificationEvents),
             project: z.string(),
             ticket_id: z.string(),
@@ -81,8 +82,8 @@ export async function notificationRoutes(fastify: FastifyInstance): Promise<void
     },
   }, async (request) => {
     const user = currentUser(request);
-    const items = await listInbox(user.id, request.query.before_id, request.query.limit);
-    return { items, unread: await unreadInboxCount(user.id) };
+    const items = await listInbox(user, request.query.before_id, request.query.limit);
+    return { items, unread: await unreadInboxCount(user) };
   });
 
   app.get("/notifications/preferences", {
