@@ -16,12 +16,23 @@ const calls = vi.hoisted(() => ({
   refresh: vi.fn(),
   push: vi.fn(),
   role: "developer",
+  isPersonal: true,
+  teamReview: vi.fn(),
+  decideReview: vi.fn(),
+  switchTeam: vi.fn(),
+  openTeam: vi.fn(),
+  teamIds: ["selected-team"],
 }));
 
 vi.mock("next/navigation", () => ({
   useParams: () => ({ id: "original-run" }),
   useRouter: () => ({ push: calls.push }),
+  useSearchParams: () => new URLSearchParams(window.location.search),
 }));
+vi.mock("@/lib/team-review-api", () => ({
+  teamReviewApi: { get: calls.teamReview, decide: calls.decideReview },
+}));
+vi.mock("@/lib/team-api", () => ({ teamApi: { switchTeam: calls.switchTeam } }));
 vi.mock("@/lib/api", () => ({
   api: {
     run: calls.run,
@@ -45,12 +56,17 @@ const permissionsFor = (role: string) => ({
   view_activity: role === "super_admin",
 });
 vi.mock("../../../components/workspace-shell", () => ({
-  useWorkspace: () => ({ user: { role: calls.role, permissions: permissionsFor(calls.role) }, refresh: calls.refresh }),
+  openCurrentTeam: calls.openTeam,
+  useWorkspace: () => ({ user: { role: calls.role, teams: calls.teamIds.map((id) => ({ id })), org: { id: "selected-team", is_personal: calls.isPersonal }, permissions: permissionsFor(calls.role) }, refresh: calls.refresh }),
 }));
 
 beforeEach(() => {
   vi.clearAllMocks();
+  window.history.replaceState(null, "", "/runs/original-run");
   calls.role = "developer";
+  calls.isPersonal = true;
+  calls.teamIds = ["selected-team"];
+  calls.switchTeam.mockResolvedValue({ team_id: "other-team" });
   calls.run.mockResolvedValue({
     id: "original-run",
     project_id: "project-1",
@@ -170,6 +186,43 @@ it("asks a Super admin for confirmation before creating a pull request", async (
   expect(screen.getByText(/create a pull request from ai-fix\/42 into main/)).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Confirm and raise PR" }));
   await waitFor(() => expect(calls.raisePullRequest).toHaveBeenCalledWith("original-run"));
+});
+
+it("blocks a shared-team PR until the published revision has been approved", async () => {
+  calls.role = "super_admin";
+  calls.isPersonal = false;
+  const run = await calls.run();
+  calls.run.mockResolvedValue({ ...run, status: "ready_for_test", branch: "feature/42", commit_sha: "published-sha" });
+  const pending = { revision: "published-sha", can_review: true, decision: null, items: [] };
+  calls.teamReview.mockResolvedValue(pending);
+  calls.decideReview.mockResolvedValue({
+    ...pending,
+    decision: { revision: "published-sha", decision: "approved", comment: null, reviewer_user_id: "admin", created_at: "2026-12-03T12:00:00Z" },
+  });
+  render(<TooltipProvider><RunDetailPage /></TooltipProvider>);
+  const publish = await screen.findByRole("button", { name: "Raise pull request" });
+  expect(publish).toBeDisabled();
+  fireEvent.click(await screen.findByRole("button", { name: "Approve changes" }));
+  await waitFor(() => expect(publish).toBeEnabled());
+  expect(calls.raisePullRequest).not.toHaveBeenCalled();
+  expect(calls.decideReview).toHaveBeenCalledWith("original-run", "published-sha", "approved", "");
+});
+
+it("rejects a notification link to a team the account cannot access before fetching a run", async () => {
+  window.history.replaceState(null, "", "/runs/original-run?team=removed-team");
+  render(<TooltipProvider><RunDetailPage /></TooltipProvider>);
+  expect(await screen.findByText(/no longer have access to the team/)).toBeInTheDocument();
+  expect(calls.run).not.toHaveBeenCalled();
+  expect(calls.switchTeam).not.toHaveBeenCalled();
+});
+
+it("switches to an accessible notification team before opening the run", async () => {
+  calls.teamIds = ["selected-team", "other-team"];
+  window.history.replaceState(null, "", "/runs/original-run?team=other-team");
+  render(<TooltipProvider><RunDetailPage /></TooltipProvider>);
+  await waitFor(() => expect(calls.openTeam).toHaveBeenCalledWith("/runs/original-run"));
+  expect(calls.switchTeam).toHaveBeenCalledWith("other-team");
+  expect(calls.run).not.toHaveBeenCalled();
 });
 
 it.each([false, true])("loads review feedback and confirms follow-up with existing-PR mode %s", async (updateExisting) => {
