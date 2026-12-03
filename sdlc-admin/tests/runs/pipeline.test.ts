@@ -16,7 +16,7 @@ import type { AuthenticatedUser } from "../../src/models.js";
 import { defaultPolicy } from "../../src/projects.js";
 import { git } from "../../src/repo.js";
 import { executeRun, verifyChange } from "../../src/runs/pipeline.js";
-import { cancelRun, getRun, startFix } from "../../src/runs/service.js";
+import { cancelRun, getRun, getRunDiff, pushPreparedRun, startFix } from "../../src/runs/service.js";
 import { RunWorkspace } from "../../src/runs/workspace.js";
 import type { SandboxDriver } from "../../src/sandbox/base.js";
 import { encryptSecret } from "../../src/secrets.js";
@@ -79,7 +79,7 @@ function fixtureProvider(fixedCode: string): ModelProvider {
         ],
         [{
           type: "tool_use" as const, id: "submit", name: "submit_fix",
-          input: { commit_title: "Correct addition operation", root_cause: "The fixture subtracted instead of adding.", summary: "Implement the requested behavior.", acceptance_criteria: [{ criterion: "2 + 3 = 5", how_met: "Correct implementation and regression test." }], regression_tests: ["calc.test.js"], test_instructions: "Run node --test." },
+          input: { commit_title: "Correct addition operation", root_cause: "The fixture subtracted instead of adding.", summary: "Implement the requested behavior.", acceptance_criteria: [{ criterion: "2 + 3 = 5", how_met: "Correct implementation and regression test.", implementation_paths: ["calc.js"], test_paths: ["calc.test.js"] }], regression_tests: ["calc.test.js"], test_instructions: "Run node --test." },
         }],
       ];
       return { content: calls[Math.min(step++, calls.length - 1)], stop_reason: "tool_use", usage: { input_tokens: 10, output_tokens: 5 } };
@@ -132,6 +132,11 @@ test("bugs, features and enhancements reach a real local Git branch after indepe
     assert.equal(run.model_id, "fixture-model");
     assert.ok(run.branch?.startsWith(kind === "bug" ? "bugfix/" : "feature/"));
     assert.ok(run.check_results.some((check) => check.name === "test" && check.status === "passed"));
+    assert.equal(run.requirements_evidence.items[0].status, "evidence_recorded");
+    const review = await getRunDiff(user.org_id, run.id);
+    assert.equal(review.available, true, "Published runs retain their bounded review snapshot");
+    assert.ok(review.diff?.files.find((file) => file.path === "calc.js")?.lines.some((line) => line.kind === "added" && line.text.includes("a + b")));
+    await assert.rejects(getRunDiff(randomUUID(), run.id), /Run not found/);
     assert.ok(sandboxes >= 2, "independent verification uses a fresh sandbox");
     assert.equal((await git(["--git-dir", remote, "show", `${run.branch}:calc.js`])).trim(), "export const add = (a, b) => a + b;");
   }
@@ -219,6 +224,71 @@ test("workers resolve the requester's user-model credentials instead of losing c
   assert.deepEqual(await modelCredentials(user.id, "copilot:fixture"), { copilotToken: "e2e-github-token" });
   assert.deepEqual(await modelCredentials(user.id, "oc:fixture"), {});
   await assert.rejects(modelCredentials(null, "copilot:fixture"), /requester is no longer available/);
+});
+
+test("project push restrictions prepare changes, and a revoked prepared-fix approver cannot publish", async () => {
+  await pool.query("UPDATE projects SET policy = $2 WHERE id = $1", [fixture.project_id, JSON.stringify({ push_roles: [] })]);
+  const started = await startFix(user, {
+    project_id: fixture.project_id, model: "fixture-model",
+    user_request: { title: "Restricted publication", kind: "bug", description: "Correct addition without bypassing project push policy." },
+  });
+  try {
+    await executeRun(started.run_id, await claimFixtureRun(started.run_id), {
+      repositoryAccess: async () => ({ remote }),
+      provider: fixtureProvider("export const add = (a, b) => a + b;\n"),
+      workspaceFactory: (directory, config, protectedPaths, runId, _driver, activity) =>
+        new RunWorkspace(directory, config, protectedPaths, runId, fixtureDriver(directory), activity),
+    });
+    const prepared = await getRun(user.org_id, started.run_id);
+    assert.equal(prepared.status, "prepared", prepared.error ?? "");
+    assert.equal(prepared.has_saved_fix, true);
+    assert.equal(prepared.branch, null);
+    await pool.query("UPDATE projects SET policy = '{}' WHERE id = $1", [fixture.project_id]);
+    await pushPreparedRun(user, prepared.id);
+    await pool.query("UPDATE team_memberships SET role = 'contributor' WHERE user_id = $1 AND org_id = $2", [user.id, user.org_id]);
+    let clones = 0;
+    await executeRun(prepared.id, await claimFixtureRun(prepared.id), {
+      repositoryAccess: async () => { clones++; return { remote }; },
+    });
+    const refused = await getRun(user.org_id, prepared.id);
+    assert.equal(refused.status, "failed");
+    assert.match(refused.error ?? "", /approver no longer has branch-push permission/);
+    assert.equal(clones, 0);
+  } finally {
+    await pool.query("UPDATE projects SET policy = '{}' WHERE id = $1", [fixture.project_id]);
+    await pool.query("UPDATE team_memberships SET role = 'super_admin' WHERE user_id = $1 AND org_id = $2", [user.id, user.org_id]);
+  }
+});
+
+test("publication rechecks a project push policy changed while the model was working", async () => {
+  const started = await startFix(user, {
+    project_id: fixture.project_id, model: "fixture-model",
+    user_request: { title: "Revoke publication in flight", kind: "bug", description: "Correct addition but do not publish after permission is removed." },
+  });
+  const provider = fixtureProvider("export const add = (a, b) => a + b;\n");
+  try {
+    await executeRun(started.run_id, await claimFixtureRun(started.run_id), {
+      repositoryAccess: async () => ({ remote }),
+      provider: {
+        ...provider,
+        async stream(turn) {
+          const result = await provider.stream(turn);
+          if (result.content.some((block) => block.type === "tool_use" && block.name === "submit_fix")) {
+            await pool.query("UPDATE projects SET policy = $2 WHERE id = $1", [fixture.project_id, JSON.stringify({ push_roles: [] })]);
+          }
+          return result;
+        },
+      },
+      workspaceFactory: (directory, config, protectedPaths, runId, _driver, activity) =>
+        new RunWorkspace(directory, config, protectedPaths, runId, fixtureDriver(directory), activity),
+    });
+    const run = await getRun(user.org_id, started.run_id);
+    assert.equal(run.status, "failed");
+    assert.match(run.error ?? "", /not allowed to push/);
+    assert.equal((await git(["--git-dir", remote, "for-each-ref", "--format=%(refname)", `refs/heads/${run.branch}`])).trim(), "");
+  } finally {
+    await pool.query("UPDATE projects SET policy = '{}' WHERE id = $1", [fixture.project_id]);
+  }
 });
 
 test("the chat platform tool queues direct requests with the selected model", async () => {

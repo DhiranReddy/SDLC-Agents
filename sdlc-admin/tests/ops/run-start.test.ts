@@ -53,6 +53,19 @@ after(async () => {
   await pool.end();
 });
 
+test("test seeding refuses an implicit database or a URL changed after configuration was imported", async () => {
+  const original = process.env.DATABASE_URL;
+  try {
+    delete process.env.DATABASE_URL;
+    await assert.rejects(seedE2E(), /explicit test DATABASE_URL/);
+    process.env.DATABASE_URL = "postgresql://test:test@127.0.0.1:1/must_not_connect";
+    await assert.rejects(seedE2E(), /explicit test DATABASE_URL/);
+  } finally {
+    if (original === undefined) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = original;
+  }
+});
+
 test("run, job, initial event, audit and notifications commit together", async () => {
   const failJob = async (kind: "fix_run" | "notify") => {
     await pool.query(`CREATE OR REPLACE FUNCTION ${functionName}() RETURNS trigger LANGUAGE plpgsql AS $$

@@ -18,16 +18,20 @@ test("API documents the full flow and rejects unauthenticated or invalid request
       "/auth/google/login", "/auth/github/login", "/auth/signup", "/auth/login", "/auth/providers", "/auth/refresh", "/auth/me",
       "/auth/verify-email", "/auth/verify-email/resend", "/auth/password/forgot", "/auth/password/reset", "/auth/password/change",
       "/connections/{provider}/authorize", "/connections/{provider}/repositories", "/connections/{provider}/branches",
+      "/connections/github-app",
       "/user-project-onboarding", "/list-onboarded-projects", "/project-ticket-integration", "/ticket-details",
       "/chat/sessions", "/chat/sessions/{session_id}/messages", "/chat/sessions/{session_id}/messages/stream",
       "/chat/sessions/{session_id}/attachments", "/chat/attachments/{attachment_id}",
       "/chat/sessions/{session_id}/plans/{message_id}/decision", "/chat/options",
-      "/runs/{run_id}/pull-request", "/runs/{run_id}/events/stream", "/notification-channels",
+      "/runs/{run_id}/pull-request", "/runs/{run_id}/events/stream", "/runs/{run_id}/retry", "/notification-channels",
+      "/runs/{run_id}/diff", "/recovery/runs", "/runs/{run_id}/recovery", "/runs/{run_id}/recover",
       "/team/members", "/team/members/{user_id}", "/team/invites", "/team/invites/lookup", "/team/invites/accept",
       "/team/invites/{invite_id}", "/team/audit",
       "/usage/summary", "/usage/budget",
       "/mcp-servers", "/mcp-servers/{server_id}", "/mcp-servers/{server_id}/test",
       "/webhooks/github", "/webhooks/azure-devops", "/mcp",
+      "/webhooks/azure-boards", "/webhooks/jira", "/projects/{project_id}/ticket-automation",
+      "/ticket-automation/proposals", "/ticket-automation/proposals/{proposal_id}/approve", "/ticket-automation/proposals/{proposal_id}/reject",
       "/projects/{project_id}/delivery-config", "/projects/{project_id}/delivery-actions",
       "/projects/{project_id}/delivery-actions/{action_id}/approve", "/projects/{project_id}/delivery-actions/{action_id}/refresh",
     ]) {
@@ -45,6 +49,9 @@ test("API documents the full flow and rejects unauthenticated or invalid request
 
     const anonymous = await app.inject({ method: "GET", url: "/list-onboarded-projects" });
     assert.equal(anonymous.statusCode, 401);
+    for (const url of ["/connections/github-app", "/ticket-automation/proposals", "/recovery/runs"]) {
+      assert.equal((await app.inject({ method: "GET", url })).statusCode, 401, `${url} must require authentication`);
+    }
     const anonymousRunStream = await app.inject({ method: "GET", url: "/runs/00000000-0000-4000-8000-000000000001/events/stream" });
     assert.equal(anonymousRunStream.statusCode, 401);
     const forged = await app.inject({ method: "GET", url: "/auth/me", headers: { authorization: "Bearer not-a-token" } });

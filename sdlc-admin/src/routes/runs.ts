@@ -2,9 +2,10 @@ import type { FastifyInstance } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
 import { authenticate, currentUser, requireRole } from "../auth/middleware.js";
-import { memberRoles, pullRequestRoles, pushRoles } from "../models.js";
-import { cancelRun, closePullRequest, getRun, listRunEvents, listRuns, pushPreparedRun, raisePullRequest, startFix } from "../runs/service.js";
+import { adminRoles, memberRoles, pullRequestRoles, pushRoles } from "../models.js";
+import { cancelRun, closePullRequest, getRun, getRunDiff, listRunEvents, listRuns, pushPreparedRun, raisePullRequest, retryRun, startFix } from "../runs/service.js";
 import { runStatus } from "../runs/events.js";
+import { listRecoveryRuns, recoveryHistory, stopAbandonedRun } from "../runs/recovery.js";
 import { userRequestKinds } from "../tickets/common.js";
 import { bearer, errorResponse } from "./auth.js";
 
@@ -69,13 +70,56 @@ const runOut = z.object({
   pr_raised_by_email: z.string().nullable(),
   pr_closed_by_email: z.string().nullable(),
   has_saved_fix: z.boolean(),
+  requirements_evidence: z.object({
+    truncated: z.boolean(),
+    items: z.array(z.object({
+      criterion: z.string(), status: z.enum(["unaddressed", "claimed", "evidence_recorded", "not_met"]),
+      explanation: z.string().nullable(), implementation_paths: z.array(z.string()), test_paths: z.array(z.string()),
+      test_check: z.enum(["passed", "failed", "not_run"]),
+    })),
+  }),
   created_at: z.string(),
   started_at: z.string().nullable(),
   finished_at: z.string().nullable(),
 });
 
+const recoveryRunOut = z.object({
+  id: z.string().uuid(), project_name: z.string(), title: z.string(), status: z.enum(runStatuses),
+  branch: z.string().nullable(), error: z.string().nullable(), last_error: z.string().nullable(),
+  created_at: z.string(), last_progress_at: z.string(), stale: z.boolean(), has_live_job: z.boolean(), can_stop: z.boolean(),
+  job_id: z.number().nullable(), job_status: z.enum(["queued", "running", "done", "dead"]).nullable(), attempts: z.number().nullable(),
+});
+
 export async function runRoutes(fastify: FastifyInstance): Promise<void> {
   const app = fastify.withTypeProvider<ZodTypeProvider>();
+
+  app.get("/recovery/runs", {
+    preHandler: requireRole(adminRoles),
+    schema: {
+      tags: [TAG], summary: "Team-scoped worker recovery dashboard", security: bearer,
+      querystring: z.object({ limit: z.coerce.number().int().min(1).max(100).default(50), offset: z.coerce.number().int().min(0).default(0) }),
+      response: { 200: z.object({ items: z.array(recoveryRunOut) }), 403: errorResponse },
+    },
+  }, async (request) => ({ items: await listRecoveryRuns(currentUser(request), request.query.limit, request.query.offset) }));
+
+  app.get("/runs/:run_id/recovery", {
+    preHandler: requireRole(adminRoles),
+    schema: {
+      tags: [TAG], summary: "Persisted job attempt and recovery history", security: bearer, params: runParams,
+      response: { 200: z.object({ items: z.array(z.object({
+        id: z.number(), job_id: z.number().nullable(), event: z.string(), message: z.string(), created_at: z.string(),
+      })) }), 403: errorResponse, 404: errorResponse },
+    },
+  }, async (request) => ({ items: await recoveryHistory(currentUser(request), request.params.run_id) }));
+
+  app.post("/runs/:run_id/recover", {
+    preHandler: requireRole(adminRoles),
+    schema: {
+      tags: [TAG], summary: "Stop an abandoned run without replaying work", security: bearer, params: runParams,
+      body: z.object({ approved: z.boolean(), expected_status: z.enum(runStatuses) }),
+      response: { 200: z.object({ run_id: z.string().uuid(), status: z.literal("failed") }), 403: errorResponse, 404: errorResponse, 409: errorResponse },
+    },
+  }, async (request) => stopAbandonedRun(currentUser(request), request.params.run_id, request.body));
 
   app.get("/runs", {
     preHandler: authenticate,
@@ -139,6 +183,41 @@ export async function runRoutes(fastify: FastifyInstance): Promise<void> {
     schema: { tags: [TAG], summary: "Run detail: status, branch, changes, checks, summary", security: bearer, params: runParams, response: { 200: runOut, 404: errorResponse } },
   }, async (request) => getRun(currentUser(request).org_id, request.params.run_id));
 
+  app.get("/runs/:run_id/diff", {
+    preHandler: authenticate,
+    schema: {
+      tags: [TAG], summary: "Bounded, redacted review snapshot of a run's verified or attempted changes", security: bearer, params: runParams,
+      response: { 200: z.object({
+        available: z.boolean(),
+        diff: z.object({
+          truncated: z.boolean(),
+          files: z.array(z.object({
+            path: z.string(), previous_path: z.string().nullable(), binary: z.boolean(),
+            lines: z.array(z.object({
+              kind: z.enum(["context", "added", "removed", "hunk"]), old_line: z.number().nullable(), new_line: z.number().nullable(), text: z.string(),
+            })),
+          })),
+        }).nullable(),
+      }), 404: errorResponse },
+    },
+  }, async (request) => getRunDiff(currentUser(request).org_id, request.params.run_id));
+
+  app.post("/runs/:run_id/retry", {
+    preHandler: requireRole(memberRoles),
+    schema: {
+      tags: [TAG],
+      summary: "Retry failed, cancelled or awaiting-input work with its original model and requirements",
+      description: "Requires explicit approval. Starts a separate branch, never updates an existing PR. Ticket work is re-read. Omitting instructions preserves previous guidance; an empty string clears it. Awaiting-input runs require an answer.",
+      security: bearer,
+      params: runParams,
+      body: z.object({ approved: z.boolean(), instructions: z.string().max(8000).optional() }),
+      response: {
+        202: z.object({ run_id: z.string().uuid(), source_run_id: z.string().uuid(), project: z.string(), ticket_id: z.string(), ticket_title: z.string(), base_branch: z.string() }),
+        400: errorResponse, 402: errorResponse, 403: errorResponse, 404: errorResponse, 409: errorResponse, 412: errorResponse, 429: errorResponse,
+      },
+    },
+  }, async (request, reply) => reply.code(202).send(await retryRun(currentUser(request), request.params.run_id, request.body)));
+
   app.get("/runs/:run_id/events", {
     preHandler: authenticate,
     schema: {
@@ -188,9 +267,11 @@ export async function runRoutes(fastify: FastifyInstance): Promise<void> {
         }
         const status = await runStatus(runId);
         if (status && !["queued", "cloning", "preparing", "fixing", "verifying", "pushing"].includes(status)) {
+          if (events.length) continue;
           reply.raw.write(`event: complete\ndata: ${JSON.stringify({ status })}\n\n`);
           break;
         }
+        if (events.length === 500) continue;
       } catch (error) {
         request.log.warn({ err: error, run_id: runId }, "run event stream poll failed");
       }

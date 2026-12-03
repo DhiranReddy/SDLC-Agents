@@ -21,7 +21,7 @@ test("the platform MCP server covers setup, tickets, fixes and notifications, an
     assert.deepEqual(toolbox.tools.map((tool) => tool.name).sort(), [
       "add_notification_channel", "cancel_fix", "close_pull_request", "connect_account", "connect_ticket_system", "get_project", "get_run_status",
       "get_ticket", "list_connections", "list_my_runs", "list_notification_channels", "list_projects", "list_repositories",
-      "onboard_project", "propose_plan", "push_prepared_fix", "raise_pull_request", "start_fix", "test_notification_channel",
+      "onboard_project", "propose_plan", "push_prepared_fix", "raise_pull_request", "retry_fix", "start_fix", "test_notification_channel",
     ]);
     const runId = "00000000-0000-4000-8000-000000000001";
     for (const [tool, args] of [

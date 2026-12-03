@@ -13,7 +13,7 @@ import { channelKinds } from "../../notifications/senders.js";
 import { createChannel, listChannels, testChannel } from "../../notifications/service.js";
 import { connectTicketSystem, findProjectByName, getProjectSummary, listProjects, onboardProject } from "../../projects.js";
 import { activeStatuses } from "../../runs/events.js";
-import { cancelRun, closePullRequest, getRun, listRuns, pushPreparedRun, startFix } from "../../runs/service.js";
+import { cancelRun, closePullRequest, getRun, listRuns, pushPreparedRun, retryRun, startFix } from "../../runs/service.js";
 import { providers } from "../../scm/repository-url.js";
 import { ticketProviders, userRequestKinds } from "../../tickets/common.js";
 import { fetchTicket, getStoredTicket, ticketBrief } from "../../tickets/service.js";
@@ -50,6 +50,12 @@ async function latestRunId(context: ChatContext, runId?: string): Promise<string
     ? { chat_session_id: context.session_id, limit: 1 }
     : { requested_by_id: context.user.id, limit: 1 });
   return runs[0]?.id ?? null;
+}
+
+async function hasPendingPlan(sessionId: string | null): Promise<boolean> {
+  if (!sessionId) return false;
+  const pending = await pool.query("SELECT 1 FROM chat_messages WHERE session_id = $1 AND kind = 'plan' AND data->>'status' = 'pending'", [sessionId]);
+  return Boolean(pending.rowCount);
 }
 
 const branchName = z.string().trim().min(1).max(255).refine(isSafeBranchName, { message: "invalid git branch name" });
@@ -236,10 +242,7 @@ export function platformServer(context: ChatContext): McpServer {
   }) => {
     requireRole(user, memberRoles);
     if (ticket_id && user_request) return fail("Choose either ticket_id or user_request, not both");
-    if (context.session_id) {
-      const pending = await pool.query("SELECT 1 FROM chat_messages WHERE session_id = $1 AND kind = 'plan' AND data->>'status' = 'pending'", [context.session_id]);
-      if (pending.rowCount) return fail("A proposed plan is waiting for the user's decision; ask them to approve it (or request changes) first");
-    }
+    if (await hasPendingPlan(context.session_id)) return fail("A proposed plan is waiting for the user's decision; ask them to approve it (or request changes) first");
     const project = await findProjectByName(user.org_id, project_name);
     let ticketId: string | undefined = ticket_id?.replace(/^#/, "");
     if (!ticketId && !user_request) {
@@ -254,6 +257,28 @@ export function platformServer(context: ChatContext): McpServer {
       await pool.query("UPDATE chat_sessions SET project_id = $2, updated_at = now() WHERE id = $1", [context.session_id, project.id]);
     }
     return okJson({ ...started, note: "The fix runs in the background; use get_run_status to follow it." });
+  }));
+
+  server.registerTool("retry_fix", {
+    description: "Starts a new run for failed, cancelled or awaiting-input work, retaining the original model, requirements and guidance. Only call when the user explicitly requests retry or answers the run's clarification question. Pass their answer or extra guidance as instructions; it is appended to the original instructions. Starts a separate branch, never updates an existing PR; a branch may already exist from the earlier run.",
+    inputSchema: {
+      run_id: z.string().uuid().optional(),
+      approved: z.boolean().describe("True only after the user explicitly asks to retry or supplies the requested clarification"),
+      instructions: z.string().trim().min(1).max(8000).optional(),
+    },
+  }, guarded(async ({ run_id, approved, instructions }: { run_id?: string; approved: boolean; instructions?: string }) => {
+    requireRole(user, memberRoles);
+    if (await hasPendingPlan(context.session_id)) return fail("A proposed plan is waiting for the user's decision; ask them to approve it (or request changes) first");
+    const id = await latestRunId(context, run_id);
+    if (!id) return fail("No fix has been started yet");
+    const previous = await getRun(user.org_id, id);
+    const guidance = instructions === undefined ? undefined
+      : [previous.instructions, `Additional guidance:\n${instructions}`].filter(Boolean).join("\n\n");
+    const result = await retryRun(user, id, { approved, instructions: guidance }, context.session_id);
+    if (context.session_id) {
+      await pool.query("UPDATE chat_sessions SET project_id = $2, updated_at = now() WHERE id = $1", [context.session_id, previous.project_id]);
+    }
+    return okJson({ ...result, note: "A new run is queued with the original model and requirements. Use get_run_status to follow it." });
   }));
 
   server.registerTool("get_run_status", {

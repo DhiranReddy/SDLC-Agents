@@ -22,6 +22,7 @@ import { allowedOrigins, corsProblems, registerSecurityHeaders } from "./securit
 import { authRoutes } from "./routes/auth.js";
 import { chatRoutes } from "./routes/chat.js";
 import { connectionRoutes } from "./routes/connections.js";
+import { githubAppRoutes } from "./routes/github-app.js";
 import { modelConnectionRoutes } from "./routes/model-connections.js";
 import { healthRoutes } from "./routes/health.js";
 import { lifecycleRoutes } from "./routes/lifecycle.js";
@@ -32,6 +33,7 @@ import { notificationRoutes } from "./routes/notifications.js";
 import { projectRoutes } from "./routes/projects.js";
 import { runRoutes } from "./routes/runs.js";
 import { teamRoutes } from "./routes/team.js";
+import { ticketAutomationRoutes } from "./routes/ticket-automation.js";
 import { usageRoutes } from "./routes/usage.js";
 import { webhookRoutes } from "./routes/webhooks.js";
 // Registers the fix_run and notify job handlers.
@@ -113,6 +115,7 @@ export function buildApp() {
   app.register(healthRoutes);
   app.register(authRoutes);
   app.register(connectionRoutes);
+  app.register(githubAppRoutes);
   app.register(modelConnectionRoutes);
   app.register(projectRoutes);
   app.register(chatRoutes);
@@ -121,6 +124,7 @@ export function buildApp() {
   app.register(deliveryRoutes);
   app.register(notificationRoutes);
   app.register(webhookRoutes);
+  app.register(ticketAutomationRoutes);
   app.register(mcpRoutes);
   app.register(teamRoutes);
   app.register(usageRoutes);

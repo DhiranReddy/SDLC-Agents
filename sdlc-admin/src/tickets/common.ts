@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { AppError } from "../errors.js";
 import { send, type FetchLike } from "../http.js";
 
@@ -63,6 +64,27 @@ export interface UserRequestDetails extends Omit<TicketDetails, "provider"> {
 }
 
 export type WorkItemDetails = TicketDetails | UserRequestDetails;
+
+function stable(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stable).join(",")}]`;
+  if (value && typeof value === "object") {
+    return `{${Object.entries(value as Record<string, unknown>)
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([key, item]) => `${JSON.stringify(key)}:${stable(item)}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+export function ticketFingerprint(ticket: TicketDetails): string {
+  return createHash("sha256").update(stable(ticket)).digest("hex");
+}
+
+export class TicketSnapshotChangedError extends AppError {
+  constructor(readonly ticket: TicketDetails) {
+    super(409, "Ticket content changed after approval review; the proposal is stale and must be reviewed again");
+  }
+}
 
 export function createUserRequestDetails(request: UserRequest, id: string): UserRequestDetails {
   return {

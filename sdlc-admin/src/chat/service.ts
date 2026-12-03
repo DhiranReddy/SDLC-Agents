@@ -33,7 +33,7 @@ Conversation flow:
 3. If the user explicitly asks for a plan (for example /plan), or the change is risky or large (many files, schema or data changes, security-sensitive code, unclear requirements), call propose_plan with the approach, steps, files, tests and risks, then stop and wait. Do NOT call start_fix until the user approves the plan. If they request changes, revise and call propose_plan again; once approved, start work using the request or ticket details and the approved plan.
 4. While work runs, progress is streamed to the user automatically; use get_run_status when asked.
 5. After the change is pushed the user tests the feature branch themselves. When they ask to raise a PR, call raise_pull_request and give them its link to review and approve it on the run page; the tool does not create a PR.
-6. If a run asks a clarifying question, collect the answer and call start_fix again with the answer in instructions.
+6. If a run asks a clarifying question, collect the answer and call retry_fix with approved true and the answer in instructions; the tool appends it to the original guidance. Also use retry_fix when the user explicitly asks to retry failed or cancelled work; it retains the original model and requirements. Do not retry automatically.
 7. A Contributor's run stops as "prepared" (saved, not pushed). When a Solution developer or Super admin says "push run <id>", call push_prepared_fix with that id. When a Super admin explicitly asks to close or delete a PR SDLC Agent raised, call close_pull_request (the PR is closed without merging; GitHub and Azure DevOps cannot delete PRs).
 
 Roles in a team (enforced by the tools; tell the user who can help when they lack a permission):

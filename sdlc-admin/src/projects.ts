@@ -1,6 +1,7 @@
 import { audit } from "./audit.js";
 import { settings } from "./config.js";
 import { getAccessToken, getUserConnection } from "./connections/service.js";
+import { getInstallation, repositoryAppToken } from "./connections/github-app.js";
 import { pool, type Queryable } from "./db.js";
 import { AppError, badRequest, conflict, forbidden, notFound } from "./errors.js";
 import type { FetchLike } from "./http.js";
@@ -69,6 +70,8 @@ export interface RepositoryRow {
   name: string;
   branches: string[];
   connection_id: string | null;
+  org_id: string;
+  scm_auth_mode: "oauth" | "github_app";
 }
 
 export interface IntegrationRow {
@@ -98,8 +101,9 @@ export async function onboardProject(user: AuthenticatedUser, input: OnboardInpu
   );
   if (existing.rowCount) throw conflict(`A project named "${name}" or the repository ${ref.url} is already onboarded`);
 
-  const connection = await getUserConnection(user.id, input.provider);
-  const { token } = await getAccessToken(connection.id, fetchImpl);
+  const useApp = ref.provider === "github" && Boolean(await getInstallation(user.org_id));
+  const connection = useApp ? null : await getUserConnection(user.id, input.provider);
+  const token = useApp ? await repositoryAppToken(user.org_id, ref, fetchImpl) : (await getAccessToken(connection!.id, fetchImpl)).token;
   const scm = createScmClient(ref, token, fetchImpl);
   await scm.getRepository();
   const shas = await Promise.all(input.branches.map(async (branch) => ({ branch, sha: await scm.getBranchSha(branch) })));
@@ -115,12 +119,12 @@ export async function onboardProject(user: AuthenticatedUser, input: OnboardInpu
        INSERT INTO projects (org_id, name, description, default_branch, run_config, policy, created_by_id)
        VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id, created_at
      ), repo AS (
-       INSERT INTO repositories (org_id, project_id, provider, url, owner, azure_project, name, branches, connection_id)
-       SELECT $1, id, $8, $9, $10, $11, $12, $13, $14 FROM project
+       INSERT INTO repositories (org_id, project_id, provider, url, owner, azure_project, name, branches, connection_id, scm_auth_mode)
+       SELECT $1, id, $8, $9, $10, $11, $12, $13, $14, $15 FROM project
      )
      SELECT id, created_at FROM project`,
     [user.org_id, name, input.description?.trim() || null, defaultBranch, JSON.stringify(runConfig), JSON.stringify(policy), user.id,
-      ref.provider, ref.url, ref.owner, ref.azure_project, ref.name, input.branches, connection.id],
+      ref.provider, ref.url, ref.owner, ref.azure_project, ref.name, input.branches, connection?.id ?? null, useApp ? "github_app" : "oauth"],
   ).catch((error: unknown) => {
     if ((error as { code?: string }).code === "23505") throw conflict(`"${name}" or ${ref.url} is already onboarded`);
     throw error;
@@ -334,8 +338,10 @@ export async function ticketClientFor(integration: IntegrationRow, fetchImpl?: F
 }
 
 export async function scmClientFor(repository: RepositoryRow, fetchImpl?: FetchLike): Promise<{ client: ScmClient; ref: RepositoryRef; token: string }> {
-  const { token } = await getAccessToken(repository.connection_id, fetchImpl);
   const ref = repositoryRef(repository);
+  const token = repository.scm_auth_mode === "github_app"
+    ? await repositoryAppToken(repository.org_id, ref, fetchImpl)
+    : (await getAccessToken(repository.connection_id, fetchImpl)).token;
   return { client: createScmClient(ref, token, fetchImpl), ref, token };
 }
 
@@ -350,7 +356,7 @@ export async function loadProject(projectId: string, db: Queryable = pool): Prom
   );
   if (!project.rows[0]) throw notFound("Project not found");
   const repository = await db.query<RepositoryRow>(
-    "SELECT id, provider, url, owner, azure_project, name, branches, connection_id FROM repositories WHERE project_id = $1",
+    "SELECT id, org_id, provider, url, owner, azure_project, name, branches, connection_id, scm_auth_mode FROM repositories WHERE project_id = $1",
     [projectId],
   );
   if (!repository.rows[0]) throw new AppError(500, "Project has no repository");

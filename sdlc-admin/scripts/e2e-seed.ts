@@ -4,7 +4,7 @@
 //   npm run e2e:seed --workspace sdlc-admin
 //
 // Environment: E2E_EMAIL, E2E_PASSWORD, E2E_PROJECT, E2E_BOARDS_URL (the fake Azure Boards server, sdlc-ui/e2e/fake-boards.mjs),
-// plus the DATABASE_URL / SECURITY_ENCRYPTION_KEY (or config/config.yaml) shared with the API under test.
+// plus an explicit test DATABASE_URL set before imports; never defaults to the application's configured database.
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { settings } from "../src/config.js";
@@ -34,6 +34,9 @@ export interface SeedResult {
 
 export async function seedE2E(env: NodeJS.ProcessEnv = process.env): Promise<SeedResult> {
   if (settings.ENVIRONMENT === "production" || env.NODE_ENV === "production") throw new Error("Refusing to seed end-to-end test data in production");
+  if (!process.env.DATABASE_URL || new URL(process.env.DATABASE_URL).toString() !== new URL(settings.DATABASE_URL).toString()) {
+    throw new Error("Seeding requires an explicit test DATABASE_URL set before importing the application. The configured application database is never an implicit test target.");
+  }
   const email = (env.E2E_EMAIL ?? E2E_DEFAULTS.email).trim().toLowerCase();
   const password = env.E2E_PASSWORD ?? E2E_DEFAULTS.password;
   const projectName = env.E2E_PROJECT ?? E2E_DEFAULTS.project;
