@@ -40,6 +40,7 @@ async function checkAccessibility(page: Page) {
 }
 
 test("sign in, skip onboarding, chat, start a fix run and open it", async ({ page }) => {
+  const greeting = `Hello from the e2e suite ${test.info().retry}`;
   await test.step("sign in with email and password", async () => {
     await signIn(page);
   });
@@ -51,24 +52,25 @@ test("sign in, skip onboarding, chat, start a fix run and open it", async ({ pag
   });
 
   await test.step("send a message and receive a streamed reply", async () => {
-    const response = await send(page, "Hello from the e2e suite");
+    const response = await send(page, greeting);
     expect(response.status()).toBe(200);
     expect(response.headers()["content-type"]).toContain("text/event-stream");
     const body = await response.text();
     expect(body).toContain("event: delta");
     expect(body).toContain("event: done");
-    await expect(page.getByText("Echo: Hello from the e2e suite", { exact: true })).toBeVisible();
+    await expect(page.getByText(`Echo: ${greeting}`, { exact: true })).toBeVisible();
     await checkAccessibility(page);
   });
 
   await test.step("pin the conversation and retain it after a reload", async () => {
     const conversations = page.getByRole("navigation", { name: "Conversations" });
-    await conversations.getByRole("button", { name: /^Options for/ }).first().click();
+    const conversation = conversations.locator('button[aria-current="true"]').locator("..");
+    await conversation.getByRole("button", { name: /^Options for/ }).click();
     await page.getByRole("menuitem", { name: "Pin conversation" }).click();
-    await expect(conversations.getByLabel("Pinned")).toBeVisible();
+    await expect(conversation.getByLabel("Pinned")).toBeVisible();
     await page.reload();
-    await expect(conversations.getByLabel("Pinned")).toBeVisible();
-    await expect(page.getByText("Echo: Hello from the e2e suite", { exact: true })).toBeVisible();
+    await expect(conversation.getByLabel("Pinned")).toBeVisible();
+    await expect(page.getByText(`Echo: ${greeting}`, { exact: true })).toBeVisible();
   });
 
   let runId = "";
@@ -79,6 +81,7 @@ test("sign in, skip onboarding, chat, start a fix run and open it", async ({ pag
     // Skip the screen-reader announcement of the same reply.
     const reply = page.locator("p:not([role=status])").filter({ hasText: /Tool start_fix finished/ });
     await expect(reply).toBeVisible();
+    await expect(reply).toContainText(UUID);
     runId = UUID.exec((await reply.textContent()) ?? "")?.[0] ?? "";
     expect(runId, "the start_fix result includes the run id").not.toBe("");
   });
@@ -96,6 +99,78 @@ test("sign in, skip onboarding, chat, start a fix run and open it", async ({ pag
     await expect(page.getByText("No activity matches your filter.")).toBeVisible();
     await checkAccessibility(page);
   });
+
+  await test.step("review requirements and a bounded line-level diff", async () => {
+    await expect(page.getByText("Requirements checklist", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Load diff", exact: true }).click();
+    await expect(page.getByText(/No diff snapshot is available yet/)).toBeVisible();
+    // The disabled worker creates no code. Inject only the display snapshot; API persistence is covered by pipeline tests.
+    await page.route(`${e2e.apiURL}/runs/${runId}/diff`, async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({ response, json: { available: true, diff: { truncated: true, files: [{
+        path: "src/greeting.ts", previous_path: null, binary: false,
+        lines: [
+          { kind: "hunk", old_line: null, new_line: null, text: "@@ -1 +1 @@" },
+          { kind: "removed", old_line: 1, new_line: null, text: 'return "Wrong name";' },
+          { kind: "added", old_line: null, new_line: 1, text: 'return "Hello, visitor";' },
+        ],
+      }] } } });
+    });
+    await page.getByRole("button", { name: "Refresh diff", exact: true }).click();
+    await expect(page.getByText(/This diff is truncated/)).toBeVisible();
+    await page.getByText("src/greeting.ts", { exact: true }).click();
+    await expect(page.getByRole("table", { name: "Changed lines in src/greeting.ts" })).toContainText('return "Hello, visitor";');
+    await checkAccessibility(page);
+  });
+
+  await test.step("explicitly retry the run with guidance and retain its original model", async () => {
+    const token = await page.evaluate(() => localStorage.getItem("sdlc.access_token"));
+    expect(token).not.toBeNull();
+    const headers = { authorization: `Bearer ${token}` };
+    const sourceResponse = await page.request.get(`${e2e.apiURL}/runs/${runId}`, { headers });
+    expect(sourceResponse.status()).toBe(200);
+    const source = await sourceResponse.json() as { status: string; model_id: string | null };
+    if (["queued", "cloning", "preparing", "fixing", "verifying", "pushing"].includes(source.status)) {
+      const cancellation = await page.request.post(`${e2e.apiURL}/runs/${runId}/cancel`, { headers });
+      expect([200, 409]).toContain(cancellation.status());
+    }
+    await page.reload();
+    await page.getByRole("button", { name: "Retry with guidance" }).click();
+    await expect(page.getByRole("dialog")).toContainText("The original model is retained");
+    await checkAccessibility(page);
+    await page.getByLabel("Guidance for the agent").fill("Preserve the greeting contract and add a regression test.");
+    const retriedResponse = page.waitForResponse((response) =>
+      response.url().endsWith(`/runs/${runId}/retry`) && response.request().method() === "POST",
+    );
+    await page.getByRole("button", { name: "Start new run", exact: true }).click();
+    const response = await retriedResponse;
+    expect(response.status()).toBe(202);
+    const retried = await response.json() as { run_id: string; source_run_id: string };
+    expect(retried.source_run_id).toBe(runId);
+    await expect(page).toHaveURL(new RegExp(`/runs/${retried.run_id}$`));
+    const detail = await page.request.get(`${e2e.apiURL}/runs/${retried.run_id}`, { headers });
+    expect(detail.status()).toBe(200);
+    expect((await detail.json() as { model_id: string | null }).model_id).toBe(source.model_id);
+    await expect(page.getByRole("heading", { name: "Greeting shows the wrong name (#101)", level: 1 })).toBeVisible();
+    const cancellation = await page.request.post(`${e2e.apiURL}/runs/${retried.run_id}/cancel`, { headers });
+    expect([200, 409]).toContain(cancellation.status());
+  });
+});
+
+test("open approval, recovery and GitHub App administration entry points", async ({ page }) => {
+  await signIn(page);
+  await page.goto("/approvals");
+  await expect(page.getByRole("heading", { level: 1, name: "Ticket proposals" })).toBeVisible();
+  await checkAccessibility(page);
+  await page.goto("/recovery");
+  await expect(page.getByRole("heading", { level: 1, name: "Worker recovery" })).toBeVisible();
+  await page.getByRole("button", { name: "Load job history" }).first().click();
+  await expect(page.getByText("Job queued", { exact: true }).first()).toBeVisible();
+  await expect(page.getByRole("button", { name: "Stop abandoned run" })).toHaveCount(0);
+  await checkAccessibility(page);
+  await page.goto("/integrations");
+  await expect(page.getByText(/GitHub App repository access/)).toBeVisible();
+  await checkAccessibility(page);
 });
 
 test("record release and linked operational evidence through the project lifecycle page", async ({ page }) => {

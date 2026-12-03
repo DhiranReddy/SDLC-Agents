@@ -14,6 +14,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { api, type Role } from "@/lib/api";
 import { Page, PageHeader } from "../../../components/ui";
 import { useWorkspace } from "../../../components/workspace-shell";
+import { TicketAutomationSettings } from "../../../components/ticket-automation-settings";
 
 const roles: Array<{ value: Role; label: string }> = [
   { value: "super_admin", label: "Super admin" },
@@ -183,6 +184,7 @@ export default function ProjectSettingsPage() {
           </Button>
         </div>
       </form>
+      <TicketAutomationSettings projectId={project.id} projectName={project.name} />
     </Page>
   );
 }

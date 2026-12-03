@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import RunDetailPage from "./page";
@@ -7,6 +7,8 @@ const calls = vi.hoisted(() => ({
   run: vi.fn(),
   events: vi.fn(),
   startRun: vi.fn(),
+  retryRun: vi.fn(),
+  streamRunEvents: vi.fn(),
   raisePullRequest: vi.fn(),
   pullRequestFeedback: vi.fn(),
   followUpRun: vi.fn(),
@@ -24,6 +26,8 @@ vi.mock("@/lib/api", () => ({
   api: {
     run: calls.run,
     startRun: calls.startRun,
+    retryRun: calls.retryRun,
+    streamRunEvents: calls.streamRunEvents,
     raisePullRequest: calls.raisePullRequest,
     pullRequestFeedback: calls.pullRequestFeedback,
     followUpRun: calls.followUpRun,
@@ -64,6 +68,8 @@ beforeEach(() => {
   calls.events.mockResolvedValue([]);
   calls.refresh.mockResolvedValue(undefined);
   calls.startRun.mockResolvedValue({ run_id: "new-run" });
+  calls.retryRun.mockResolvedValue({ run_id: "new-run" });
+  calls.streamRunEvents.mockImplementation(() => new Promise(() => {}));
   calls.raisePullRequest.mockResolvedValue({ pr_url: "https://example.test/pr/1" });
   calls.pullRequestFeedback.mockResolvedValue({ items: [] });
   calls.followUpRun.mockResolvedValue({ run_id: "follow-up-run", review_feedback_count: 1 });
@@ -80,13 +86,22 @@ it("starts the confirmed retry for the same project and ticket and navigates to 
   fireEvent.change(screen.getByRole("textbox", { name: "Guidance for the agent" }), { target: { value: "Original guidance plus tests" } });
   fireEvent.click(screen.getByRole("button", { name: "Start new run" }));
   await waitFor(() =>
-    expect(calls.startRun).toHaveBeenCalledWith({
-      project_id: "project-1",
-      ticket_id: "42",
-      instructions: "Original guidance plus tests",
-    }),
+    expect(calls.retryRun).toHaveBeenCalledWith("original-run", "Original guidance plus tests"),
   );
+  expect(calls.startRun).not.toHaveBeenCalled();
   expect(calls.push).toHaveBeenCalledWith("/runs/new-run");
+});
+
+it("offers an explicit answer-and-retry flow for runs awaiting clarification", async () => {
+  const run = await calls.run();
+  calls.run.mockResolvedValue({ ...run, status: "needs_input", summary: "Should inactive users retain access?" });
+  render(<TooltipProvider><RunDetailPage /></TooltipProvider>);
+  fireEvent.click(await screen.findByRole("button", { name: "Answer and retry" }));
+  expect(screen.getAllByText(/Should inactive users retain access/).length).toBeGreaterThan(0);
+  expect(calls.retryRun).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByRole("textbox", { name: "Guidance for the agent" }), { target: { value: "Inactive users must lose access. Keep the existing API." } });
+  fireEvent.click(screen.getByRole("button", { name: "Start new run" }));
+  await waitFor(() => expect(calls.retryRun).toHaveBeenCalledWith("original-run", "Inactive users must lose access. Keep the existing API."));
 });
 
 it("shows the persisted worker model when present", async () => {
@@ -99,6 +114,25 @@ it("shows the persisted worker model when present", async () => {
   );
   expect(await screen.findByText("oc:review-model")).toBeInTheDocument();
   expect(screen.getByText("Model")).toBeInTheDocument();
+});
+
+it("reloads the full timeline when polling observes a terminal status before SSE completion", async () => {
+  const run = await calls.run();
+  calls.run.mockResolvedValue({ ...run, status: "fixing" });
+  vi.useFakeTimers();
+  try {
+    await act(async () => {
+      render(<TooltipProvider><RunDetailPage /></TooltipProvider>);
+    });
+    expect(calls.events).toHaveBeenCalledTimes(1);
+    calls.run.mockResolvedValue({ ...run, status: "failed" });
+    calls.events.mockResolvedValue([{ id: 9, step: "failed", level: "error", message: "Final verification failed", created_at: "2026-12-03T00:00:00Z" }]);
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(calls.events).toHaveBeenCalledTimes(2);
+    expect(screen.getByText("Final verification failed")).toBeInTheDocument();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("offers retry to a Contributor too, since every role can start fixes", async () => {

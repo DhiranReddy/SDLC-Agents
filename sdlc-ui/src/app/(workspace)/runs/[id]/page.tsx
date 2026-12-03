@@ -58,6 +58,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { RunDetailSkeleton } from "../../../components/page-skeletons";
 import { RetryRunDialog } from "../../../components/retry-run-dialog";
+import { RequirementsReview, RunDiffReview } from "../../../components/run-review";
 import { Eyebrow, IconTile, isActiveRun, Page, RunBadge, runStatusLabel } from "../../../components/ui";
 import { useWorkspace } from "../../../components/workspace-shell";
 
@@ -156,7 +157,7 @@ function RunDetail({ id }: { id: string }) {
       try {
         const detail = await api.run(id);
         setRun(detail);
-        if (includeTimeline) {
+        if (includeTimeline || !isActiveRun(detail.status)) {
           const timeline = await allRunEvents(id);
           setEvents(timeline);
           eventCursor.current = timeline.at(-1)?.id ?? 0;
@@ -200,7 +201,7 @@ function RunDetail({ id }: { id: string }) {
             controller.signal,
           );
           if (complete) {
-            await load(false);
+            await load();
             return;
           }
         } catch (reason) {
@@ -396,28 +397,15 @@ function RunDetail({ id }: { id: string }) {
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {run.status === "failed" && permissions.start_fix && (
+          {["failed", "cancelled", "needs_input"].includes(run.status) && permissions.start_fix && (
             <RetryRunDialog
               key={run.id}
               workTitle={run.ticket.title}
               isUserRequest={run.ticket.source === "user_request"}
               instructions={run.instructions}
+              clarification={run.status === "needs_input" ? run.summary ?? "Provide the missing information before starting again." : undefined}
               onRetry={async (instructions) => {
-                const criteria = run.ticket.acceptance_criteria?.split("\n").filter((line) => line.trim()) ?? [];
-                const started = await api.startRun(
-                  run.ticket.source === "user_request" && run.ticket.request
-                    ? {
-                        project_id: run.project_id,
-                        user_request: {
-                          title: run.ticket.title,
-                          description: run.ticket.request.description,
-                          kind: run.ticket.request.kind,
-                          ...(criteria.length ? { acceptance_criteria: criteria } : {}),
-                        },
-                        instructions,
-                      }
-                    : { project_id: run.project_id, ticket_id: run.ticket.id, instructions },
-                );
+                const started = await api.retryRun(run.id, instructions);
                 router.push(`/runs/${started.run_id}`);
                 void refresh().catch(() => toast.error("Run started, but the workspace could not be refreshed."));
               }}
@@ -701,6 +689,9 @@ function RunDetail({ id }: { id: string }) {
               {run.ticket.acceptance_criteria && <Callout label="Acceptance criteria">{run.ticket.acceptance_criteria}</Callout>}
             </div>
           </SectionCard>
+
+          <RequirementsReview run={run} />
+          <RunDiffReview key={`${run.id}:${run.status}`} runId={run.id} />
 
           <SectionCard
             title="Verification checks"

@@ -11,6 +11,7 @@ import {
   Cable,
   ChartColumn,
   Check,
+  ClipboardCheck,
   ChevronsUpDown,
   CircleAlert,
   CircleHelp,
@@ -100,6 +101,7 @@ const navigation = [
   { href: "/workspace", label: "Overview", icon: LayoutDashboard },
   { href: "/projects", label: "Projects", icon: FolderKanban },
   { href: "/runs", label: "Fix runs", icon: Workflow },
+  { href: "/approvals", label: "Approvals", icon: ClipboardCheck },
   { href: "/notifications", label: "Notifications", icon: Bell },
   { href: "/integrations", label: "Integrations", icon: Cable },
 ];
@@ -107,6 +109,7 @@ const navigation = [
 const organisation = [
   { href: "/team", label: "Team", icon: Users },
   { href: "/activity", label: "Activity", icon: Activity, adminOnly: true },
+  { href: "/recovery", label: "Recovery", icon: Workflow, adminOnly: true },
   { href: "/usage", label: "Usage", icon: ChartColumn },
 ];
 

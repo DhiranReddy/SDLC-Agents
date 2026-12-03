@@ -30,6 +30,12 @@ export interface Connection {
   connected_at: string;
 }
 
+export interface GitHubAppStatus {
+  configured: boolean;
+  install_url: string | null;
+  installation: { installation_id: string; account_id: string; account_login: string; account_type: "User" | "Organization" } | null;
+}
+
 export type SignInMethod = "google" | "github" | "password";
 
 /** Team roles: level 1 Super admin, level 2 Solution developer, level 3 Contributor. */
@@ -118,6 +124,57 @@ export interface Project {
     pull_request_roles?: Role[];
   };
   repo_memory: string;
+}
+
+export interface TicketAutomationSnapshot {
+  provider: TicketProvider;
+  ticket_id: string;
+  url: string | null;
+  title: string;
+  type: string | null;
+  status: string | null;
+  priority: string | null;
+  severity: string | null;
+  assignee: string | null;
+  reporter: string | null;
+  labels: string[];
+  created_at: string | null;
+  updated_at: string | null;
+  description: string | null;
+  acceptance_criteria: string | null;
+  steps_to_reproduce: string | null;
+  comments: Array<{ author: string | null; created_at: string | null; body: string }>;
+  attachments: unknown[];
+  related: unknown[];
+  raw: Record<string, unknown>;
+}
+
+export interface TicketAutomationProposal {
+  id: string;
+  org_id: string;
+  project_id: string;
+  project_name: string;
+  integration_id: string;
+  provider: TicketProvider;
+  external_id: string;
+  trigger_label: string;
+  content_hash: string;
+  ticket_snapshot: TicketAutomationSnapshot;
+  source_delivery_id: string;
+  status: "pending" | "approving" | "started" | "rejected" | "stale";
+  run_id: string | null;
+  approved_by_id: string | null;
+  rejected_by_id: string | null;
+  created_at: string;
+  reviewed_at: string | null;
+  approved_by_email: string | null;
+  rejected_by_email: string | null;
+  start_roles: string[] | null;
+}
+
+export interface TicketAutomationConfiguration {
+  enabled: boolean;
+  trigger_label: string;
 }
 
 export interface PullRequestFeedback {
@@ -402,9 +459,59 @@ export interface Run {
   pr_closed_by_email: string | null;
   /** A contributor's prepared fix is stored and can be pushed later. */
   has_saved_fix: boolean;
+  requirements_evidence: {
+    truncated: boolean;
+    items: Array<{
+      criterion: string;
+      status: "unaddressed" | "claimed" | "evidence_recorded" | "not_met";
+      explanation: string | null;
+      implementation_paths: string[];
+      test_paths: string[];
+      test_check: "passed" | "failed" | "not_run";
+    }>;
+  };
   created_at: string;
   started_at: string | null;
   finished_at: string | null;
+}
+
+export interface RunDiff {
+  available: boolean;
+  diff: {
+    truncated: boolean;
+    files: Array<{
+      path: string;
+      previous_path: string | null;
+      binary: boolean;
+      lines: Array<{ kind: "context" | "added" | "removed" | "hunk"; old_line: number | null; new_line: number | null; text: string }>;
+    }>;
+  } | null;
+}
+
+export interface RecoveryRun {
+  id: string;
+  project_name: string;
+  title: string;
+  status: RunStatus;
+  branch: string | null;
+  error: string | null;
+  last_error: string | null;
+  created_at: string;
+  last_progress_at: string;
+  stale: boolean;
+  has_live_job: boolean;
+  can_stop: boolean;
+  job_id: number | null;
+  job_status: string | null;
+  attempts: number | null;
+}
+
+export interface RecoveryEvent {
+  id: number;
+  job_id: number | null;
+  event: string;
+  message: string;
+  created_at: string;
 }
 
 interface SessionTokenResponse {
@@ -627,6 +734,9 @@ export const api = {
     }
   },
   connections: () => request<{ items: Connection[] }>("/connections"),
+  githubApp: () => request<GitHubAppStatus>("/connections/github-app"),
+  associateGitHubApp: (installation_id: string) => request<GitHubAppStatus>("/connections/github-app", { ...json({ installation_id }), method: "PUT" }),
+  removeGitHubApp: () => request<void>("/connections/github-app", { method: "DELETE" }),
   authorizeConnection: (provider: ConnectionProvider, redirectTo = "/onboarding") =>
     request<{ authorize_url: string }>(`/connections/${provider}/authorize?redirect_to=${encodeURIComponent(redirectTo)}`),
   deleteConnection: (provider: ConnectionProvider) => request<void>(`/connections/${provider}`, { method: "DELETE" }),
@@ -642,6 +752,19 @@ export const api = {
       repo_memory: string;
     },
   ) => request<Project>(`/projects/${id}/settings`, { ...json(body), method: "PATCH" }),
+  ticketAutomationConfig: (projectId: string) =>
+    request<{ config: TicketAutomationConfiguration; ticket_provider: TicketProvider | null }>(`/projects/${projectId}/ticket-automation`),
+  updateTicketAutomationConfig: (projectId: string, config: TicketAutomationConfiguration) =>
+    request<{ config: TicketAutomationConfiguration; ticket_provider: TicketProvider | null }>(
+      `/projects/${projectId}/ticket-automation`,
+      { ...json(config), method: "PUT" },
+    ),
+  ticketAutomationProposals: (status?: TicketAutomationProposal["status"]) =>
+    request<{ items: TicketAutomationProposal[] }>(`/ticket-automation/proposals${status ? `?status=${status}` : ""}`),
+  approveTicketAutomationProposal: (proposalId: string) =>
+    request<{ proposal_id: string; run_id: string; status: "started" }>(`/ticket-automation/proposals/${proposalId}/approve`, json({})),
+  rejectTicketAutomationProposal: (proposalId: string) =>
+    request<{ proposal_id: string; status: "rejected" }>(`/ticket-automation/proposals/${proposalId}/reject`, json({})),
   onboardProject: (body: {
     project_name: string;
     description?: string;
@@ -792,6 +915,13 @@ export const api = {
   raisePullRequest: (id: string) => request<{ pr_url: string; pr_number: number | null; already_raised: boolean }>(`/runs/${id}/pull-request`, json({})),
   /** Closes (abandons) a pull request SDLC Agent raised, without merging (Super admin). */
   closePullRequest: (id: string) => request<Run>(`/runs/${id}/close-pull-request`, json({})),
+  retryRun: (id: string, instructions: string) =>
+    request<{ run_id: string; source_run_id: string }>(`/runs/${id}/retry`, json({ approved: true, instructions })),
+  runDiff: (id: string) => request<RunDiff>(`/runs/${id}/diff`),
+  recoveryRuns: (offset = 0) => request<{ items: RecoveryRun[] }>(`/recovery/runs?limit=25&offset=${offset}`),
+  recoveryHistory: (id: string) => request<{ items: RecoveryEvent[] }>(`/runs/${id}/recovery`),
+  stopAbandonedRun: (id: string, status: RunStatus) =>
+    request<{ run_id: string; status: "failed" }>(`/runs/${id}/recover`, json({ approved: true, expected_status: status })),
   pullRequestFeedback: (id: string) => request<{ run_id: string; pull_request_number: number; items: PullRequestFeedback[] }>(`/runs/${id}/review-feedback`),
   followUpRun: (id: string, updateExisting = false) =>
     request<{ run_id: string; source_run_id: string; review_feedback_count: number }>(`/runs/${id}/follow-up`, json({ approved: true, update_existing: updateExisting })),

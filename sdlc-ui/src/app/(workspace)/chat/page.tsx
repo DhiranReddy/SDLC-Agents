@@ -392,7 +392,7 @@ export default function ChatPage() {
           setMessages((current) => mergeMessages(current, [message]));
           setLive(null);
           setAnnouncement(`The agent replied: ${plainText(message.content)}`);
-          if (message.data?.tool_calls?.some((call) => ["start_fix", "raise_pull_request", "cancel_fix"].includes(call.name) && call.ok)) {
+          if (message.data?.tool_calls?.some((call) => ["start_fix", "retry_fix", "raise_pull_request", "cancel_fix"].includes(call.name) && call.ok)) {
             void refresh().catch(() => undefined);
           }
         },

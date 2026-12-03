@@ -105,6 +105,7 @@ export default function OnboardingPage() {
   const [user, setUser] = useState<CurrentUser | null>(null);
   const [step, setStep] = useState(1);
   const [connections, setConnections] = useState<Connection[]>([]);
+  const [githubAppAccount, setGithubAppAccount] = useState<string | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [provider, setProvider] = useState<RepositoryProvider>("github");
   const [repositories, setRepositories] = useState<AccessibleRepository[]>([]);
@@ -129,6 +130,7 @@ export default function OnboardingPage() {
     () => connections.find((connection) => connection.provider === provider),
     [connections, provider],
   );
+  const useGithubApp = provider === "github" && githubAppAccount !== null;
   const ticketConnectionProvider: ConnectionProvider = ticketProvider === "jira" ? "atlassian" : "azure_devops";
   const ticketConnected = connections.some((connection) => connection.provider === ticketConnectionProvider);
   const ticketProject = projects.find((item) => item.id === ticketProjectId) ?? null;
@@ -160,10 +162,13 @@ export default function OnboardingPage() {
     void (async () => {
       try {
         const me = await api.me();
-        const [accountResult, projectResult] = await Promise.all([api.connections(), api.projects()]);
+        const [accountResult, projectResult, appResult] = await Promise.all([
+          api.connections(), api.projects(), me.permissions.onboard_projects ? api.githubApp() : Promise.resolve(null),
+        ]);
         if (!active) return;
         setUser(me);
         setConnections(accountResult.items);
+        setGithubAppAccount(appResult?.installation?.account_login ?? null);
         setProjects(projectResult.items);
         const requestedProject = projectResult.items.find((item) => item.id === params.get("project_id"));
         setTicketProjectId(requestedProject?.id ?? projectResult.items.find((item) => !item.ticket_system)?.id ?? projectResult.items[0]?.id ?? "");
@@ -193,7 +198,7 @@ export default function OnboardingPage() {
   }, [router]);
 
   useEffect(() => {
-    if (!providerConnection || !canOnboard) {
+    if ((!providerConnection && !useGithubApp) || !canOnboard) {
       setRepositories([]);
       return;
     }
@@ -215,7 +220,7 @@ export default function OnboardingPage() {
     return () => {
       active = false;
     };
-  }, [provider, providerConnection, canOnboard, reloadKey]);
+  }, [provider, providerConnection, useGithubApp, canOnboard, reloadKey]);
 
   const updateSelection = useCallback((url: string, change: Partial<Selection>) => {
     setSelection((list) => list.map((item) => (item.repo.url === url ? { ...item, ...change } : item)));
@@ -480,15 +485,15 @@ export default function OnboardingPage() {
                       </TabsList>
                     </Tabs>
 
-                    {providerConnection ? (
+                    {providerConnection || useGithubApp ? (
                       <>
                         <div className="flex items-center gap-3 rounded-lg border bg-muted/40 px-3.5 py-2.5">
                           <CircleCheck className="size-4 shrink-0 text-success" aria-hidden="true" />
                           <span className="min-w-0 flex-1">
-                            <span className="block truncate text-sm font-medium text-foreground">Connected as {providerConnection.account_name ?? "your account"}</span>
+                            <span className="block truncate text-sm font-medium text-foreground">{useGithubApp ? `GitHub App: ${githubAppAccount}` : `Connected as ${providerConnection?.account_name ?? "your account"}`}</span>
                             <span className="block text-xs text-muted-foreground">{provider === "github" ? "Public and private repositories are shown where access is granted." : "Repositories from accessible organizations."}</span>
                           </span>
-                          <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => void connectAccount(provider)}>Switch account</Button>
+                          {!useGithubApp && <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => void connectAccount(provider)}>Switch account</Button>}
                         </div>
 
                         {useManualUrl ? (
