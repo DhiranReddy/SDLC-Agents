@@ -22,8 +22,10 @@ import type { SandboxDriver } from "../../src/sandbox/base.js";
 import { encryptSecret } from "../../src/secrets.js";
 import { detectToolchain } from "../../src/toolchain.js";
 import { createSession } from "../../src/auth/sessions.js";
-import { getTeamReview, submitTeamReview } from "../../src/runs/team-review.js";
+import { assertCurrentApproval, getTeamReview, submitTeamReview } from "../../src/runs/team-review.js";
 import { listInbox } from "../../src/notifications/service.js";
+import { createChatSession, listMessages } from "../../src/chat/service.js";
+import { pullRequestApprovalSchema } from "../../src/chat/tools.js";
 
 const tag = randomUUID().slice(0, 8);
 let fixture: SeedResult;
@@ -135,6 +137,7 @@ test("bugs, features and enhancements reach a real local Git branch after indepe
     assert.equal(run.status, "ready_for_test", run.error ?? "");
     assert.equal(run.model_id, "fixture-model");
     assert.ok(run.branch?.startsWith(kind === "bug" ? "bugfix/" : "feature/"));
+    assert.ok(run.branch?.includes(run.ticket.id), "The published branch contains the work item's ticket number");
     assert.ok(run.check_results.some((check) => check.name === "test" && check.status === "passed"));
     assert.equal(run.requirements_evidence.items[0].status, "evidence_recorded");
     const review = await getRunDiff(user.org_id, run.id);
@@ -147,12 +150,15 @@ test("bugs, features and enhancements reach a real local Git branch after indepe
   assert.equal((await git(["--git-dir", remote, "show", "main:calc.js"])).trim(), "export const add = (a, b) => a - b;", "the base branch must remain untouched");
 });
 
-test("shared developer runs require a reviewed saved fix before branch publication", async () => {
+async function withSharedProject(
+  role: AuthenticatedUser["role"],
+  action: (teamUser: AuthenticatedUser, projectId: string) => Promise<void>,
+): Promise<void> {
   const teamId = (await pool.query<{ id: string }>("INSERT INTO orgs (name) VALUES ($1) RETURNING id", [`Pipeline team ${tag}`])).rows[0].id;
   try {
-    await pool.query("INSERT INTO team_memberships (org_id, user_id, role) VALUES ($1, $2, 'developer')", [teamId, user.id]);
+    await pool.query("INSERT INTO team_memberships (org_id, user_id, role) VALUES ($1, $2, $3)", [teamId, user.id, role]);
     await pool.query("UPDATE auth_sessions SET active_org_id = $1 WHERE id = $2", [teamId, user.session_id]);
-    const teamUser: AuthenticatedUser = { ...user, org_id: teamId, role: "developer" };
+    const teamUser: AuthenticatedUser = { ...user, org_id: teamId, role };
     const project = await pool.query<{ id: string }>(
       `INSERT INTO projects (org_id, name, default_branch, run_config, policy, created_by_id)
        SELECT $1, name, default_branch, run_config, policy, created_by_id FROM projects WHERE id = $2 RETURNING id`,
@@ -163,9 +169,21 @@ test("shared developer runs require a reviewed saved fix before branch publicati
        SELECT $1, $2, provider, url, owner, azure_project, name, branches, connection_id, scm_auth_mode FROM repositories WHERE project_id = $3`,
       [teamId, project.rows[0].id, fixture.project_id],
     );
+    await action(teamUser, project.rows[0].id);
+  } finally {
+    await pool.query("UPDATE auth_sessions SET active_org_id = $1 WHERE id = $2", [fixture.org_id, user.session_id]);
+    await pool.query("DELETE FROM jobs WHERE payload->>'run_id' IN (SELECT id::text FROM agent_runs WHERE org_id = $1)", [teamId]);
+    await pool.query("DELETE FROM audit_log WHERE org_id = $1", [teamId]);
+    await pool.query("DELETE FROM orgs WHERE id = $1", [teamId]);
+  }
+}
+
+test("Contributors hand off saved fixes for a Developer to review and push without rerunning the AI", async () => {
+  await withSharedProject("contributor", async (teamUser, projectId) => {
+    const teamId = teamUser.org_id;
     const refsBefore = await git(["--git-dir", remote, "for-each-ref", "--format=%(refname)", "refs/heads"]);
     const started = await startFix(teamUser, {
-      project_id: project.rows[0].id, model: "fixture-model",
+      project_id: projectId, model: "fixture-model",
       user_request: { title: "Shared team review", kind: "bug", description: "Correct addition before publishing." },
     });
     const dependencies = {
@@ -182,24 +200,126 @@ test("shared developer runs require a reviewed saved fix before branch publicati
     assert.equal(prepared.branch, null);
     assert.equal(await git(["--git-dir", remote, "for-each-ref", "--format=%(refname)", "refs/heads"]), refsBefore);
     assert.ok((await listInbox(teamUser)).some((item) => item.run_id === started.run_id && item.event === "fix_prepared"));
-    await assert.rejects(pushPreparedRun(teamUser, started.run_id), /explicit review approval/);
-    const review = await getTeamReview(teamUser, started.run_id);
+    await assert.rejects(pushPreparedRun(teamUser, started.run_id), /Only a Solution developer/);
+    await pool.query("UPDATE team_memberships SET role = 'developer' WHERE org_id = $1 AND user_id = $2", [teamId, teamUser.id]);
+    const publisher: AuthenticatedUser = { ...teamUser, role: "developer" };
+    await assert.rejects(pushPreparedRun(publisher, started.run_id), /explicit review approval/);
+    const review = await getTeamReview(publisher, started.run_id);
     assert.ok(review.revision);
-    await submitTeamReview(teamUser, started.run_id, { revision: review.revision, decision: "approved" });
+    await submitTeamReview(publisher, started.run_id, { revision: review.revision, decision: "approved" });
     await pool.query("DELETE FROM jobs WHERE kind = 'fix_run' AND payload->>'run_id' = $1", [started.run_id]);
-    await pushPreparedRun(teamUser, started.run_id);
-    await executeRun(started.run_id, await claimFixtureRun(started.run_id), dependencies);
+    await pushPreparedRun(publisher, started.run_id);
+    await executeRun(started.run_id, await claimFixtureRun(started.run_id), {
+      ...dependencies,
+      provider: { id: "fake", async stream() { throw new Error("The AI must not run again when publishing a saved fix"); } },
+    });
     const published = await getRun(teamId, started.run_id);
     assert.equal(published.status, "ready_for_test", published.error ?? "");
     assert.ok(published.branch);
     assert.notEqual(published.review_revision, review.revision);
     assert.equal((await git(["--git-dir", remote, "show", `${published.branch}:calc.js`])).trim(), "export const add = (a, b) => a + b;");
-  } finally {
-    await pool.query("UPDATE auth_sessions SET active_org_id = $1 WHERE id = $2", [fixture.org_id, user.session_id]);
-    await pool.query("DELETE FROM jobs WHERE payload->>'run_id' IN (SELECT id::text FROM agent_runs WHERE org_id = $1)", [teamId]);
-    await pool.query("DELETE FROM audit_log WHERE org_id = $1", [teamId]);
-    await pool.query("DELETE FROM orgs WHERE id = $1", [teamId]);
-  }
+  });
+});
+
+for (const role of ["super_admin", "developer"] as const) {
+  test(`${role} runs automatically push ticket-named branches and publish PR choices without creating a PR`, async () => {
+    await withSharedProject(role, async (teamUser, projectId) => {
+      const baseBefore = await git(["--git-dir", remote, "rev-parse", "refs/heads/main"]);
+      const chat = await createChatSession(teamUser);
+      const started = await startFix(teamUser, {
+        project_id: projectId, model: "fixture-model", chat_session_id: chat.session.id,
+        user_request: { title: `${role} feature`, kind: "feature", description: "Correct addition on a feature branch." },
+      });
+      await executeRun(started.run_id, await claimFixtureRun(started.run_id), {
+        repositoryAccess: async () => ({ remote }),
+        provider: fixtureProvider("export const add = (a, b) => a + b;\n"),
+        workspaceFactory: (directory, config, protectedPaths, runId, _driver, activity) =>
+          new RunWorkspace(directory, config, protectedPaths, runId, fixtureDriver(directory), activity),
+      });
+      const run = await getRun(teamUser.org_id, started.run_id);
+      assert.equal(run.status, "ready_for_test", run.error ?? "");
+      assert.ok(run.branch?.startsWith("feature/"));
+      assert.ok(run.branch?.includes(run.ticket.id));
+      assert.equal((await git(["--git-dir", remote, "rev-parse", `refs/heads/${run.branch}`])).trim(), run.commit_sha);
+      assert.equal((await git(["--git-dir", remote, "show", `${run.branch}:calc.js`])).trim(), "export const add = (a, b) => a + b;");
+      assert.equal(await git(["--git-dir", remote, "rev-parse", "refs/heads/main"]), baseBefore);
+      assert.equal(run.pr_url, null);
+      assert.equal(run.review_status, "pending");
+      const message = (await listMessages(teamUser, chat.session.id)).at(-1);
+      assert.match(message?.content ?? "", /Feature branch code pushed/);
+      const approval = pullRequestApprovalSchema.parse(message?.data?.pull_request);
+      assert.equal(approval.run_id, run.id);
+      assert.equal(approval.branch, run.branch);
+      assert.equal(approval.revision, run.review_revision);
+      assert.ok(approval.manual_url?.includes("/compare/"));
+      const review = await getTeamReview(teamUser, run.id);
+      assert.equal(review.can_review, role === "super_admin");
+      assert.ok(review.revision);
+      await assert.rejects(assertCurrentApproval(pool, run.id, review.revision), /explicit review approval/);
+      if (role === "developer") {
+        await assert.rejects(submitTeamReview(teamUser, run.id, { revision: review.revision, decision: "approved" }), /cannot review/);
+        return;
+      }
+      await submitTeamReview(teamUser, run.id, { revision: review.revision, decision: "approved" });
+      const approved = await getRun(teamUser.org_id, run.id);
+      assert.equal(approved.status, "ready_for_test", "Review approval alone must not create a PR");
+      assert.equal(approved.pr_url, null);
+      assert.equal(approved.review_status, "approved");
+    });
+  });
+}
+
+test("shared Superadmin automatic publication still respects project push restrictions", async () => {
+  await withSharedProject("super_admin", async (teamUser, projectId) => {
+    await pool.query("UPDATE projects SET policy = $2 WHERE id = $1", [projectId, JSON.stringify({ push_roles: [] })]);
+    const refsBefore = await git(["--git-dir", remote, "for-each-ref", "--format=%(refname)", "refs/heads"]);
+    const started = await startFix(teamUser, {
+      project_id: projectId, model: "fixture-model",
+      user_request: { title: "Restricted Superadmin", kind: "bug", description: "Prepare without bypassing project policy." },
+    });
+    await executeRun(started.run_id, await claimFixtureRun(started.run_id), {
+      repositoryAccess: async () => ({ remote }),
+      provider: fixtureProvider("export const add = (a, b) => a + b;\n"),
+      workspaceFactory: (directory, config, protectedPaths, runId, _driver, activity) =>
+        new RunWorkspace(directory, config, protectedPaths, runId, fixtureDriver(directory), activity),
+    });
+    const run = await getRun(teamUser.org_id, started.run_id);
+    assert.equal(run.status, "prepared", run.error ?? "");
+    assert.equal(run.has_saved_fix, true);
+    assert.equal(run.branch, null);
+    assert.equal(await git(["--git-dir", remote, "for-each-ref", "--format=%(refname)", "refs/heads"]), refsBefore);
+  });
+});
+
+test("shared Superadmin automatic publication stops if the current role is downgraded during the fix", async () => {
+  await withSharedProject("super_admin", async (teamUser, projectId) => {
+    const refsBefore = await git(["--git-dir", remote, "for-each-ref", "--format=%(refname)", "refs/heads"]);
+    const started = await startFix(teamUser, {
+      project_id: projectId, model: "fixture-model",
+      user_request: { title: "Downgraded Superadmin", kind: "bug", description: "Do not bypass review after a role change." },
+    });
+    const provider = fixtureProvider("export const add = (a, b) => a + b;\n");
+    await executeRun(started.run_id, await claimFixtureRun(started.run_id), {
+      repositoryAccess: async () => ({ remote }),
+      provider: {
+        ...provider,
+        async stream(turn) {
+          const result = await provider.stream(turn);
+          if (result.content.some((block) => block.type === "tool_use" && block.name === "submit_fix")) {
+            await pool.query("UPDATE team_memberships SET role = 'contributor' WHERE org_id = $1 AND user_id = $2", [teamUser.org_id, teamUser.id]);
+          }
+          return result;
+        },
+      },
+      workspaceFactory: (directory, config, protectedPaths, runId, _driver, activity) =>
+        new RunWorkspace(directory, config, protectedPaths, runId, fixtureDriver(directory), activity),
+    });
+    const run = await getRun(teamUser.org_id, started.run_id);
+    assert.equal(run.status, "failed");
+    assert.match(run.error ?? "", /publishing user no longer has branch-push permission/);
+    assert.equal(run.has_saved_fix, true, "Keep the saved fix available for a deliberate retry");
+    assert.equal(await git(["--git-dir", remote, "for-each-ref", "--format=%(refname)", "refs/heads"]), refsBefore);
+  });
 });
 
 test("failed independent checks exhaust retries without publishing a branch", async () => {

@@ -342,6 +342,14 @@ export interface ChatPullRequestApproval {
   run_id: string;
   branch: string;
   base_branch: string;
+  manual_url?: string;
+  revision?: string;
+}
+
+export interface ChatPushApproval {
+  run_id: string;
+  revision: string;
+  base_branch: string;
 }
 
 export interface ChatMessage {
@@ -351,8 +359,8 @@ export interface ChatMessage {
   run_id: string | null;
   model?: string | null;
   kind?: "text" | "plan";
-  /** Plan details, tool steps, or a pull request action awaiting explicit confirmation. */
-  data?: (Partial<ChatPlan> & { tool_calls?: ChatToolCall[]; pull_request?: ChatPullRequestApproval }) | null;
+  /** Plan details, tool steps, or publishing actions awaiting explicit confirmation. */
+  data?: (Partial<ChatPlan> & { tool_calls?: ChatToolCall[]; pull_request?: ChatPullRequestApproval; push_approval?: ChatPushApproval }) | null;
   input_tokens?: number;
   output_tokens?: number;
   attachments?: ChatAttachment[];
@@ -1112,8 +1120,9 @@ export const api = {
   },
   cancelRun: (id: string) => request<Run>(`/runs/${id}/cancel`, json({})),
   /** Pushes a contributor's prepared fix to its feature branch (Solution developer / Super admin). */
-  pushRun: (id: string) => request<Run>(`/runs/${id}/push`, json({})),
-  raisePullRequest: (id: string) => request<{ pr_url: string; pr_number: number | null; already_raised: boolean }>(`/runs/${id}/pull-request`, json({})),
+  pushRun: (id: string, approval?: { approved: true; revision: string }) => request<Run>(`/runs/${id}/push`, json(approval ? { approval } : {})),
+  raisePullRequest: (id: string, approval?: { approved: true; revision: string; branch: string }) =>
+    request<{ pr_url: string; pr_number: number | null; already_raised: boolean }>(`/runs/${id}/pull-request`, json(approval ? { approval } : {})),
   /** Closes (abandons) a pull request SDLC Agent raised, without merging (Super admin). */
   closePullRequest: (id: string) => request<Run>(`/runs/${id}/close-pull-request`, json({})),
   retryRun: (id: string, instructions: string) =>

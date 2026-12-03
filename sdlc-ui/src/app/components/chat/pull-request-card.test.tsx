@@ -9,6 +9,35 @@ const result = { pr_url: "https://github.com/example/project/pull/42", pr_number
 afterEach(() => vi.restoreAllMocks());
 
 describe("chat pull request approval", () => {
+  it("opens the provider's manual Create PR form in a new tab without an API write", () => {
+    const create = vi.spyOn(api, "raisePullRequest");
+    const manual = { ...approval, manual_url: "https://github.com/example/project/compare/main...bugfix%2FBUG-1?expand=1" };
+    render(<PullRequestCard approval={manual} canCreate />);
+    const link = screen.getByRole("link", { name: "Create PR" });
+    expect(link).toHaveAttribute("href", manual.manual_url);
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(link).toHaveAttribute("rel", "noopener noreferrer");
+    expect(screen.getByText("Feature branch pushed. Ready for PR review.")).toBeVisible();
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it("does not offer manual or agent PR creation to a Developer", () => {
+    render(<PullRequestCard approval={{ ...approval, manual_url: "https://github.com/example/project/compare/main...bugfix%2FBUG-1?expand=1" }} canCreate={false} />);
+    expect(screen.queryByRole("link", { name: "Create PR" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Create PR for me" })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "View fix run" })).toBeVisible();
+  });
+
+  it("keeps revision retrieval failures visible and blocks confirmation", async () => {
+    vi.spyOn(api, "run").mockRejectedValue(new Error("Run is no longer available"));
+    const create = vi.spyOn(api, "raisePullRequest");
+    render(<PullRequestCard approval={{ ...approval, revision: "a".repeat(64) }} canCreate />);
+    fireEvent.click(screen.getByRole("button", { name: "Create PR for me" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Run is no longer available");
+    expect(screen.getByRole("button", { name: "Confirm and raise PR" })).toBeDisabled();
+    expect(create).not.toHaveBeenCalled();
+  });
+
   it("offers manual review and creates nothing until the second explicit confirmation", async () => {
     const create = vi.spyOn(api, "raisePullRequest").mockResolvedValue(result);
     render(<PullRequestCard approval={approval} canCreate />);

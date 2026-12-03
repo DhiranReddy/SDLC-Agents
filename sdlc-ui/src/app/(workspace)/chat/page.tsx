@@ -46,6 +46,7 @@ import { Markdown } from "../../components/chat/markdown";
 import { OnboardingChecklist } from "../../components/chat/onboarding-checklist";
 import { PlanCard } from "../../components/chat/plan-card";
 import { PullRequestCard } from "../../components/chat/pull-request-card";
+import { PushRunCard } from "../../components/chat/push-run-card";
 import { parseInput, SLASH_COMMANDS, type SlashAction } from "../../components/chat/slash-commands";
 import { stepsFromCalls, ToolSteps, type ToolStep } from "../../components/chat/tool-steps";
 import { Eyebrow, LogoMark } from "../../components/ui";
@@ -646,6 +647,8 @@ export default function ChatPage() {
                   </div>
                 ) : (
                   <AssistantMessage key={message.id} message={message} modelLabel={message.model ? modelLabels.get(message.model) ?? message.model : null}
+                    canPush={["super_admin", "developer"].includes(user.role) && user.permissions.push_branch}
+                    onPushQueued={() => { void refresh().catch((reason: unknown) => toast.error(errorText(reason))); }}
                     canRaisePr={user.role === "super_admin" && user.permissions.raise_pr} disabled={sending || session?.is_read_only} />
                 ))}
 
@@ -742,7 +745,9 @@ export default function ChatPage() {
   );
 }
 
-function AssistantMessage({ message, modelLabel, canRaisePr, disabled }: { message: ChatMessage; modelLabel: string | null; canRaisePr: boolean; disabled?: boolean }) {
+function AssistantMessage({ message, modelLabel, canRaisePr, canPush, onPushQueued, disabled }: {
+  message: ChatMessage; modelLabel: string | null; canRaisePr: boolean; canPush: boolean; onPushQueued: () => void; disabled?: boolean;
+}) {
   const [copied, setCopied] = useState(false);
   const tokens = (message.input_tokens ?? 0) + (message.output_tokens ?? 0);
   return (
@@ -765,8 +770,10 @@ function AssistantMessage({ message, modelLabel, canRaisePr, disabled }: { messa
         <ToolSteps steps={stepsFromCalls(message.data?.tool_calls)} />
         <Markdown className="mt-1">{message.content}</Markdown>
         {message.data?.pull_request && <PullRequestCard approval={message.data.pull_request} canCreate={canRaisePr} disabled={disabled} />}
+        {message.data?.push_approval && <PushRunCard key={`${message.data.push_approval.run_id}:${message.data.push_approval.revision}`}
+          approval={message.data.push_approval} canPush={canPush} disabled={disabled} onQueued={onPushQueued} />}
         <div className="mt-2 flex items-center gap-1">
-          {message.run_id && !message.data?.pull_request && <Button variant="outline" size="sm" asChild><Link href={`/runs/${message.run_id}`}>View fix run <ArrowUpRight /></Link></Button>}
+          {message.run_id && !message.data?.pull_request && !message.data?.push_approval && <Button variant="outline" size="sm" asChild><Link href={`/runs/${message.run_id}`}>View fix run <ArrowUpRight /></Link></Button>}
           <Tooltip>
             <TooltipTrigger asChild>
               <Button

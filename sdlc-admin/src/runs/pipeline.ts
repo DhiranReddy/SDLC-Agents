@@ -14,7 +14,7 @@ import { notifyRun } from "../notifications/service.js";
 import { assertProjectRole, loadProject, scmClientFor, ticketClientFor, type AgentPolicy, type RepositoryRow } from "../projects.js";
 import { applyPatch, cloneRepository, createBranch, diffStats, discardChanges, exportPatch, headSha, pushBranch, remoteHasBranch, stageAndCommit, trackedFiles, updateReviewBranch, type GitAuth } from "../repo.js";
 import { cloneUrl, gitAuthHeader, type PullRequestState } from "../scm/client.js";
-import type { ReviewTarget } from "./service.js";
+import { getPullRequestApproval, type ReviewTarget } from "./service.js";
 import { scanFiles } from "../secretscan.js";
 import { imageMimeType, type TicketClient, type WorkItemDetails } from "../tickets/common.js";
 import { ticketBrief } from "../tickets/service.js";
@@ -250,14 +250,13 @@ export async function executeRun(runId: string, context: JobContext, dependencie
     const canPush = hasRole(role, pushRoles) && hasRole(role, policy.push_roles);
     if (run.push_requested_by_id && !canPush) throw new Error("The prepared-fix approver no longer has branch-push permission");
     if (!run.push_requested_by_id) await assertProjectRole({ org_id: run.org_id, role }, run.project_id, "start");
+    const target = run.review_target;
     const assertPublicationPermission = async () => {
       const currentRole = await publisherRole();
       if (!currentRole || !hasRole(currentRole, pushRoles)) throw new Error("The publishing user no longer has branch-push permission");
       await assertProjectRole({ org_id: run.org_id, role: currentRole }, run.project_id, "push");
     };
-    const target = run.review_target;
-    const requiresTeamReview = !personal && !run.push_requested_by_id && !target;
-    const mustPrepare = !canPush || requiresTeamReview;
+    const mustPrepare = !canPush;
     const assertReviewTarget = async () => {
       if (!target) return;
       const membership = await pool.query<{ role: UserRole }>(
@@ -523,14 +522,12 @@ export async function executeRun(runId: string, context: JobContext, dependencie
         input_tokens: usage.input_tokens,
         output_tokens: usage.output_tokens,
       });
-      await emitRunEvent(runId, "prepared", `Fix prepared and saved (not pushed). ${requiresTeamReview ? "Review and approve the saved revision before pushing." : "An authorized Solution developer or Super admin can push it."}`);
+      await emitRunEvent(runId, "prepared", "Fix prepared and saved (not pushed). An authorized Solution developer or Super admin can review and push it.");
       const checksLine = verification.checks.map((check) => `${check.name} ${check.status}`).join(" | ");
       await postAssistantMessage(run.chat_session_id, [
         `📦 Fix prepared for ${ticket.ticket_id}: ${ticket.title}`,
         "",
-        requiresTeamReview
-          ? "The change is checked and saved; nothing was pushed. A team developer or Super admin must review and approve this exact revision before pushing."
-          : "Your current team/project permissions allow preparing fixes but not pushing them. The change is checked and saved; nothing was pushed.",
+        "Your current team/project permissions allow preparing fixes but not pushing them. The change is checked and saved; nothing was pushed.",
         "",
         `**Run ID:** \`${runId}\``,
         `**Changes:** ${verification.stats.files.length} files (+${verification.stats.added} / -${verification.stats.removed})`,
@@ -608,9 +605,11 @@ export async function executeRun(runId: string, context: JobContext, dependencie
     const criteria = submitted.acceptance_criteria.map((item, index) => `${index + 1}. ${item.criterion} — ${item.how_met}`).join("\n");
     const unverifiedNote = "⚠️ Not verified: I couldn't run the build and tests for this fix (no sandbox available: Docker is not running). " +
       "The changes are ready on the feature branch. Please check out the branch, build it and run the tests to confirm before raising a PR.";
+    const approval = target ? undefined : await getPullRequestApproval(run.org_id, runId);
     await postAssistantMessage(run.chat_session_id, [
       editOnly ? `⚠️ Fix pushed for ${ticket.ticket_id} (not verified): ${ticket.title}` : `✅ Fix ready for ${ticket.ticket_id}: ${ticket.title}`,
       ...(editOnly ? ["", unverifiedNote] : []),
+      ...(!target ? ["", "Feature branch code pushed. Ready for PR review. Use Create PR to open the provider's form in a new tab, or a Super admin can choose Create PR for me and explicitly confirm."] : []),
       "",
       `**Branch:** \`${branch}\` (from \`${run.base_branch}\`)`,
       ...(run.pusher_email ? [`**Pushed by:** ${run.pusher_email} (prepared by ${run.requested_by_email ?? "a contributor"})`] : []),
@@ -632,7 +631,7 @@ export async function executeRun(runId: string, context: JobContext, dependencie
       target ? `The existing pull request was updated: ${target.pr_url}` : editOnly
         ? `After the branch is built and tested, a **Super admin** can open the run page to review and approve a pull request into \`${run.base_branch}\`.`
         : `When it's tested, a **Super admin** can open the run page to review and approve a pull request into \`${run.base_branch}\`.`,
-    ].join("\n"), runId);
+    ].join("\n"), runId, pool, approval ? { pull_request: approval } : undefined);
     await notifyRun(runId, "fix_ready");
   } catch (error) {
     if (error instanceof JobLeaseLost) {

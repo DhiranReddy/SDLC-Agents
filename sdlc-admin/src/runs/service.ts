@@ -7,7 +7,8 @@ import { enqueueJob } from "../jobs/queue.js";
 import { hasRole, pullRequestRoles, pushRoles, type AuthenticatedUser } from "../models.js";
 import { notifyRun } from "../notifications/service.js";
 import { observeRunStarted } from "../observability/runs.js";
-import { assertProjectRole, defaultPolicy, loadProject, scmClientFor } from "../projects.js";
+import { assertProjectRole, defaultPolicy, loadProject, repositoryRef, scmClientFor } from "../projects.js";
+import { pullRequestCreateUrl } from "../scm/repository-url.js";
 import {
   createUserRequestDetails,
   ticketFingerprint,
@@ -22,7 +23,7 @@ import { assertWithinBudget } from "../usage/service.js";
 import { activeStatuses, emitRunEvent, postAssistantMessage, setRunStatus, type RunStatus } from "./events.js";
 import type { SubmittedFix } from "../agent/servers/fix.js";
 import { captureReviewDiff, requirementsEvidence, type ReviewDiff } from "./review.js";
-import { activeRunMember, assertCurrentApproval } from "./team-review.js";
+import { activeRunMember, assertCurrentApproval, recordTeamReview } from "./team-review.js";
 
 export interface ReviewTarget {
   source_run_id: string;
@@ -412,7 +413,8 @@ export async function cancelRun(user: AuthenticatedUser, runId: string) {
  * Pushes a saved, checked fix on a fresh clone without running the AI again. Shared-team fixes require
  * revision-specific approval; only solution developers and super admins may push.
  */
-export async function pushPreparedRun(user: AuthenticatedUser, runId: string) {
+export async function pushPreparedRun(user: AuthenticatedUser, runId: string, approval?: { approved: boolean; revision: string }) {
+  if (approval && !approval.approved) throw new AppError(400, "Explicit approval is required before reviewing and pushing a run");
   const member = await activeRunMember(user);
   if (!hasRole(member.role, pushRoles)) throw forbidden("Only a Solution developer or Super admin can push a prepared fix");
   const run = await getRun(user.org_id, runId);
@@ -431,6 +433,10 @@ export async function pushPreparedRun(user: AuthenticatedUser, runId: string) {
     );
     if (!current.rows[0]) throw conflict("The prepared fix is no longer available");
     if (!currentMember.personal && !current.rows[0].has_submission) throw conflict("The prepared fix is incomplete; start a new run");
+    if (approval) {
+      if (current.rows[0].revision !== approval.revision) throw conflict("The run changed; refresh and review the current revision");
+      await recordTeamReview(client, user, runId, { revision: approval.revision, decision: "approved" });
+    }
     if (!currentMember.personal) await assertCurrentApproval(client, runId, current.rows[0].revision);
     const updated = await client.query(
       "UPDATE agent_runs SET status = 'queued', push_requested_by_id = $2, push_approved_revision = $3, finished_at = NULL, error = NULL WHERE id = $1 AND status = 'prepared' AND fix_patch IS NOT NULL",
@@ -471,8 +477,22 @@ function pullRequestBody(run: RunView, ticket: WorkItemDetails): string {
   ].join("\n");
 }
 
+export async function getPullRequestApproval(orgId: string, runId: string) {
+  const run = await getRun(orgId, runId);
+  if (run.status !== "ready_for_test" || !run.branch) throw conflict(`A pull request can only be raised for a fix that is ready for test (this run is ${run.status})`);
+  const { repository } = await loadProject(run.project_id);
+  return {
+    run_id: run.id,
+    branch: run.branch,
+    base_branch: run.base_branch,
+    manual_url: pullRequestCreateUrl(repositoryRef(repository), run.base_branch, run.branch),
+    ...(run.review_revision ? { revision: run.review_revision } : {}),
+  };
+}
+
 /** Raises the pull request from the fix branch to the base branch once the developer has tested it. Super admins only. */
-export async function raisePullRequest(user: AuthenticatedUser, runId: string) {
+export async function raisePullRequest(user: AuthenticatedUser, runId: string, approval?: { approved: boolean; revision: string; branch: string }) {
+  if (approval && !approval.approved) throw new AppError(400, "Explicit approval is required before creating a pull request");
   const member = await activeRunMember(user);
   if (!hasRole(member.role, pullRequestRoles)) throw forbidden("Only a Super admin can raise pull requests");
   const run = await getRun(user.org_id, runId);
@@ -495,7 +515,11 @@ export async function raisePullRequest(user: AuthenticatedUser, runId: string) {
     const row = current.rows[0];
     if (!row || row.status !== "ready_for_test" || row.branch !== run.branch || row.commit_sha !== run.commit_sha ||
       row.revision !== run.review_revision) throw conflict("Run changed; refresh and review it again");
+    if (approval && (row.revision !== approval.revision || row.branch !== approval.branch)) {
+      throw conflict("Run changed; refresh and review it again");
+    }
     if (!currentMember.personal) {
+      if (approval) await recordTeamReview(db, user, runId, { revision: approval.revision, decision: "approved" });
       await assertCurrentApproval(db, runId, row.revision);
       if (!row.commit_sha || await client.getBranchSha(run.branch!) !== row.commit_sha) throw conflict("The remote branch changed; review a new run before raising a pull request");
     }

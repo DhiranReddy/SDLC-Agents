@@ -4,9 +4,19 @@ export const pullRequestApprovalSchema = z.object({
   run_id: z.string().uuid(),
   branch: z.string().min(1),
   base_branch: z.string().min(1),
+  manual_url: z.string().url().startsWith("https://").optional(),
+  revision: z.string().min(1).max(128).optional(),
 });
 
 export type PullRequestApproval = z.infer<typeof pullRequestApprovalSchema>;
+
+export const pushApprovalSchema = z.object({
+  run_id: z.string().uuid(),
+  revision: z.string().min(1).max(128),
+  base_branch: z.string().min(1),
+});
+
+export type PushApproval = z.infer<typeof pushApprovalSchema>;
 
 /** Human-readable names for the platform tools, shown as steps under an agent reply. */
 export const TOOL_LABELS: Record<string, string> = {
@@ -24,7 +34,7 @@ export const TOOL_LABELS: Record<string, string> = {
   get_run_status: "Checked run status",
   list_my_runs: "Listed fix runs",
   raise_pull_request: "Prepared pull request approval",
-  push_prepared_fix: "Pushed prepared fix",
+  push_prepared_fix: "Prepared branch push",
   close_pull_request: "Closed pull request",
   cancel_fix: "Cancelled fix run",
   list_notification_channels: "Listed notification channels",

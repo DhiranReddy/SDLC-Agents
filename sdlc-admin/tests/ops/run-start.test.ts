@@ -125,7 +125,7 @@ test("raising a pull request does not automatically write a ticket comment", asy
     assert.equal(proposal.branch, "ai-fix/test");
     assert.equal(proposal.base_branch, "main");
     assert.equal(new URL(proposal.run_url).pathname, `/runs/${runId}`);
-    assert.match(proposal.note, /Review manually/);
+    assert.match(proposal.note, /Create PR/);
     assert.match(proposal.note, /Create PR for me/);
     assert.deepEqual(writes, []);
   } finally {
@@ -149,7 +149,10 @@ test("raising a pull request does not automatically write a ticket comment", asy
     const result = await turn.run();
     assert.equal(result.error, null);
     assert.equal(result.assistant_message.run_id, runId);
-    assert.deepEqual(result.assistant_message.data?.pull_request, { run_id: runId, branch: "ai-fix/test", base_branch: "main" });
+    assert.deepEqual(result.assistant_message.data?.pull_request, {
+      run_id: runId, branch: "ai-fix/test", base_branch: "main",
+      manual_url: "https://github.com/e2e-org/e2e-repo/compare/main...ai-fix%2Ftest?expand=1",
+    });
     const messages = await listMessages(user, chat.session.id);
     assert.deepEqual(messages.at(-1)?.data?.pull_request, result.assistant_message.data?.pull_request);
     assert.deepEqual(writes, [], "preparing chat choices must not create a PR");

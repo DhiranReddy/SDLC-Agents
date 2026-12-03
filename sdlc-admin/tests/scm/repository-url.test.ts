@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parseRepositoryUrl, ScmError } from "../../src/scm/repository-url.js";
+import { parseRepositoryUrl, pullRequestCreateUrl, ScmError } from "../../src/scm/repository-url.js";
 
 test("GitHub URLs normalize to owner/name without .git", () => {
   assert.deepEqual(parseRepositoryUrl("github", "https://github.com/acme/payments.git"), {
@@ -37,4 +37,15 @@ test("unsupported or unsafe repository URLs are rejected", () => {
   ] as const) {
     assert.throws(() => parseRepositoryUrl(provider, url), ScmError, `${provider} ${url}`);
   }
+});
+
+test("manual PR forms preserve the exact source and base branches for GitHub and Azure", () => {
+  const github = new URL(pullRequestCreateUrl(parseRepositoryUrl("github", "https://github.com/acme/payments.git"), "release/2026.12", "feature/SCRUM-42"));
+  assert.equal(github.origin, "https://github.com");
+  assert.equal(decodeURIComponent(github.pathname), "/acme/payments/compare/release/2026.12...feature/SCRUM-42");
+  assert.equal(github.searchParams.get("expand"), "1");
+  const azure = new URL(pullRequestCreateUrl(parseRepositoryUrl("azure_devops", "https://dev.azure.com/contoso/Web%20Apps/_git/portal"), "release/2026.12", "feature/SCRUM-42"));
+  assert.equal(azure.pathname, "/contoso/Web%20Apps/_git/portal/pullrequestcreate");
+  assert.equal(azure.searchParams.get("sourceRef"), "feature/SCRUM-42");
+  assert.equal(azure.searchParams.get("targetRef"), "release/2026.12");
 });

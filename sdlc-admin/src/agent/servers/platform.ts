@@ -13,7 +13,8 @@ import { channelKinds } from "../../notifications/senders.js";
 import { createChannel, listChannels, testChannel } from "../../notifications/service.js";
 import { connectTicketSystem, findProjectByName, getProjectSummary, listProjects, onboardProject } from "../../projects.js";
 import { activeStatuses } from "../../runs/events.js";
-import { cancelRun, closePullRequest, getRun, listRuns, pushPreparedRun, retryRun, startFix } from "../../runs/service.js";
+import { cancelRun, closePullRequest, getPullRequestApproval, getRun, listRuns, pushPreparedRun, retryRun, startFix } from "../../runs/service.js";
+import { getTeamReview } from "../../runs/team-review.js";
 import { providers } from "../../scm/repository-url.js";
 import { ticketProviders, userRequestKinds } from "../../tickets/common.js";
 import { fetchTicket, getStoredTicket, ticketBrief } from "../../tickets/service.js";
@@ -227,7 +228,7 @@ export function platformServer(context: ChatContext): McpServer {
   }));
 
   server.registerTool("start_fix", {
-    description: "Starts isolated code work for a ticket or direct user request on the named project: clone, implement, test in a sandbox, and push a dedicated bugfix/ or feature/ branch. A ticket is optional. Contributors' changes are prepared and saved but not pushed (status 'prepared'); share the run id with a Solution developer or Super admin. Only call after the project is clear and after plan approval if you proposed one.",
+    description: "Starts isolated code work for a ticket or direct user request on the named project: clone, analyze, implement and test in a sandbox. A ticket is optional. Superadmins and Solution developers automatically push a dedicated ticket-named bugfix/ or feature/ branch when checks and project policy allow, then wait for PR review. Contributors stop as 'prepared' and share the run id for a Developer/Superadmin to review and push without rerunning the AI. Only a Superadmin may ask the agent to create a PR, after explicit confirmation; nothing is merged. Only call after the project is clear and after plan approval if you proposed one.",
     inputSchema: {
       project_name: z.string().min(1).describe("Onboarded project name confirmed by the user"),
       ticket_id: z.string().optional().describe("For work imported from Jira or Azure Boards; defaults to the current ticket in this chat"),
@@ -311,23 +312,33 @@ export function platformServer(context: ChatContext): McpServer {
     requireRole(user, pullRequestRoles);
     const id = await latestRunId(context, run_id);
     if (!id) return fail("No fix has been started yet");
-    const run = await getRun(user.org_id, id);
-    if (run.status !== "ready_for_test" || !run.branch) return fail(`A pull request can only be raised for a fix that is ready for test (this run is ${run.status})`);
+    const approval = await getPullRequestApproval(user.org_id, id);
     return okJson({
-      run_id: run.id,
-      branch: run.branch,
-      base_branch: run.base_branch,
-      run_path: `/runs/${run.id}`,
-      run_url: context.session_id ? undefined : new URL(`/runs/${run.id}`, settings.APP_FRONTEND_URL).toString(),
-      note: "Choose Review manually to approve on the run page, or Create PR for me and explicitly confirm in the chat approval card. Only a Super admin can create the PR, and existing review and publishing checks still apply. No pull request has been created.",
+      ...approval,
+      run_path: `/runs/${approval.run_id}`,
+      run_url: context.session_id ? undefined : new URL(`/runs/${approval.run_id}`, settings.APP_FRONTEND_URL).toString(),
+      note: "Choose Create PR to open the provider's prefilled PR form in a new tab and submit it yourself, or Create PR for me to review this published revision and explicitly Confirm and raise PR in chat. Only a Super admin can use agent-created PRs. Existing role, project, revision and remote-head checks still apply. No pull request has been created.",
     });
   }));
 
   server.registerTool("push_prepared_fix", {
-    description: "Pushes a fix a Contributor prepared (status 'prepared') to its feature branch, by run id, without running the AI again. Solution developer or Super admin only. Call when the user asks e.g. 'push run <id>'.",
+    description: "For a prepared fix, offers an in-chat Review and push card bound to the exact saved revision. The user can review the diff and checks, then explicitly confirm approval and the feature-branch push without leaving chat or rerunning the AI. Does not create a PR. Solution developer or Super admin only. Call when the user requests or approves pushing a saved run. External MCP clients must record revision approval before pushing.",
     inputSchema: { run_id: z.string().uuid().describe("Run id the contributor shared") },
   }, guarded(async ({ run_id }: { run_id: string }) => {
     requireRole(user, pushRoles);
+    if (context.session_id) {
+      const saved = await getRun(user.org_id, run_id);
+      if (saved.status !== "prepared" || !saved.has_saved_fix) return fail("Only a prepared fix with saved changes can be pushed");
+      const review = await getTeamReview(user, run_id);
+      if (review.can_review && review.revision) {
+        await pool.query("UPDATE chat_sessions SET project_id = $2, updated_at = now() WHERE id = $1", [context.session_id, saved.project_id]);
+        return okJson({
+          run_id: saved.id, revision: review.revision, base_branch: saved.base_branch,
+          run_path: `/runs/${saved.id}`,
+          note: "Show the Review and push card. Review the saved diff and checks, then click Confirm approval and push to record approval of this exact revision and queue the feature-branch push together. Nothing has been pushed or queued yet. A chat yes alone does not submit the card. Do not call raise_pull_request while this run is prepared; PR review and confirmation happen only after the push finishes.",
+        });
+      }
+    }
     const run = await pushPreparedRun(user, run_id);
     if (context.session_id) {
       await pool.query("UPDATE chat_sessions SET project_id = $2, updated_at = now() WHERE id = $1", [context.session_id, run.project_id]);

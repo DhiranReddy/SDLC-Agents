@@ -10,6 +10,9 @@ import { listInbox, markInboxRead, notifyRun, unreadInboxCount } from "../../src
 import { assertCurrentApproval, getTeamReview, submitTeamReview } from "../../src/runs/team-review.js";
 import { getRun, pushPreparedRun, raisePullRequest, retryRun } from "../../src/runs/service.js";
 import { captureReviewDiff } from "../../src/runs/review.js";
+import { createChatSession, listMessages, startTurn } from "../../src/chat/service.js";
+import { buildApp } from "../../src/main.js";
+import { signAccessToken } from "../../src/auth/tokens.js";
 
 if (!process.env.DATABASE_URL || !/^\/sdlc_[a-z0-9]+_[a-f0-9]{8}$/i.test(new URL(process.env.DATABASE_URL).pathname)) {
   throw new Error("Team review tests require an explicitly configured isolated task database");
@@ -24,6 +27,7 @@ let runId: string;
 let contributor: AuthenticatedUser;
 let developer: AuthenticatedUser;
 let admin: AuthenticatedUser;
+let api: ReturnType<typeof buildApp> | undefined;
 
 before(async () => {
   for (const role of ["contributor", "developer", "super_admin"] as const) {
@@ -67,7 +71,90 @@ after(async () => {
     await pool.query("DELETE FROM audit_log WHERE org_id = $1", [fixture.org_id]);
     await pool.query("DELETE FROM orgs WHERE id = $1", [fixture.org_id]);
   }
-  await pool.end();
+  if (api) await api.close();
+  else await pool.end();
+});
+
+test("chat review and push binds explicit confirmation to one revision and commits review plus queue atomically", async () => {
+  const savedId = (await pool.query<{ id: string }>(
+    `INSERT INTO agent_runs (org_id, project_id, requested_by_id, status, ticket_snapshot, base_branch, fix_patch, review_diff, check_results, submitted_fix)
+     SELECT org_id, project_id, requested_by_id, 'prepared', ticket_snapshot, base_branch, fix_patch, review_diff, check_results, submitted_fix
+     FROM agent_runs WHERE id = $1 RETURNING id`, [runId],
+  )).rows[0].id;
+  const trigger = `chat_push_failure_${tag}`;
+  try {
+    const review = await getTeamReview(admin, savedId);
+    assert.ok(review.revision);
+    const previousProvider = process.env.AGENT_PROVIDER;
+    try {
+      process.env.AGENT_PROVIDER = "fake";
+      const chat = await createChatSession(admin);
+      const turn = await startTurn(admin, chat.session.id, `[[tool:push_prepared_fix {"run_id":"${savedId}"}]]`, { mcp_servers: [] });
+      const result = await turn.run();
+      assert.equal(result.error, null);
+      assert.equal(result.assistant_message.run_id, savedId);
+      assert.deepEqual(result.assistant_message.data?.push_approval, { run_id: savedId, revision: review.revision, base_branch: "main" });
+      const messages = await listMessages(admin, chat.session.id);
+      assert.deepEqual(messages.at(-1)?.data?.push_approval, result.assistant_message.data?.push_approval);
+      assert.equal((await getTeamReview(admin, savedId)).decision, null, "A chat request must not silently approve");
+      assert.equal((await getRun(teamId, savedId)).status, "prepared");
+    } finally {
+      if (previousProvider === undefined) delete process.env.AGENT_PROVIDER;
+      else process.env.AGENT_PROVIDER = previousProvider;
+    }
+
+    const app = buildApp();
+    api = app;
+    const headers = { authorization: `Bearer ${(await signAccessToken({ user_id: admin.id, session_id: admin.session_id })).token}` };
+    const confirm = (revision: string) => app.inject({
+      method: "POST", url: `/runs/${savedId}/push`, headers, payload: { approval: { approved: true, revision } },
+    });
+    const stale = await confirm("0".repeat(64));
+    assert.equal(stale.statusCode, 409, stale.body);
+    assert.match(stale.body, /run changed/);
+    const denied = await api.inject({
+      method: "POST", url: `/runs/${savedId}/push`,
+      headers: { authorization: `Bearer ${(await signAccessToken({ user_id: contributor.id, session_id: contributor.session_id })).token}` },
+      payload: { approval: { approved: true, revision: review.revision } },
+    });
+    assert.equal(denied.statusCode, 403);
+    const unconfirmed = await api.inject({
+      method: "POST", url: `/runs/${savedId}/push`, headers, payload: { approval: { approved: false, revision: review.revision } },
+    });
+    assert.equal(unconfirmed.statusCode, 422, unconfirmed.body);
+    await pool.query("UPDATE projects SET policy = $2 WHERE id = $1", [projectId, JSON.stringify({ push_roles: [] })]);
+    assert.equal((await confirm(review.revision)).statusCode, 403);
+    await pool.query("UPDATE projects SET policy = '{}' WHERE id = $1", [projectId]);
+
+    await pool.query(`CREATE FUNCTION ${trigger}() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF NEW.kind = 'fix_run' AND NEW.payload->>'run_id' = '${savedId}' THEN RAISE EXCEPTION 'injected chat push failure'; END IF;
+        RETURN NEW;
+      END $$`);
+    await pool.query(`CREATE TRIGGER ${trigger} BEFORE INSERT ON jobs FOR EACH ROW EXECUTE FUNCTION ${trigger}()`);
+    await assert.rejects(pushPreparedRun(admin, savedId, { approved: true, revision: review.revision }), /injected chat push failure/);
+    assert.equal((await getTeamReview(admin, savedId)).decision, null, "Queue failure must also roll back the review");
+    assert.equal((await getRun(teamId, savedId)).status, "prepared");
+    await pool.query(`DROP TRIGGER ${trigger} ON jobs`);
+    await pool.query(`DROP FUNCTION ${trigger}()`);
+    const queued = await confirm(review.revision);
+    assert.equal(queued.statusCode, 200, queued.body);
+    assert.equal(queued.json<{ status: string }>().status, "queued");
+    const stored = await pool.query<{ revision: string; jobs: string; reviews: string }>(
+      `SELECT push_approved_revision AS revision,
+        (SELECT count(*) FROM jobs WHERE kind = 'fix_run' AND payload->>'run_id' = $1) AS jobs,
+        (SELECT count(*) FROM run_reviews WHERE run_id = $1::uuid) AS reviews
+       FROM agent_runs WHERE id = $1::uuid`, [savedId],
+    );
+    assert.deepEqual(stored.rows[0], { revision: review.revision, jobs: "1", reviews: "1" });
+    assert.equal((await getRun(teamId, savedId)).pr_url, null, "Confirming a push must not create a PR");
+  } finally {
+    await pool.query(`DROP TRIGGER IF EXISTS ${trigger} ON jobs`);
+    await pool.query(`DROP FUNCTION IF EXISTS ${trigger}()`);
+    await pool.query("UPDATE projects SET policy = '{}' WHERE id = $1", [projectId]);
+    await pool.query("UPDATE agent_runs SET status = 'failed' WHERE id = $1", [savedId]);
+    await pool.query("DELETE FROM jobs WHERE kind = 'fix_run' AND payload->>'run_id' = $1", [savedId]);
+  }
 });
 
 test("team decisions bind to saved revisions and enforce current roles before push", async () => {
@@ -116,16 +203,48 @@ test("team decisions bind to saved revisions and enforce current roles before pu
   await submitTeamReview(admin, runId, { revision: published.revision, decision: "approved" });
   const originalFetch = globalThis.fetch;
   let prWrites = 0;
+  let correctHead = false;
   try {
     globalThis.fetch = async (input, init) => {
       const url = new URL(input instanceof Request ? input.url : input.toString());
       assert.equal(url.hostname, "api.github.com");
-      if (init?.method === "POST") prWrites++;
-      return Response.json({ commit: { sha: "b".repeat(40) } });
+      if (init?.method === "POST") {
+        prWrites++;
+        return Response.json({ html_url: "https://github.com/example/review/pull/42", number: 42 });
+      }
+      return Response.json({ commit: { sha: (correctHead ? "a" : "b").repeat(40) } });
     };
     await assert.rejects(raisePullRequest(admin, runId), /remote branch changed/);
     assert.equal(prWrites, 0);
     assert.equal((await getRun(teamId, runId)).status, "ready_for_test");
+    await pool.query("DELETE FROM run_reviews WHERE run_id = $1 AND revision = $2", [runId, published.revision]);
+    const approval = { approved: true, revision: published.revision, branch: "test" };
+    await assert.rejects(raisePullRequest(admin, runId, approval), /remote branch changed/);
+    assert.equal((await getTeamReview(admin, runId)).decision, null, "A moved remote head must roll back confirmation's review");
+    correctHead = true;
+    const app = api ?? buildApp();
+    api = app;
+    const headers = { authorization: `Bearer ${(await signAccessToken({ user_id: admin.id, session_id: admin.session_id })).token}` };
+    for (const changed of [{ ...approval, revision: "0".repeat(64) }, { ...approval, branch: "changed-branch" }]) {
+      const stale = await app.inject({ method: "POST", url: `/runs/${runId}/pull-request`, headers, payload: { approval: changed } });
+      assert.equal(stale.statusCode, 409, stale.body);
+    }
+    const denied = await app.inject({
+      method: "POST", url: `/runs/${runId}/pull-request`,
+      headers: { authorization: `Bearer ${(await signAccessToken({ user_id: developer.id, session_id: developer.session_id })).token}` },
+      payload: { approval },
+    });
+    assert.equal(denied.statusCode, 403);
+    assert.equal(prWrites, 0, "No PR may be created before valid Superadmin confirmation");
+    const created = await app.inject({ method: "POST", url: `/runs/${runId}/pull-request`, headers, payload: { approval } });
+    assert.equal(created.statusCode, 200, created.body);
+    assert.equal(created.json<{ pr_url: string }>().pr_url, "https://github.com/example/review/pull/42");
+    assert.equal(prWrites, 1);
+    assert.equal((await getTeamReview(admin, runId)).decision?.decision, "approved");
+    const repeated = await app.inject({ method: "POST", url: `/runs/${runId}/pull-request`, headers, payload: { approval } });
+    assert.equal(repeated.statusCode, 200);
+    assert.equal(repeated.json<{ already_raised: boolean }>().already_raised, true);
+    assert.equal(prWrites, 1, "Repeated confirmation must not create another PR");
   } finally {
     globalThis.fetch = originalFetch;
   }

@@ -49,7 +49,7 @@ export function RequirementsReview({ run }: { run: Pick<Run, "requirements_evide
   );
 }
 
-export function RunDiffReview({ runId }: { runId: string }) {
+export function RunDiffReview({ runId, onLoad }: { runId: string; onLoad?: (result: RunDiff | null) => void }) {
   const [result, setResult] = useState<RunDiff | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -57,7 +57,12 @@ export function RunDiffReview({ runId }: { runId: string }) {
   async function load() {
     setBusy(true);
     setError("");
-    try { setResult(await api.runDiff(runId)); }
+    onLoad?.(null);
+    try {
+      const current = await api.runDiff(runId);
+      setResult(current);
+      onLoad?.(current);
+    }
     catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
     finally { setBusy(false); }
   }

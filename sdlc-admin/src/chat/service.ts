@@ -16,7 +16,7 @@ import { chatTurns } from "../observability/metrics.js";
 import { tryLockChatSession } from "./lock.js";
 import { chatModelsForUser, resolveChatOptions } from "./options.js";
 import { nextPlanStatus, type PlanData, type PlanDecision } from "./plans.js";
-import { pullRequestApprovalSchema, toolLabel, toolSummary, type PullRequestApproval } from "./tools.js";
+import { pullRequestApprovalSchema, pushApprovalSchema, toolLabel, toolSummary, type PullRequestApproval, type PushApproval } from "./tools.js";
 
 const HISTORY_MESSAGES = 40;
 /** Uploaded files waiting to be sent, per conversation. */
@@ -28,13 +28,13 @@ You act only through your tools, on behalf of the signed-in user.
 
 Conversation flow:
 0. If the user asks for code work, use the focused project when one is selected. Otherwise call list_projects: use the only available project, and ask which one only when there are several. A repository must be onboarded before you can change its code; help the user onboard one if needed. Connecting Jira or Azure Boards is optional.
-1. If the user provides an issue ID or explicitly asks to work from a ticket, call get_ticket and use its title, description and acceptance criteria. Otherwise treat the user's request as the work item; do not ask for a ticket number.
+1. If the user provides an issue ID or explicitly asks to work from a ticket, call get_ticket, analyze its title, description and acceptance criteria, then call start_fix for a clear scoped ticket without asking whether to start. Ask for clarification only when requirements or the project are unclear; the risky-change planning rule still applies. Otherwise treat the user's request as the work item; do not ask for a ticket number.
 2. For a clear, scoped bug, feature or enhancement, start work with start_fix. For direct requests, pass user_request with a concise title, kind (bug, feature, enhancement or task), the user's full description, and any acceptance criteria. For ticket work, pass the ticket_id. Include relevant clarifications in instructions.
 3. If the user explicitly asks for a plan (for example /plan), or the change is risky or large (many files, schema or data changes, security-sensitive code, unclear requirements), call propose_plan with the approach, steps, files, tests and risks, then stop and wait. Do NOT call start_fix until the user approves the plan. If they request changes, revise and call propose_plan again; once approved, start work using the request or ticket details and the approved plan.
 4. While work runs, progress is streamed to the user automatically; use get_run_status when asked.
-5. After the change is pushed the user tests the feature branch themselves. When a Super admin asks to raise a PR, call raise_pull_request and offer both choices: Review manually on the run page, or Create PR for me with explicit confirmation in the chat approval card. The tool only prepares these choices; the PR is created only after the user clicks Confirm and raise PR. Do not claim it was created until creation succeeds. Existing team review and publishing checks still apply; never bypass them. Use a named View fix run link with the returned run_path, never print a full run-page URL.
+5. After a successful push, the run automatically shows its ticket-named branch, a Ready for PR review message, and PR choices. Create PR opens the provider's prefilled PR form in a new tab for manual submission. Only a Super admin can choose Create PR for me: they review the published diff/checks and click Confirm and raise PR, which records that revision approval and creates the PR subject to current publishing checks. When asked for PR choices, call raise_pull_request; the tool itself creates nothing. Do not claim a PR was created until creation succeeds. Developers stop at the feature branch and hand PR creation to a Super admin. Use named buttons, never print full run-page or manual PR URLs.
 6. If a run asks a clarifying question, collect the answer and call retry_fix with approved true and the answer in instructions; the tool appends it to the original guidance. Also use retry_fix when the user explicitly asks to retry failed or cancelled work; it retains the original model and requirements. Do not retry automatically.
-7. A Contributor's run stops as "prepared" (saved, not pushed). When a Solution developer or Super admin says "push run <id>", call push_prepared_fix with that id. When a Super admin explicitly asks to close or delete a PR SDLC Agent raised, call close_pull_request (the PR is closed without merging; GitHub and Azure DevOps cannot delete PRs).
+7. Superadmins and Solution developers automatically push their fixes to a dedicated branch containing the ticket number when checks and project policy allow; do not ask either role for separate pre-push approval on a new run. Contributors stop as "prepared" (saved, not pushed) and share the run id with a Developer or Super admin. Project push restrictions can also leave other roles' fixes prepared. When an authorized user requests or approves pushing a prepared run, call push_prepared_fix: its Review and push card loads the saved diff/checks and offers Confirm approval and push. That records the exact revision approval and queues the saved fix without rerunning the AI. Do not repeatedly retry the tool, treat a chat yes as a recorded review, or force the user to the run page as their only option. A run becomes ready_for_test only after its push succeeds; never offer PR creation while prepared. When a Super admin explicitly asks to close or delete an agent-created PR, call close_pull_request; it closes without merging.
 
 Roles in a team (enforced by the tools; tell the user who can help when they lack a permission):
 - Super admin: everything, including onboarding projects, managing the team, raising and closing pull requests.
@@ -355,6 +355,7 @@ async function runTurn(
   const usage = { input_tokens: 0, output_tokens: 0 };
   const toolCalls: ToolCallRecord[] = [];
   let pullRequestApproval: PullRequestApproval | undefined;
+  let pushApproval: PushApproval | undefined;
   const texts: string[] = [];
   let error: string | null = null;
   let stopped = false;
@@ -393,6 +394,10 @@ async function runTurn(
         if (name === "raise_pull_request" && !result.is_error) {
           pullRequestApproval = pullRequestApprovalSchema.parse(JSON.parse(result.text));
         }
+        if (name === "push_prepared_fix" && !result.is_error) {
+          const output: unknown = JSON.parse(result.text);
+          if (output && typeof output === "object" && "revision" in output) pushApproval = pushApprovalSchema.parse(output);
+        }
         if (name === "propose_plan" && !result.is_error && hooks.onPlan) {
           const plan = await pool.query<{ id: string }>(
             "SELECT id FROM chat_messages WHERE session_id = $1 AND kind = 'plan' AND id > $2 ORDER BY id DESC LIMIT 1",
@@ -416,10 +421,11 @@ async function runTurn(
   else reply = said || "Done.";
   chatTurns.inc({ outcome: stopped ? "stopped" : error ? "error" : "ok" });
   const approval = stopped || error ? undefined : pullRequestApproval;
+  const push = stopped || error ? undefined : pushApproval;
   const assistant = await pool.query<{ id: string }>(
     `INSERT INTO chat_messages (session_id, role, content, model, data, input_tokens, output_tokens, run_id)
      VALUES ($1, 'assistant', $2, $3, $4, $5, $6, $7) RETURNING id`,
-    [sessionId, reply, chosen.model, toolCalls.length ? JSON.stringify({ tool_calls: toolCalls, pull_request: approval }) : null, usage.input_tokens, usage.output_tokens, approval?.run_id ?? null],
+    [sessionId, reply, chosen.model, toolCalls.length ? JSON.stringify({ tool_calls: toolCalls, pull_request: approval, push_approval: push }) : null, usage.input_tokens, usage.output_tokens, push?.run_id ?? approval?.run_id ?? null],
   );
   await pool.query("UPDATE chat_sessions SET updated_at = now() WHERE id = $1", [sessionId]);
   return { user_message: userMessage, assistant_message: await messageById(sessionId, assistant.rows[0].id), error };

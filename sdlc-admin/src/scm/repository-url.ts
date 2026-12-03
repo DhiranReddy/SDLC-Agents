@@ -13,6 +13,18 @@ export interface RepositoryRef {
   name: string;
 }
 
+export function pullRequestCreateUrl(ref: RepositoryRef, base: string, branch: string): string {
+  const url = new URL(ref.provider === "github"
+    ? `${ref.url}/compare/${encodeURIComponent(base)}...${encodeURIComponent(branch)}`
+    : `${ref.url}/pullrequestcreate`);
+  if (ref.provider === "github") url.searchParams.set("expand", "1");
+  else {
+    url.searchParams.set("sourceRef", branch);
+    url.searchParams.set("targetRef", base);
+  }
+  return url.toString();
+}
+
 export class ScmError extends Error {
   constructor(message: string, readonly statusCode = 400) {
     super(message);

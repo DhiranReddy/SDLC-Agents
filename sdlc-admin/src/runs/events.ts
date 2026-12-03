@@ -57,9 +57,9 @@ export async function setRunStatus(
   return Boolean(updated.rowCount);
 }
 
-export async function postAssistantMessage(sessionId: string | null, content: string, runId: string | null = null, db: Queryable = pool): Promise<void> {
+export async function postAssistantMessage(sessionId: string | null, content: string, runId: string | null = null, db: Queryable = pool, data?: Record<string, unknown>): Promise<void> {
   if (!sessionId) return;
-  await db.query("INSERT INTO chat_messages (session_id, role, content, run_id) VALUES ($1, 'assistant', $2, $3)", [sessionId, content, runId]);
+  await db.query("INSERT INTO chat_messages (session_id, role, content, run_id, data) VALUES ($1, 'assistant', $2, $3, $4)", [sessionId, content, runId, data ? JSON.stringify(data) : null]);
   await db.query("UPDATE chat_sessions SET updated_at = now() WHERE id = $1", [sessionId]);
 }
 

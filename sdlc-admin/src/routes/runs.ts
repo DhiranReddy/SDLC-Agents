@@ -172,7 +172,7 @@ export async function runRoutes(fastify: FastifyInstance): Promise<void> {
     schema: {
       tags: [TAG],
       summary: "Start code work for a ticket or direct user request",
-      description: "Any team member. A ticket integration is optional. Shared-team changes stop at `prepared` until a Solution developer or Super admin reviews and approves the saved revision and explicitly pushes it. Personal workspaces retain their existing workflow.",
+      description: "Any team member. A ticket integration is optional. Superadmins and Solution developers automatically push a ticket-named feature branch when checks and project policy allow. Contributors stop at `prepared` and share the run id for an authorized developer or Superadmin to review and push. Agent-created PRs remain Superadmin-only and require explicit confirmation.",
       security: bearer,
       body: startRunBody,
       response: {
@@ -314,24 +314,26 @@ export async function runRoutes(fastify: FastifyInstance): Promise<void> {
     schema: {
       tags: [TAG],
       summary: "Push a reviewed, prepared fix (by run id)",
-      description: "Solution developer or Super admin. Shared teams require approval of the exact saved revision. Re-applies the saved, checked change to a fresh clone and pushes the feature branch; the AI does not run again.",
+      description: "Solution developer or Super admin. Shared teams require approval of the exact saved revision. An optional explicit approval records that revision's review and queues its push in one transaction. Re-applies the saved, checked change to a fresh clone and pushes the feature branch; the AI does not run again.",
       security: bearer,
       params: runParams,
+      body: z.object({ approval: z.object({ approved: z.literal(true), revision: z.string().min(1).max(128) }).optional() }).optional(),
       response: { 200: runOut, 403: errorResponse, 404: errorResponse, 409: errorResponse },
     },
-  }, async (request) => pushPreparedRun(currentUser(request), request.params.run_id));
+  }, async (request) => pushPreparedRun(currentUser(request), request.params.run_id, request.body?.approval));
 
   app.post("/runs/:run_id/pull-request", {
     preHandler: requireRole(pullRequestRoles),
     schema: {
       tags: [TAG],
       summary: "Raise the pull request into the base branch (one click, after testing)",
-      description: "Super admin only.",
+      description: "Super admin only. Optional explicit approval records the exact published revision's review in the same transaction as PR creation; current role, project, revision and remote-head checks apply.",
       security: bearer,
       params: runParams,
+      body: z.object({ approval: z.object({ approved: z.literal(true), revision: z.string().min(1).max(128), branch: z.string().min(1) }).optional() }).optional(),
       response: { 200: z.object({ pr_url: z.string(), pr_number: z.number().nullable(), already_raised: z.boolean() }), 404: errorResponse, 409: errorResponse },
     },
-  }, async (request) => raisePullRequest(currentUser(request), request.params.run_id));
+  }, async (request) => raisePullRequest(currentUser(request), request.params.run_id, request.body?.approval));
 
   app.post("/runs/:run_id/close-pull-request", {
     preHandler: requireRole(pullRequestRoles),

@@ -56,35 +56,38 @@ export async function getTeamReview(user: AuthenticatedUser, runId: string, db: 
 }
 
 export async function submitTeamReview(user: AuthenticatedUser, runId: string, input: { revision: string; decision: Decision; comment?: string }) {
+  return inTransaction((db) => recordTeamReview(db, user, runId, input));
+}
+
+/** Uses the caller's transaction so confirmation and push queueing can commit together. */
+export async function recordTeamReview(db: Queryable, user: AuthenticatedUser, runId: string, input: { revision: string; decision: Decision; comment?: string }) {
   if (input.decision === "changes_requested" && !input.comment?.trim()) throw conflict("A reason is required when requesting changes");
-  return inTransaction(async (db) => {
-    const member = await activeRunMember(user, db);
-    const locked = await db.query<{ revision: string | null; status: string; fix_patch: string | null; review_diff: { truncated: boolean; files: Array<{ binary: boolean }> } | null }>(
-      "SELECT run_review_revision(r) AS revision, status, fix_patch, review_diff FROM agent_runs r WHERE id = $1 AND org_id = $2 FOR UPDATE",
-      [runId, user.org_id],
-    );
-    const run = locked.rows[0];
-    if (!run) throw notFound("Run not found");
-    if (member.personal || !((run.status === "prepared" && hasRole(member.role, pushRoles)) ||
-      (run.status === "ready_for_test" && member.role === "super_admin"))) {
-      throw forbidden("Your current team role cannot review this run");
-    }
-    if (!run.revision || run.revision !== input.revision) throw conflict("The run changed; refresh and review the current revision");
-    if (input.decision === "approved" && (!run.review_diff || run.review_diff.truncated !== false ||
-      !Array.isArray(run.review_diff.files) || run.review_diff.files.length === 0 || run.review_diff.files.some((file) => file.binary))) {
-      throw conflict("The full diff is not available for review; request changes instead");
-    }
-    if (input.decision === "approved" && run.fix_patch && !isDeepStrictEqual(captureReviewDiff(run.fix_patch), run.review_diff)) {
-      throw conflict("The saved diff does not match the saved patch; request changes instead");
-    }
-    await db.query(
-      "INSERT INTO run_reviews (run_id, revision, reviewer_user_id, decision, comment) VALUES ($1, $2, $3, $4, $5)",
-      [runId, run.revision, user.id, input.decision, input.comment?.trim() || null],
-    );
-    await audit(user.org_id, user.email, `run.review.${input.decision}`, { run_id: runId, revision: run.revision }, db);
-    await notifyRun(runId, input.decision === "approved" ? "review_approved" : "review_changes_requested", {}, db);
-    return getTeamReview(user, runId, db);
-  });
+  const member = await activeRunMember(user, db);
+  const locked = await db.query<{ revision: string | null; status: string; fix_patch: string | null; review_diff: { truncated: boolean; files: Array<{ binary: boolean }> } | null }>(
+    "SELECT run_review_revision(r) AS revision, status, fix_patch, review_diff FROM agent_runs r WHERE id = $1 AND org_id = $2 FOR UPDATE",
+    [runId, user.org_id],
+  );
+  const run = locked.rows[0];
+  if (!run) throw notFound("Run not found");
+  if (member.personal || !((run.status === "prepared" && hasRole(member.role, pushRoles)) ||
+    (run.status === "ready_for_test" && member.role === "super_admin"))) {
+    throw forbidden("Your current team role cannot review this run");
+  }
+  if (!run.revision || run.revision !== input.revision) throw conflict("The run changed; refresh and review the current revision");
+  if (input.decision === "approved" && (!run.review_diff || run.review_diff.truncated !== false ||
+    !Array.isArray(run.review_diff.files) || run.review_diff.files.length === 0 || run.review_diff.files.some((file) => file.binary))) {
+    throw conflict("The full diff is not available for review; request changes instead");
+  }
+  if (input.decision === "approved" && run.fix_patch && !isDeepStrictEqual(captureReviewDiff(run.fix_patch), run.review_diff)) {
+    throw conflict("The saved diff does not match the saved patch; request changes instead");
+  }
+  await db.query(
+    "INSERT INTO run_reviews (run_id, revision, reviewer_user_id, decision, comment) VALUES ($1, $2, $3, $4, $5)",
+    [runId, run.revision, user.id, input.decision, input.comment?.trim() || null],
+  );
+  await audit(user.org_id, user.email, `run.review.${input.decision}`, { run_id: runId, revision: run.revision }, db);
+  await notifyRun(runId, input.decision === "approved" ? "review_approved" : "review_changes_requested", {}, db);
+  return getTeamReview(user, runId, db);
 }
 
 export async function assertCurrentApproval(db: Queryable, runId: string, revision: string | null): Promise<void> {
