@@ -251,6 +251,34 @@ Configure `github_app.id`, `github_app.slug` and a PEM `github_app.private_key` 
 
 App-backed onboarding issues fresh installation tokens scoped to one repository and validates the provider response. Contents and Pull requests permissions are needed for repository work; delivery workflows additionally require Actions access. The pipeline refreshes host Git authentication before publication rather than reusing a potentially expired clone token. Existing OAuth-backed projects stay OAuth-backed. Disconnecting local App association blocks future use by App-backed projects, but does not revoke tokens already issued by GitHub; remove/revoke the installation in GitHub when immediate revocation is required. No App credentials are exposed to the UI or sandbox.
 
+### Production feedback APIs
+
+| Method and path | Access and behavior |
+|---|---|
+| `GET /runs/:id/readiness` | Member; historical snapshot, always marked as requiring refresh |
+| `POST /runs/:id/readiness/refresh` | Member; reads GitHub checks/statuses/reviews/protection/rules at the exact PR head; no external writes |
+| `GET/PUT /projects/:id/quality/policy` | Members read; Super admins configure disabled-by-default quality gates |
+| `GET/POST /projects/:id/quality/reports` | Members read; project push roles import bounded SHA-scoped evidence |
+| `GET /projects/:id/quality/gate` | Members evaluate current evidence and active exceptions for a full commit SHA |
+| `GET/POST /projects/:id/quality/exceptions` | Members read; Super admins create reasoned, expiring SHA/target-scoped exceptions; `POST .../:exception_id/revoke` revokes |
+| `GET/PUT /projects/:id/monitoring` | Members read; Super admins enable/disable ingestion |
+| `POST /projects/:id/monitoring/secret` | Super admin; returns a newly generated secret once and invalidates the previous one |
+| `POST /webhooks/monitoring/:id` | Requires `Authorization: Bearer <monitoring-secret>`; ingests an alert, never starts a run |
+| `GET /projects/:id/monitoring/proposals` | Members read; `/approve` and `/reject` require explicit confirmation and current project start permission |
+| `GET/POST /projects/:id/release-bundles` | Members read; project push roles draft from up to 20 merged runs |
+| `POST /projects/:id/release-bundles/:bundle_id/publish` | Super admin; exact `content_hash`, `approved: true` and `checks_confirmed: true`; immutable internal publication only |
+| `GET /projects/:id/delivery-analytics?days=30&environment=production` | Super admin; bounded 1-365 day project/team-scoped metrics with provenance and missing-data counts |
+
+Readiness supports GitHub only. The App/OAuth account needs Checks/status/review access and permission to read branch protection and active repository rules. A 403/404 for policy evidence is unknown, not an unprotected-branch pass. Bounded responses, stale approvals, missing required checks, incompatible repository/branches and moving PR heads cannot produce a ready result. Code-owner/last-pusher requirements and unsupported rules need provider-side confirmation. These snapshots are evidence, not merge authorization.
+
+Quality report imports use `{commit_sha, kind, source, payload}`. Kinds are `sarif`, `coverage` (for example `{"percentage":85}`), and `dependencies` (normalized components/licenses/vulnerabilities or supported CycloneDX). Every report is immutable and explicitly **operator-imported**. Policies configure `enabled`, `required_kinds`, `blocked_severities`, `blocked_licenses` and `minimum_coverage`. Missing required evidence fails a configured gate. Latest reports are selected deterministically; exceptions need a reason, target and expiry, and revocation/expiry changes evaluation. License names are syntactically checked, not registry-certified. Project-row locks serialize policy/report/exception changes with internal bundle publication. No scanner is automatically executed and repository code is not uploaded.
+
+For monitoring, generate a secret on the project Monitoring page, enable ingestion, then configure an HTTPS adapter that sends `delivery_id`, `source`, `service`, `environment`, `observedAt` (ISO timestamp with timezone), `severity`, `summary` and optionally `release_id`. This is a generic normalized adapter contract, not native Azure Monitor/Sentry signature support. Do not send secrets or full production logs. Alert content is treated as untrusted context. Ingestion deduplicates deliveries/proposals and scopes release links to the project. Approve with `{approved:true}` or reject with `{rejected:true}`. An abandoned approval claim is reconciled with 409 and requires another explicit approval; stale handlers are fenced at the run-creation transaction.
+
+Bundles include recorded requirement claims and test references, not semantic proof. Operators supply deployment checks and rollback instructions; confirming them is not execution evidence. Publishing re-reads provider readiness, verifies the merged SHA and unchanged source, then locks the project and re-evaluates quality/current admin membership transactionally. It creates neither a GitHub Release nor a deployment. Existing push, PR and workflow-dispatch permissions remain unchanged.
+
+Analytics deliberately distinguish run cohorts from environment-specific workflow outcomes. Merge time is the observed merge receipt (not the run's earlier `finished_at`); workflow completion time is retained on first completed observation. Old deliveries with no trustworthy completion timestamp are reported separately. Reported recovery pairs degradation and health for a release-linked service/environment; absent/unresolved observations yield no recovery sample. Costs use current configured `USAGE_PRICES`, not invoices; any unpriced run makes complete cohort spend unavailable. See the response's `methodology` field for denominators and sampling limitations.
+
 ### Approved GitHub Actions delivery
 
 `GET/PUT /projects/:id/delivery-config` reads/configures a trusted workflow and allowed environments (Super admin writes).

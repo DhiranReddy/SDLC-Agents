@@ -21,11 +21,11 @@ Status: `[ ]` not started · `[~]` in progress · `[x]` done · `[!]` blocked
 ### Frontend
 - [x] **9. Error, not-found and loading states** — `error.tsx`, `not-found.tsx`, `loading.tsx` per route group, skeleton loaders.
 - [x] **10. Session expiry** — a 401 mid-session sends the user to login and returns them to where they were.
-- [~] **11. Accessibility** — axe audit, keyboard paths through the composer and its menus, focus management, dark-mode contrast. _(Automated WCAG axe checks pass on sign-in, sign-up, chat and run-detail screens in the fake-provider browser journey; full keyboard, screen-reader, dark-mode and other-page audits remain.)_
+- [~] **11. Accessibility** — axe audit, keyboard paths through the composer and its menus, focus management, dark-mode contrast. _(Automated WCAG axe checks cover sign-in, sign-up, chat, run detail, administration entry points, lifecycle evidence, Insights, Quality and Monitoring in the fake-provider browser journeys; full keyboard, screen-reader, dark-mode and other-state audits remain.)_
 
 ### Process
 - [~] **12. Tooling** — ESLint + Prettier for both packages, Dependabot, CI runs lint; CI and Docker images validated on a real runner. _(The six dependency findings are resolved: the production audit reports zero vulnerabilities, and CI now gates moderate-or-higher production findings. CI workflow and Docker images still need validation on a real GitHub runner.)_
-- [~] **13. End-to-end tests** — Playwright: login → onboarding → chat → start run → run detail, using a fake model provider so CI needs no keys. _(Both Chromium journeys pass against the production UI bundle and an isolated fake-provider API, including selected-model display, persisted release/linked health evidence and accessibility checks. The workflow journey skips onboarding and stops before a real branch or PR; the worker was disabled during this browser validation.)_
+- [~] **13. End-to-end tests** — Playwright: login → onboarding → chat → start run → run detail, using a fake model provider so CI needs no keys. _(All four Chromium journeys pass against the production UI bundle and an isolated fake-provider API, including selected-model display, administration, persisted release/linked health evidence, production analytics/quality/monitoring pages and accessibility checks. The workflow journey skips onboarding and stops before a real branch or PR; the worker was disabled during this browser validation.)_
 
 ## Phase 2 — soon after launch
 
@@ -36,6 +36,10 @@ Status: `[ ]` not started · `[~]` in progress · `[x]` done · `[!]` blocked
 - [x] **Ticket sync back** — explicitly confirmed Jira/Azure Boards comments and supported status transitions, with scoped permissions and audit records. No automatic ticket writes.
 - [x] **Approval-gated ticket triggers** — project-configured labels on supported Jira/Azure Boards webhooks create durable, deduplicated proposals in an approval inbox. Work starts only after explicit, role-checked approval with refreshed ticket content and normal budget/concurrency restrictions. External webhook setup remains required.
 - [~] **Release and operations integration** — manual evidence plus configured GitHub Actions deploy/rollback/health-check requests, explicit Super admin approval, durable dispatch state, correlation-checked status refresh, and uncertain-dispatch recovery without blind retries. Actual operations run through the repository-owned adapter and GitHub environment protections. Azure Pipelines delivery, scheduled monitoring and autonomous rollback remain external.
+- [x] **PR readiness evidence** — explicit GitHub refresh for the exact PR head, CI/status checks, current-commit approvals and branch rules. Unknown permissions, incomplete responses, unsupported constraints and moving heads cannot pass. Azure Repos readiness and independent code-owner/last-pusher proof remain unsupported.
+- [x] **Quality evidence policies** — bounded operator imports of SHA-scoped SARIF, coverage and dependency/license evidence; disabled-by-default gates and audited, expiring exceptions. Imports require project push permission; evidence is not independently scanner-verified.
+- [x] **Monitoring-to-fix proposals** — authenticated generic alert adapter, rotation, deduplication, scoped release correlation and transactionally fenced explicit approval. Native provider adapters, scheduled probes and automatic production actions remain outside this feature.
+- [x] **Internal release bundles** — draft Markdown from merged runs, criteria/test evidence, manual deployment checks and rollback guidance; exact-content Super admin publication rechecks provider readiness, source, membership and configured quality gates. No GitHub Release or deployment is created.
 
 ### Admin
 - [ ] **Enterprise sign-in** — SAML/OIDC SSO, email-domain allowlist, enforced 2FA for password accounts.
@@ -53,7 +57,7 @@ Status: `[ ]` not started · `[~]` in progress · `[x]` done · `[!]` blocked
 - [x] **Repo memory** — editable, curated per-project notes (build quirks and conventions) supplied as bounded reference context to fix runs; automatic learning remains out of scope.
 - [ ] **Codebase index** — search/embeddings over the repo so planning is faster and cheaper.
 - [~] **Policies** — protected paths, change limits, base branch and per-project start/push/PR role restrictions are configurable and enforced; required reviewers and ticket filters (e.g. priority ≥ P2) remain.
-- [ ] **Value dashboard** — time saved, PR merge rate, cost per merged fix.
+- [~] **Value dashboard** — project Insights includes merge rate, observed workflow frequency/failure, reported recovery and per-model estimated spend per merged outcome. Definitions distinguish request-to-observed-merge from DORA lead time; missing prices/timestamps remain unavailable. Time-saved and independently measured production outcomes are not invented.
 - [ ] **Model routing** — cheaper model for planning, stronger for fixing, automatic fallback on provider errors.
 - [ ] **VS Code extension** — start and watch runs from the editor over the existing MCP endpoint.
 - [ ] **Billing** — Stripe plans, seats and usage-based overage on top of the usage tables.

@@ -87,6 +87,16 @@ Project push restrictions apply to automatic publication as well as prepared fix
 
 To enable App access, register/install a GitHub App on the selected repositories, configure `github_app.id`, `github_app.slug` and the server-side `github_app.private_key`, then associate its installation from Integrations as a Super admin. Grant Contents and Pull requests access; delivery orchestration additionally needs Actions access. The connected GitHub identity must own the personal installation or administer its organization (OAuth `read:org` may require reconnection). Existing OAuth-backed projects remain unchanged. Live installation credentials are not supplied automatically.
 
+### Production feedback loop
+
+- **PR readiness:** refresh a run's GitHub CI, review and branch-rule evidence for its exact PR head. Missing permissions, truncated responses, unsupported rules, code-owner/last-pusher requirements and a moving head remain explicitly unknown, never green. Snapshots do not authorize a merge. Azure Repos readiness is not yet supported.
+- **Quality evidence:** project Quality pages accept SHA-scoped SARIF, coverage and dependency/license evidence, including bounded CycloneDX imports. Project push permission is required to import; Super admins configure gates and time-limited, audited exceptions. Evidence is operator-imported, not a claim that the platform ran or independently verified a scanner.
+- **Monitoring proposals:** project Monitoring pages configure a secret-protected generic alert webhook and deduplicated proposals linked to release evidence. Only an explicit, role-checked approval starts a fix. Secret rotation, rejection and abandoned-claim reconciliation do not deploy, roll back or automatically rerun work. Native Sentry/Azure Monitor adapters and scheduled probes are not included.
+- **Release bundles:** project Insights pages draft Markdown notes from selected merged runs, requirements/test evidence, deployment checks and rollback guidance. Super admin publication rechecks the exact source, fresh PR readiness, current membership and configured quality gates. Publication is an immutable **internal record**, not a GitHub Release or a deployment.
+- **Delivery analytics:** Insights shows observed workflow outcomes, request-to-observed-merge time, reported recovery and per-model token cost estimates. Missing prices or timestamps remain unavailable rather than becoming zero. Manual release records are not counted as provider deployments; these metrics are not an independently measured DORA/SLA score.
+
+GitHub readiness additionally needs permission to read Checks, commit statuses, reviews, branch protection and active rulesets. Unreadable protection is not assumed to be absent. Configured quality gates block internal bundle publication; they do not silently change existing branch-push, PR-creation or delivery-dispatch behavior. GitHub branch rules and protected environments remain the external enforcement boundary.
+
 ### SDLC coverage and remaining boundaries
 
 The application supports requirements capture and approved planning, implementation, independent verification, approved review follow-up commits, ticket updates, and GitHub Actions delivery orchestration. It is not a self-contained cloud deployment or continuous-monitoring platform: a repository-owned delivery adapter, GitHub environment protections and valid OAuth permissions are required. Azure Pipelines delivery, scheduled monitoring and autonomous rollback remain outside this integration. See the [delivery setup and workflow contract](infra/README.md#delivery-and-operations).
@@ -327,8 +337,9 @@ The backend suite also includes `sdlc-admin/tests/runs/pipeline.test.ts`: direct
 
 `sdlc-ui/e2e/` holds a Playwright suite (Chromium) covering sign-in with email and password → skipping onboarding →
 a chat message with a streamed reply → starting a fix run from chat → the run detail page, including selected-model metadata.
-A second journey records release evidence, links a degraded health observation and verifies both persist after a reload.
-Both journeys include accessibility checks; finite entrance animations finish before contrast is measured. No model keys or
+Three further journeys open approval/recovery/App administration, persist release/linked health evidence, and load production
+analytics/quality/monitoring pages through the real API. All four include accessibility checks; finite entrance animations
+finish before contrast is measured. No model keys or
 trackers are needed:
 
 - **Fake model provider** (`sdlc-admin/src/agent/providers/fake.ts`): `AGENT_PROVIDER=fake` routes every model to it
@@ -350,8 +361,9 @@ E2E_DATABASE_URL=postgresql://postgres:postgres@localhost:5432/sdlc_agent_e2e np
 ```
 
 Playwright starts the fake Boards server, an API on port 8100 (`AGENT_PROVIDER=fake`) and `next dev` on port 3100
-(`NEXT_DIST_DIR=.next-e2e`), so it runs next to your normal dev servers. `E2E_DATABASE_URL` (optional) points the
-seed and that API at a separate database; create it first. Outside CI, servers already listening on
+(`NEXT_DIST_DIR=.next-e2e`), so it runs next to your normal dev servers. Set `E2E_DATABASE_URL` explicitly to a dedicated
+test database; create it first. Seeding refuses a missing or mismatched explicit database URL. Use a unique
+`E2E_EMAIL` and `E2E_PROJECT` to avoid resetting another test fixture. Outside CI, servers already listening on
 `E2E_API_URL` / `E2E_BASE_URL` / `E2E_BOARDS_URL` are reused — only point these at servers started with
 `AGENT_PROVIDER=fake` and the same database. Other overrides: `E2E_EMAIL`, `E2E_PASSWORD`, `E2E_PROJECT`,
 `E2E_UI_COMMAND`.
