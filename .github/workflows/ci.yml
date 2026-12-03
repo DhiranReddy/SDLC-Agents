@@ -153,6 +153,9 @@ jobs:
         run: npx playwright install --with-deps chromium
         working-directory: sdlc-ui
 
+      - name: Verify isolated-browser runner against trusted fixtures
+        run: npm run test:browser --workspace sdlc-admin
+
       - name: Apply database migrations
         run: npm run migrate --workspace sdlc-admin
 
