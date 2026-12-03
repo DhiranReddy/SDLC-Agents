@@ -7,6 +7,7 @@ import { authenticate, currentUser, requireRole } from "../auth/middleware.js";
 import { settings } from "../config.js";
 import { connectionProviders, type ConnectionProvider } from "../connections/providers.js";
 import { listAccessibleRepositories, listRepositoryBranches } from "../connections/repositories.js";
+import { listAccessibleJiraProjects } from "../connections/jira-projects.js";
 import { completeConnection, deleteConnection, listConnections, startConnection } from "../connections/service.js";
 import { adminRoles } from "../models.js";
 import { bearer, errorResponse } from "./auth.js";
@@ -94,6 +95,25 @@ export async function connectionRoutes(fastify: FastifyInstance): Promise<void> 
     await deleteConnection(currentUser(request), request.params.provider);
     return reply.code(204).send(null);
   });
+
+  app.get("/connections/atlassian/projects", {
+    preHandler: requireRole(adminRoles),
+    schema: {
+      tags: [TAG],
+      summary: "Jira projects across sites accessible to the user's connected Atlassian account",
+      security: bearer,
+      response: {
+        200: z.object({
+          items: z.array(z.object({
+            id: z.string(), key: z.string(), name: z.string(),
+            cloud_id: z.string(), site_url: z.string(), site_name: z.string(),
+          })),
+        }),
+        403: errorResponse,
+        412: errorResponse,
+      },
+    },
+  }, async (request) => listAccessibleJiraProjects(currentUser(request)));
 
   app.get("/connections/:provider/repositories", {
     preHandler: requireRole(adminRoles),

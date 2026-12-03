@@ -6,6 +6,7 @@ import { ArrowRight, MessageSquareText, Search, SearchX, Ticket, Workflow } from
 import type { Run } from "@/lib/api";
 import { shortAge } from "@/lib/format";
 import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -13,14 +14,17 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { EmptyBlock, IconTile, isActiveRun, Page, PageHeader, RunBadge, runTone } from "../../components/ui";
 import { useWorkspace } from "../../components/workspace-shell";
 
-type Filter = "all" | "active" | "attention" | "needs_input" | "prepared" | "ready_for_test" | "done" | "failed";
+type Filter = "all" | "active" | "attention" | "review" | "changes_requested" | "approved" | "needs_input" | "prepared" | "ready_for_test" | "done" | "failed";
 
 const filters: Array<{ id: Filter; label: string; match: (run: Run) => boolean }> = [
   { id: "all", label: "All", match: () => true },
   { id: "active", label: "In progress", match: (run) => isActiveRun(run.status) },
-  { id: "attention", label: "Waiting on you", match: (run) => run.status === "needs_input" || run.status === "ready_for_test" },
+  { id: "attention", label: "Waiting on you", match: (run) => ["needs_input", "prepared", "ready_for_test"].includes(run.status) },
+  { id: "review", label: "Team review", match: (run) => run.status === "prepared" || run.status === "ready_for_test" },
+  { id: "changes_requested", label: "Changes requested", match: (run) => run.review_status === "changes_requested" },
+  { id: "approved", label: "Approved", match: (run) => run.review_status === "approved" },
   { id: "needs_input", label: "Needs input", match: (run) => run.status === "needs_input" },
-  { id: "prepared", label: "Waiting for push", match: (run) => run.status === "prepared" },
+  { id: "prepared", label: "Prepared changes", match: (run) => run.status === "prepared" },
   { id: "ready_for_test", label: "Ready to test", match: (run) => run.status === "ready_for_test" },
   { id: "done", label: "PR raised", match: (run) => run.status === "pr_raised" || run.status === "merged" },
   { id: "failed", label: "Failed", match: (run) => run.status === "failed" },
@@ -101,6 +105,7 @@ export default function RunsPage() {
                           {run.requested_by && <> · by {run.requested_by_id === user.id ? "you" : run.requested_by.name ?? run.requested_by.email}</>}
                         </span>
                       </span>
+                      {run.review_status && <Badge variant={run.review_status === "changes_requested" ? "destructive" : "secondary"}>{run.review_status === "approved" ? "Approved" : run.review_status === "changes_requested" ? "Changes requested" : "Awaiting review"}</Badge>}
                       <RunBadge status={run.status} className="hidden sm:inline-flex" />
                       <Tooltip>
                         <TooltipTrigger asChild>

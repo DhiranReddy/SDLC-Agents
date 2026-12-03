@@ -1,4 +1,4 @@
-export const notificationEvents = ["fix_started", "input_needed", "fix_prepared", "fix_ready", "fix_failed", "pr_raised", "pr_merged", "pr_closed"] as const;
+export const notificationEvents = ["fix_started", "input_needed", "fix_prepared", "fix_ready", "fix_failed", "pr_raised", "pr_merged", "pr_closed", "review_approved", "review_changes_requested"] as const;
 export type NotificationEvent = (typeof notificationEvents)[number];
 
 export interface RunNotificationData {
@@ -37,6 +37,8 @@ const headline: Record<NotificationEvent, string> = {
   pr_raised: "Pull request raised",
   pr_merged: "Pull request merged",
   pr_closed: "Pull request closed",
+  review_approved: "Review approved",
+  review_changes_requested: "Review changes requested",
 };
 
 export function buildMessage(data: RunNotificationData): NotificationMessage {

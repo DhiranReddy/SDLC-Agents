@@ -19,6 +19,8 @@ import { bearer, errorResponse } from "./auth.js";
 const TAG = "Chat";
 const sessionOut = z.object({
   id: z.string().uuid(),
+  user_id: z.string().uuid(),
+  is_read_only: z.boolean(),
   title: z.string(),
   project_id: z.string().uuid().nullable(),
   ticket_id: z.string().uuid().nullable(),
@@ -210,7 +212,7 @@ export async function chatRoutes(fastify: FastifyInstance): Promise<void> {
       .header("Content-Type", file.mime_type.startsWith("text/") ? `${file.mime_type}; charset=utf-8` : file.mime_type)
       .header("Content-Disposition", `${disposition}; filename*=UTF-8''${encodeURIComponent(file.file_name)}`)
       .header("X-Content-Type-Options", "nosniff")
-      .header("Cache-Control", "private, max-age=3600")
+      .header("Cache-Control", "private, no-store")
       .send(file.content);
   });
 
@@ -330,7 +332,13 @@ export async function chatRoutes(fastify: FastifyInstance): Promise<void> {
     let idle = 0;
     while (!closed) {
       try {
-        const updates = await chatUpdates(user, request.params.session_id, afterMessage, afterEvent);
+        await authenticate(request);
+        const active = currentUser(request);
+        if (active.org_id !== user.org_id) {
+          reply.raw.write(sseFrame("error", { message: "The selected team changed; reopen this conversation in its team" }));
+          break;
+        }
+        const updates = await chatUpdates(active, request.params.session_id, afterMessage, afterEvent);
         for (const message of updates.messages) {
           afterMessage = message.id;
           reply.raw.write(`event: message\nid: m${message.id}\ndata: ${JSON.stringify(message)}\n\n`);
@@ -346,6 +354,10 @@ export async function chatRoutes(fastify: FastifyInstance): Promise<void> {
         }
       } catch (error) {
         request.log.warn({ err: error }, "chat stream poll failed");
+        if (error instanceof AppError && [401, 403, 404].includes(error.statusCode)) {
+          reply.raw.write(sseFrame("error", { message: error.message }));
+          break;
+        }
       }
       await new Promise((resolve) => setTimeout(resolve, 1000));
     }

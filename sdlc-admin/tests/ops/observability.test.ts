@@ -44,8 +44,8 @@ test("every request log line carries the request id, and handlers see it after t
     const response = await app.inject({ method: "POST", url: "/echo", headers: { "x-request-id": "trace-42" }, payload: { big: "x".repeat(10_000) } });
     assert.equal(response.headers["x-request-id"], "trace-42");
     assert.deepEqual(response.json(), { id: "trace-42" });
-    const requestLines = lines.filter((line) => line.msg === "handling" || line.msg === "incoming request" || line.msg === "request completed");
-    assert.equal(requestLines.length, 3);
+    const requestLines = lines.filter((line) => line.msg === "handling" || line.event === "http.completed");
+    assert.equal(requestLines.length, 2);
     for (const line of requestLines) assert.equal(line.request_id, "trace-42");
 
     const generated = await app.inject({ method: "POST", url: "/echo", headers: { "x-request-id": "not ok!" }, payload: {} });

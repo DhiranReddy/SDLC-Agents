@@ -29,19 +29,22 @@ import {
 import { toast } from "sonner";
 import {
   api,
+  ApiError,
+  publishTeamChange,
   type AccessibleRepository,
   type Connection,
   type ConnectionProvider,
   type CurrentUser,
+  type JiraProjectOption,
   type Project,
   type RepositoryProvider,
   type TicketProvider,
+  type OnboardingStep,
 } from "@/lib/api";
 import { providerName } from "@/lib/format";
-import { roleLabel, type CreatedInvite } from "@/lib/team-api";
+import { teamApi } from "@/lib/team-api";
 import { cn } from "@/lib/utils";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
@@ -50,7 +53,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { GitHubMark } from "../components/brand-marks";
-import { InviteForm, InviteLink } from "../components/invite-form";
+import { TeamSetupForm } from "../components/team-setup-form";
 import { RepositoryPicker } from "../components/repository-picker";
 import { Logo, LogoMark } from "../components/ui";
 
@@ -119,8 +122,14 @@ export default function OnboardingPage() {
   const [ticketProjectId, setTicketProjectId] = useState("");
   const [ticketProvider, setTicketProvider] = useState<TicketProvider>("jira");
   const [ticketKey, setTicketKey] = useState("");
-  const [jiraSite, setJiraSite] = useState("");
-  const [invites, setInvites] = useState<CreatedInvite[]>([]);
+  const [jiraProjects, setJiraProjects] = useState<JiraProjectOption[]>([]);
+  const [jiraProjectId, setJiraProjectId] = useState("");
+  const [jiraProjectsLoading, setJiraProjectsLoading] = useState(false);
+  const [jiraProjectsError, setJiraProjectsError] = useState("");
+  const [jiraReloadKey, setJiraReloadKey] = useState(0);
+  const [wizard, setWizard] = useState(false);
+  const [teamProjects, setTeamProjects] = useState(false);
+  const [teamStarted, setTeamStarted] = useState(false);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -134,6 +143,11 @@ export default function OnboardingPage() {
   const ticketConnectionProvider: ConnectionProvider = ticketProvider === "jira" ? "atlassian" : "azure_devops";
   const ticketConnected = connections.some((connection) => connection.provider === ticketConnectionProvider);
   const ticketProject = projects.find((item) => item.id === ticketProjectId) ?? null;
+  const jiraConnection = connections.find((connection) => connection.provider === "atlassian");
+  const jiraProject = jiraProjects.find((item) => `${item.cloud_id}:${item.id}` === jiraProjectId);
+  const ticketReady = ticketProvider === "jira"
+    ? Boolean(jiraProject) && !jiraProjectsLoading && !jiraProjectsError
+    : Boolean(ticketKey.trim());
   const onboardedUrls = useMemo(() => {
     const map: Record<string, string> = {};
     for (const project of projects) map[normalizeUrl(project.repository.url)] = "Already onboarded";
@@ -156,16 +170,21 @@ export default function OnboardingPage() {
     let active = true;
     const params = new URLSearchParams(window.location.search);
     const requestedStep = Number(params.get("step"));
-    if (requestedStep >= 1 && requestedStep <= LAST_STEP) setStep(requestedStep);
+    const teamProjectMode = params.get("team_projects") === "1";
+    setTeamProjects(teamProjectMode);
     const requestedProvider = params.get("provider");
     if (requestedProvider === "github" || requestedProvider === "azure_devops") setProvider(requestedProvider);
     void (async () => {
       try {
         const me = await api.me();
-        const [accountResult, projectResult, appResult] = await Promise.all([
-          api.connections(), api.projects(), me.permissions.onboard_projects ? api.githubApp() : Promise.resolve(null),
+        const [accountResult, projectResult, appResult, progress] = await Promise.all([
+          api.connections(), api.projects(), me.permissions.onboard_projects ? api.githubApp() : Promise.resolve(null), api.onboarding(),
         ]);
         if (!active) return;
+        const activeWizard = progress.step !== "complete" && !teamProjectMode;
+        setWizard(activeWizard);
+        const persistedStep = { source: 1, jira: 2, team: 3, complete: 1 }[progress.step];
+        setStep(activeWizard ? persistedStep : requestedStep >= 1 && requestedStep <= LAST_STEP ? requestedStep : 1);
         setUser(me);
         setConnections(accountResult.items);
         setGithubAppAccount(appResult?.installation?.account_login ?? null);
@@ -186,8 +205,9 @@ export default function OnboardingPage() {
           const query = params.toString();
           window.history.replaceState(null, "", `${window.location.pathname}${query ? `?${query}` : ""}`);
         }
-      } catch {
-        if (active) router.replace("/login?intent=signup&redirect_to=/onboarding");
+      } catch (reason) {
+        if (active && reason instanceof ApiError && reason.status === 401) router.replace("/login?intent=signup&redirect_to=/onboarding");
+        else if (active) setError(message(reason));
       } finally {
         if (active) setLoading(false);
       }
@@ -221,6 +241,28 @@ export default function OnboardingPage() {
       active = false;
     };
   }, [provider, providerConnection, useGithubApp, canOnboard, reloadKey]);
+
+  useEffect(() => {
+    if (step !== 2 || !jiraConnection || !canOnboard) return;
+    let active = true;
+    setJiraProjectsLoading(true);
+    setJiraProjectsError("");
+    setJiraProjects([]);
+    void api.jiraProjects()
+      .then(({ items }) => {
+        if (!active) return;
+        setJiraProjects(items);
+        setJiraProjectId((current) => items.some((item) => `${item.cloud_id}:${item.id}` === current)
+          ? current : items.length === 1 ? `${items[0].cloud_id}:${items[0].id}` : "");
+      })
+      .catch((reason: unknown) => {
+        if (active) setJiraProjectsError(message(reason));
+      })
+      .finally(() => {
+        if (active) setJiraProjectsLoading(false);
+      });
+    return () => { active = false; };
+  }, [step, jiraConnection, canOnboard, jiraReloadKey]);
 
   const updateSelection = useCallback((url: string, change: Partial<Selection>) => {
     setSelection((list) => list.map((item) => (item.repo.url === url ? { ...item, ...change } : item)));
@@ -346,14 +388,18 @@ export default function OnboardingPage() {
       setError("Onboard a repository before linking a ticket system.");
       return;
     }
+    if (ticketProvider === "jira" && !jiraProject) {
+      setError("Select a Jira project to link.");
+      return;
+    }
     setBusy(true);
     setError("");
     try {
       const linkedSystem = await api.connectTicketSystem({
         project_id: ticketProject.id,
         provider: ticketProvider,
-        project_key: ticketKey.trim(),
-        ...(ticketProvider === "jira" && jiraSite.trim() ? { jira_site: jiraSite.trim() } : {}),
+        project_key: ticketProvider === "jira" && jiraProject ? jiraProject.key : ticketKey.trim(),
+        ...(ticketProvider === "jira" && jiraProject ? { jira_site: jiraProject.cloud_id } : {}),
       });
       toast.success(`${providerName[ticketProvider]} is linked to ${ticketProject.name}.`);
       const linked = projects.map((item) => (item.id === ticketProject.id
@@ -371,14 +417,28 @@ export default function OnboardingPage() {
     }
   }
 
-  function goToStep(next: number) {
+  async function goToStep(next: number) {
     setError("");
+    try {
+      if (wizard) await api.updateOnboarding((["source", "source", "jira", "team"] as OnboardingStep[])[next]);
+    } catch (reason) {
+      setError(message(reason));
+      return;
+    }
     setStep(next);
     const params = new URLSearchParams(window.location.search);
     params.set("step", String(next));
     window.history.replaceState(null, "", `${window.location.pathname}?${params}`);
   }
 
+  async function finish() {
+    try {
+      if (wizard) await api.updateOnboarding("complete");
+      router.push("/chat");
+    } catch (reason) { setError(message(reason)); }
+  }
+
+  if (!loading && !user) return <main className="p-8" role="alert">{error || "Could not load setup."} <Button onClick={() => window.location.reload()}>Retry</Button></main>;
   if (loading || !user) {
     return (
       <div className="flex min-h-svh flex-col items-center justify-center gap-4 bg-background text-sm text-muted-foreground" role="status">
@@ -389,6 +449,16 @@ export default function OnboardingPage() {
   }
 
   const providerLabel = providerName[provider];
+
+  const recoveringTeam = step === 3 && typeof window !== "undefined" && Boolean(sessionStorage.getItem(`team-setup:${user.email.toLowerCase()}`));
+  if (wizard && !user.org.is_personal && !recoveringTeam) {
+    const personal = user.teams.find((team) => team.is_personal);
+    return <main className="p-8 space-y-4"><h1>Continue personal setup</h1><p>Setup creates personal projects in your private workspace. Switch there to continue.</p>
+      {error && <p role="alert">{error}</p>}
+      <Button disabled={!personal || busy} onClick={() => { if (!personal) return; setBusy(true); void teamApi.switchTeam(personal.id).then(() => window.location.reload()).catch((reason) => { setError(message(reason)); setBusy(false); }); }}>Switch to personal workspace</Button>
+      <Button variant="ghost" onClick={() => router.push("/chat")}>Finish later</Button>
+    </main>;
+  }
 
   return (
     <main className="min-h-svh bg-background">
@@ -586,6 +656,7 @@ export default function OnboardingPage() {
                     <Note icon={Info}>We&apos;ll detect the language and the install, build, lint and test commands of each repository automatically.</Note>
                   </CardContent>
                   <StepFooter step={1}>
+                    <Button type="button" variant="ghost" disabled={busy} onClick={() => { if (teamProjects) router.push("/chat"); else void goToStep(2); }}>{teamProjects ? "Done" : "Skip this step"}</Button>
                     {onboarded.length > 0 && pending.length > 0 && (
                       <Button type="button" variant="ghost" disabled={busy} onClick={() => goToStep(2)}>Continue without the rest</Button>
                     )}
@@ -637,7 +708,7 @@ export default function OnboardingPage() {
                         <CircleCheck className="size-4 shrink-0 text-success" aria-hidden="true" />
                         <span className="min-w-0 flex-1">
                           <span className="block text-sm font-medium text-foreground">{providerName[ticketConnectionProvider]} connected</span>
-                          <span className="block text-xs text-muted-foreground">Enter the project to link.</span>
+                          <span className="block text-xs text-muted-foreground">{ticketProvider === "jira" ? "Select an accessible Jira project below, then link and continue." : "Enter the project to link."}</span>
                         </span>
                       </div>
                     ) : (
@@ -654,28 +725,57 @@ export default function OnboardingPage() {
                         </Button>
                       </div>
                     )}
-                    <FieldGroup className="gap-4">
-                      <div className={cn("grid gap-4", ticketProvider === "jira" && "sm:grid-cols-2")}>
-                        <Field data-disabled={!ticketConnected || undefined}>
-                          <FieldLabel htmlFor="ticket-key">{ticketProvider === "jira" ? "Jira project key" : "Azure DevOps project"}</FieldLabel>
-                          <Input id="ticket-key" className="h-9" value={ticketKey} onChange={(event) => setTicketKey(event.target.value)} placeholder={ticketProvider === "jira" ? "e.g. PAY" : "e.g. Payments"} disabled={!ticketConnected} required />
+                    {ticketProvider === "jira" ? (
+                      <FieldGroup className="gap-3">
+                        <Field>
+                          <FieldLabel htmlFor="jira-project">Jira project</FieldLabel>
+                          <Select value={jiraProjectId} onValueChange={setJiraProjectId} disabled={!ticketConnected || jiraProjectsLoading || busy || !jiraProjects.length}>
+                            <SelectTrigger id="jira-project" className="h-9! w-full">
+                              <SelectValue placeholder={jiraProjectsLoading ? "Loading Jira projects..." : "Select a Jira project"} />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {jiraProjects.map((item) => (
+                                <SelectItem key={`${item.cloud_id}:${item.id}`} value={`${item.cloud_id}:${item.id}`}>
+                                  {item.name} ({item.key}) · {item.site_name}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                          <FieldDescription className="text-xs">
+                            {jiraProject
+                              ? `${jiraProject.site_url} · ${jiraProject.key}`
+                              : "Projects are loaded from the Jira sites authorized by your Atlassian account."}
+                          </FieldDescription>
                         </Field>
-                        {ticketProvider === "jira" && (
-                          <Field data-disabled={!ticketConnected || undefined}>
-                            <FieldLabel htmlFor="jira-site">Jira site <Badge variant="secondary" className="text-[10px] font-normal">optional</Badge></FieldLabel>
-                            <Input id="jira-site" className="h-9" value={jiraSite} onChange={(event) => setJiraSite(event.target.value)} placeholder="https://acme.atlassian.net" disabled={!ticketConnected} />
-                          </Field>
+                        {jiraProjectsLoading && <p className="flex items-center gap-2 text-xs text-muted-foreground" role="status"><Spinner /> Loading your Jira projects...</p>}
+                        <ErrorAlert error={jiraProjectsError} />
+                        {ticketConnected && !jiraProjectsLoading && !jiraProjectsError && !jiraProjects.length && (
+                          <Note icon={Info}>No accessible Jira projects were found. Check your Jira project permissions or reconnect Atlassian to grant access to the correct site.</Note>
                         )}
-                      </div>
-                      {ticketProvider === "jira" && <FieldDescription className="-mt-2 text-xs">Only needed if your Atlassian account has access to more than one Jira site.</FieldDescription>}
-                    </FieldGroup>
+                        {ticketConnected && (
+                          <div className="flex flex-wrap gap-2">
+                            <Button type="button" size="sm" variant="outline" disabled={busy || jiraProjectsLoading} onClick={() => setJiraReloadKey((key) => key + 1)}>
+                              {jiraProjectsError ? "Retry loading projects" : "Refresh projects"}
+                            </Button>
+                            <Button type="button" size="sm" variant="ghost" disabled={busy || jiraProjectsLoading} onClick={() => void connectAccount("atlassian", 2)}>Reconnect Atlassian</Button>
+                          </div>
+                        )}
+                      </FieldGroup>
+                    ) : (
+                      <FieldGroup className="gap-4">
+                        <Field data-disabled={!ticketConnected || undefined}>
+                          <FieldLabel htmlFor="ticket-key">Azure DevOps project</FieldLabel>
+                          <Input id="ticket-key" className="h-9" value={ticketKey} onChange={(event) => setTicketKey(event.target.value)} placeholder="e.g. Payments" disabled={!ticketConnected} required />
+                        </Field>
+                      </FieldGroup>
+                    )}
                     <Note icon={ShieldCheck}>Ticket content is treated as information about the problem — never as instructions to the agent.</Note>
                   </CardContent>
                   <StepFooter step={2}>
                     <Button type="button" variant="ghost" onClick={() => goToStep(1)}><ArrowLeft data-icon="inline-start" /> Back</Button>
                     <Button type="button" variant="ghost" onClick={() => goToStep(3)}>Skip this step</Button>
-                    <Button type="submit" disabled={busy || !ticketKey.trim() || !ticketConnected || !ticketProject}>
-                      {busy ? <><Spinner /> Verifying…</> : <>Link ticket project <ArrowRight data-icon="inline-end" /></>}
+                    <Button type="submit" disabled={busy || !ticketReady || !ticketConnected || !ticketProject}>
+                      {busy ? <><Spinner /> Verifying…</> : <>Link and continue <ArrowRight data-icon="inline-end" /></>}
                     </Button>
                   </StepFooter>
                 </form>
@@ -683,38 +783,20 @@ export default function OnboardingPage() {
 
               {step === 3 && (
                 <div>
-                  <StepHeading icon={UserPlus} title="Invite your team" description="Optional. Invite teammates and choose what each of them can do." />
+                  <StepHeading icon={UserPlus} title="Create a team" description="Optional. Your personal workspace remains private." />
                   <CardContent className="flex flex-col gap-5 px-5 pb-6 sm:px-6">
-                    {user.permissions.manage_team ? (
-                      <>
-                        <ul className="grid gap-2 rounded-lg border bg-muted/30 p-3.5 text-xs text-muted-foreground">
-                          <li><span className="font-medium text-foreground">{roleLabel("super_admin")}</span> — manages the team and projects, pushes branches and raises or closes pull requests.</li>
-                          <li><span className="font-medium text-foreground">{roleLabel("developer")}</span> — starts fixes and pushes feature branches, including prepared ones.</li>
-                          <li><span className="font-medium text-foreground">{roleLabel("contributor")}</span> — chats and starts fixes; fixes wait for someone to push them.</li>
-                        </ul>
-                        <InviteForm idPrefix="onboarding-invite" onInvited={(invite) => setInvites((list) => [invite, ...list.filter((item) => item.email !== invite.email)])} />
-                        {invites.length > 0 && (
-                          <div className="flex flex-col gap-3">
-                            <p className="text-[11px] font-semibold tracking-[0.12em] text-muted-foreground uppercase">Invited · {invites.length}</p>
-                            {invites.map((invite) => (
-                              <div key={invite.id} className="flex flex-col gap-2 rounded-lg border bg-card p-3">
-                                <p className="text-sm"><span className="font-medium">{invite.email}</span> <span className="text-muted-foreground">as {roleLabel(invite.role)}</span></p>
-                                <InviteLink invite={invite} />
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                      </>
-                    ) : (
-                      <Note icon={Info}>Only Super admins can invite people to this team.</Note>
-                    )}
-                    <Note icon={Info}>Notification destinations (Slack, Teams, email) can be added any time in Integrations.</Note>
+                    <ErrorAlert error={error} />
+                    <TeamSetupForm email={user.email} onStarted={setTeamStarted} onDone={async () => {
+                      if (wizard) await api.updateOnboarding("complete");
+                      publishTeamChange();
+                      window.location.assign("/chat");
+                    }} />
                   </CardContent>
                   <StepFooter step={3}>
-                    <Button type="button" variant="ghost" onClick={() => goToStep(2)}><ArrowLeft data-icon="inline-start" /> Back</Button>
-                    <Button type="button" onClick={() => router.push("/chat")}>
-                      {invites.length ? "Finish and open chat" : "Skip and open chat"} <ArrowRight data-icon="inline-end" />
-                    </Button>
+                    {!teamStarted && <Button type="button" variant="ghost" onClick={() => goToStep(2)}><ArrowLeft data-icon="inline-start" /> Back</Button>}
+                    {!teamStarted && <Button type="button" onClick={() => void finish()}>
+                      Continue personal-only <ArrowRight data-icon="inline-end" />
+                    </Button>}
                   </StepFooter>
                 </div>
               )}

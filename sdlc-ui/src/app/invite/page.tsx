@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { Building2, CircleAlert, CircleX, MailCheck, ShieldCheck, UserRound } from "lucide-react";
 import { toast } from "sonner";
-import { api, type CurrentUser } from "@/lib/api";
+import { api, publishTeamChange, type CurrentUser } from "@/lib/api";
 import { roleLabel, teamApi, type InviteLookup } from "@/lib/team-api";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -55,6 +55,7 @@ export default function InvitePage() {
     setError("");
     try {
       const joined = await teamApi.acceptInvite(token);
+      publishTeamChange();
       toast.success(`Welcome to ${joined.org_name}! You joined as ${roleLabel(joined.role)}.`);
       router.replace("/chat");
     } catch (reason) {

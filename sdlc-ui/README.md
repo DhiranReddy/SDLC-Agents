@@ -22,6 +22,35 @@ In one line: **sign in → choose team → onboard a repo → describe a bug, fe
 | Security   | Strict Content-Security-Policy and security headers from `next.config.mjs`; `connect-src` limited to the API origin                                                                                                                               |
 | Tests      | **Vitest** + Testing Library for units, **Playwright** for end-to-end                                                                                                                                                                             |
 
+## Production error reporting
+
+The root layout mounts browser `error` / `unhandledrejection` listeners; route and
+root error boundaries also report and display a stable support reference.
+`ApiError` preserves `status` and adds optional `requestId` / `code`; its message
+includes a validated support reference when present, so existing toast and inline
+error handlers show it automatically. API error envelopes prefer `request_id`
+from the body, falling back to the exposed `x-request-id` header. Legacy errors
+without a reference keep their original message.
+
+`src/lib/client-errors.ts` sends only authenticated, best-effort
+`POST /client-errors` requests with bearer auth, omitted cookies, no redirects,
+no refresh/retries and a five-second timeout. Arbitrary error messages and rejected
+objects are **not transmitted**: only an allowlisted error category, optional
+Next.js built-asset stack locations, a pathname with dynamic/unknown segments
+redacted (never query/hash), a generated UUID and validated API correlation fields
+are sent. No prompts, payloads, user/team fields, tokens or cookies go in the body.
+Aborts/stale-context work and normal HTTP401 errors are ignored. Reports are
+deduplicated across browser/boundary events for one minute and capped at five
+attempts per minute per tab, including failures; there is no persistent queue.
+Failures produce only a fixed sanitized warning and never prevent recovery.
+
+The API must accept the documented client-error schema and return
+`202 { error_id, request_id }`, deriving identity/team/release and re-sanitizing
+and rate-limiting server-side. CORS must expose `x-request-id`. The UUID remains
+visible when delivery fails or the user is signed out; it does not prove that a
+server record exists. Reporting is intentionally conservative: private error
+details and non-built-asset frames are unavailable to production diagnostics.
+
 ## Pages
 
 | Route                                                  | Who                                 | What it does                                                                                                                                                                                                               |
@@ -52,7 +81,7 @@ In one line: **sign in → choose team → onboard a repo → describe a bug, fe
 | UI element                                                                         | Super admin | Solution developer |        Contributor        |
 | ---------------------------------------------------------------------------------- | :---------: | :----------------: | :-----------------------: |
 | Team switcher (switch between own teams)                                           |     ✅      |         ✅         |            ✅             |
-| "Create team" in the switcher                                                      |     ✅      |         —          |             —             |
+| "Create team" on the Team page and in the switcher                                 |     ✅      |         ✅         |            ✅             |
 | Team page: invite, change role, deactivate, remove, rename, delete                 |     ✅      |     read-only      |         read-only         |
 | Onboarding wizard, "Onboard projects…" in the projects dropdown                    |     ✅      |         —          |             —             |
 | Start work runs from chat                                                          |     ✅      |         ✅         | ✅ (changes are prepared) |
@@ -64,12 +93,12 @@ In one line: **sign in → choose team → onboard a repo → describe a bug, fe
 
 ## The flow in the UI
 
-1. **Sign in** at `/login`. The sidebar header shows the current team and your role; the switcher lists your other teams.
-2. **Onboard** (Super admin): `/onboarding` connects GitHub or Azure DevOps, lists the repositories you can access, and onboards only the ones you tick, each with its own base branch and result. Already-onboarded repositories are marked.
+1. **Sign in** at `/login`. Your private workspace displays **Admin user**. The Teams dropdown lists your personal workspace and memberships with their independent roles. Every account can create a team, including Contributors and Developers in other teams. The final setup screen shows the team name, locked creator email/Superadmin role, and a member email/role row together. Use **Add another member** for more people; empty rows are optional. These rows create pending invitations, not automatic membership.
+2. **Onboard**: new accounts resume `/onboarding` through repository OAuth/selection, optional Jira OAuth, and team creation or personal-only completion. After Atlassian OAuth, choose an accessible Jira project from the dropdown and click **Link and continue**; the Jira site and project key are supplied automatically. A single accessible project is preselected. Loading failures can be retried, and empty listings explain how to check access or reconnect. Repository and ticket steps have skips; unfinished setup can be resumed later. Shared-team project onboarding still requires that team's Superadmin. Personal projects and conversations are not automatically exposed to a new team.
 3. **Chat**: describe a bug, feature or enhancement and choose a project; no ticket is required. The agent may show a plan card for approval before starting work. If you provide a ticket ID, the agent can import its details and acceptance criteria. Progress streams into the conversation.
 4. **Run**: `/runs/[id]` shows each step live: cloning, fixing (every tool call, with the reason when one fails), verification checks, push. Edit-only runs are labelled _not verified_. Failed/cancelled runs offer a confirmed retry retaining the original model and requirements. Awaiting-input runs show **Answer and retry** with the clarification question. The editable dialog includes prior guidance, warns that a separate branch may be pushed and never carries over approval to update an existing PR. The full timeline is refreshed when polling or SSE reports completion.
-5. **Hand-off**: a Contributor's run ends as _Prepared_; they copy the run ID for a Solution developer or Super admin, who clicks **Push feature branch** (or says _push run &lt;id&gt;_ in chat).
-6. **PR**: after testing the branch a Super admin clicks **Raise pull request** and confirms (asking _raise PR_ in chat links here); **Close pull request** abandons it without merging.
+5. **Hand-off**: a Contributor's run ends as _Prepared_. Team Developers/Superadmins receive review notifications and open **Team review**. They inspect the recorded diff/checks, approve that exact revision, and separately click **Push feature branch**. Requesting changes requires a comment; **Revise changes** starts a confirmed new run.
+6. **PR**: team Superadmins are notified when a branch is ready, review and approve the published revision, then click **Raise pull request** and confirm. Approval never automatically pushes, creates a PR or merges. Personal-only work does not require shared-team approval. **Close pull request** abandons it without merging.
 7. **Review and operations**: run detail can read current PR feedback; a member must explicitly confirm before a follow-up starts. Users with push permission may opt into verified updates to the existing PR branch; otherwise a separate branch is created. Ticket comments/status changes require separate confirmation. Project lifecycle pages retain manual evidence and add GitHub Actions delivery configuration, pending deploy/rollback/health-check requests, explicit Super admin dispatch approval and correlated status refresh. The repository-owned workflow executes the operation; see the [delivery setup](../infra/README.md#delivery-and-operations).
 
 Run detail also provides **Load diff**: expandable file patches with old/new line numbers, explicit truncation warnings and omitted binary contents. This is a bounded snapshot, not the current remote branch. The **Requirements checklist** retains omitted original criteria and distinguishes unaddressed work, agent claims, explicitly unmet work and recorded file/test evidence. Evidence is advisory, never a claim of per-criterion semantic proof.

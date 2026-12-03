@@ -16,12 +16,12 @@ import { listConnections, saveConnection } from "../connections/service.js";
 import { pool } from "../db.js";
 import { AppError, notFound } from "../errors.js";
 import { adminRoles, hasRole, memberRoles, pullRequestRoles, pushRoles, roleLabels, userRoles } from "../models.js";
-import { listMyTeams } from "../team/teams.js";
+import { listMyTeams, resolveActiveTeam } from "../team/teams.js";
 
 export const REFRESH_COOKIE = "sdlc_refresh";
 const TAG = "Authentication";
 
-export const errorResponse = z.object({ detail: z.unknown() });
+export const errorResponse = z.object({ detail: z.unknown(), code: z.string().optional(), request_id: z.string().optional() });
 export const bearer = [{ bearerAuth: [] }];
 
 const signInMethod = z.enum(["google", "github", "password"]);
@@ -33,7 +33,8 @@ const userOut = z.object({
   picture_url: z.string().nullable(),
   role: z.string(),
   email_verified: z.boolean(),
-  org: z.object({ id: z.string().uuid(), name: z.string(), domain: z.string().nullable() }),
+  account_role: z.literal("admin_user"),
+  org: z.object({ id: z.string().uuid(), name: z.string(), domain: z.string().nullable(), is_personal: z.boolean() }),
   sign_in_methods: z.array(signInMethod),
 });
 
@@ -45,17 +46,21 @@ const tokenOut = z.object({
   user: userOut,
 });
 
-async function loadUser(userId: string) {
+async function loadUser(userId: string, sessionId?: string) {
   const result = await pool.query<{
     id: string; email: string; name: string | null; picture_url: string | null; role: string; email_verified: boolean;
-    org_id: string; org_name: string; org_domain: string | null;
+    org_id: string; org_name: string; org_domain: string | null; is_personal: boolean;
     has_google: boolean; has_github: boolean; has_password: boolean;
   }>(
-    `SELECT u.id, u.email, u.name, u.picture_url, u.role, u.email_verified, o.id AS org_id, o.name AS org_name, o.domain AS org_domain,
+    `SELECT u.id, u.email, u.name, u.picture_url, m.role, u.email_verified, o.id AS org_id, o.name AS org_name, o.domain AS org_domain,
+            (o.personal_owner_id = u.id) IS TRUE AS is_personal,
             (u.google_sub IS NOT NULL AND u.google_sub NOT LIKE 'dev:%') AS has_google,
             u.github_id IS NOT NULL AS has_github, u.password_hash IS NOT NULL AS has_password
-     FROM users u JOIN orgs o ON o.id = u.org_id WHERE u.id = $1`,
-    [userId],
+     FROM users u
+     JOIN orgs o ON o.id = COALESCE((SELECT active_org_id FROM auth_sessions WHERE id = $2 AND user_id = u.id), u.org_id)
+     JOIN team_memberships m ON m.org_id = o.id AND m.user_id = u.id AND m.is_active
+     WHERE u.id = $1`,
+    [userId, sessionId ?? null],
   );
   const row = result.rows[0];
   if (!row) throw notFound("User not found");
@@ -65,7 +70,8 @@ async function loadUser(userId: string) {
   if (row.has_password) methods.push("password");
   return {
     id: row.id, email: row.email, name: row.name, picture_url: row.picture_url, role: row.role, email_verified: row.email_verified,
-    org: { id: row.org_id, name: row.org_name, domain: row.org_domain },
+    account_role: "admin_user" as const,
+    org: { id: row.org_id, name: row.org_name, domain: row.org_domain, is_personal: row.is_personal },
     sign_in_methods: methods,
   };
 }
@@ -86,13 +92,14 @@ function clearRefreshCookie(reply: FastifyReply) {
 }
 
 async function tokenResponse(reply: FastifyReply, session: IssuedSession, userId: string) {
+  await resolveActiveTeam(userId, session.session_id);
   setRefreshCookie(reply, session);
   return {
     access_token: session.access_token,
     token_type: "Bearer" as const,
     expires_at: session.access_token_expires_at.toISOString(),
     refresh_expires_at: session.refresh_token_expires_at.toISOString(),
-    user: await loadUser(userId),
+    user: await loadUser(userId, session.session_id),
   };
 }
 
@@ -136,6 +143,26 @@ async function throttle(keys: string[], message = "Too many attempts."): Promise
 
 export async function authRoutes(fastify: FastifyInstance): Promise<void> {
   const app = fastify.withTypeProvider<ZodTypeProvider>();
+
+  const onboardingStep = z.enum(["source", "jira", "team", "complete"]);
+  app.get("/auth/onboarding", {
+    preHandler: authenticate,
+    schema: { tags: [TAG], security: bearer, response: { 200: z.object({ step: onboardingStep }) } },
+  }, async (request) => {
+    const result = await pool.query<{ onboarding_step: z.infer<typeof onboardingStep> }>(
+      "SELECT onboarding_step FROM users WHERE id = $1", [currentUser(request).id],
+    );
+    return { step: result.rows[0].onboarding_step };
+  });
+  app.patch("/auth/onboarding", {
+    preHandler: authenticate,
+    schema: { tags: [TAG], security: bearer, body: z.object({ step: onboardingStep }), response: { 200: z.object({ step: onboardingStep }) } },
+  }, async (request) => {
+    const result = await pool.query<{ onboarding_step: z.infer<typeof onboardingStep> }>(
+      "UPDATE users SET onboarding_step = $2 WHERE id = $1 RETURNING onboarding_step", [currentUser(request).id, request.body.step],
+    );
+    return { step: result.rows[0].onboarding_step };
+  });
 
   app.get("/auth/providers", {
     schema: {
@@ -399,11 +426,11 @@ export async function authRoutes(fastify: FastifyInstance): Promise<void> {
           session: z.object({ id: z.string().uuid(), access_ttl_minutes: z.number(), refresh_idle_days: z.number(), refresh_max_days: z.number() }),
           role_label: z.string(),
           permissions: z.object({
-            manage_team: z.boolean(), onboard_projects: z.boolean(), start_fix: z.boolean(), push_branch: z.boolean(),
+            create_team: z.boolean(), manage_team: z.boolean(), onboard_projects: z.boolean(), start_fix: z.boolean(), push_branch: z.boolean(),
             raise_pr: z.boolean(), close_pr: z.boolean(), view_activity: z.boolean(),
           }),
           teams: z.array(z.object({
-            id: z.string().uuid(), name: z.string(), role: z.enum(userRoles), is_current: z.boolean(),
+            id: z.string().uuid(), name: z.string(), role: z.enum(userRoles), is_current: z.boolean(), is_personal: z.boolean(),
             member_count: z.number(), project_count: z.number(), created_at: z.string(),
           })),
         }),
@@ -413,12 +440,14 @@ export async function authRoutes(fastify: FastifyInstance): Promise<void> {
     const user = currentUser(request);
     const [connections, teams] = await Promise.all([listConnections(user.id), listMyTeams(user)]);
     const admin = hasRole(user.role, adminRoles);
+    const profile = await loadUser(user.id, user.session_id);
     return {
-      ...(await loadUser(user.id)),
+      ...profile,
       role: user.role,
-      role_label: roleLabels[user.role],
+      role_label: profile.org.is_personal ? "Admin user" : roleLabels[user.role],
       permissions: {
-        manage_team: admin,
+        create_team: true,
+        manage_team: admin && !profile.org.is_personal,
         onboard_projects: admin,
         start_fix: hasRole(user.role, memberRoles),
         push_branch: hasRole(user.role, pushRoles),
@@ -442,23 +471,22 @@ export async function authRoutes(fastify: FastifyInstance): Promise<void> {
       schema: {
         tags: [TAG],
         summary: "Development only: sign in without Google",
-        description: "Creates the user (Super admin of a 'Development' team) on first use. Disabled outside ENVIRONMENT=development. Paste the access_token into Authorize.",
+        description: "Creates a personal workspace on first use. Disabled outside ENVIRONMENT=development. Paste the access_token into Authorize.",
         body: z.object({ email: z.string().email().default("dev@example.com"), name: z.string().max(200).optional() }),
         response: { 200: tokenOut },
       },
     }, async (request, reply) => {
       const email = request.body.email.toLowerCase();
-      let user = await pool.query<{ id: string }>("SELECT id FROM users WHERE email = $1", [email]);
-      if (!user.rows[0]) {
-        const org = await pool.query<{ id: string }>(
-          "INSERT INTO orgs (name, domain) VALUES ('Development', 'dev.local') ON CONFLICT (domain) DO UPDATE SET name = EXCLUDED.name RETURNING id",
-        );
-        user = await pool.query<{ id: string }>(
-          "INSERT INTO users (org_id, google_sub, email, name, role) VALUES ($1, $2, $3, $4, 'super_admin') RETURNING id",
-          [org.rows[0].id, `dev:${email}`, email, request.body.name ?? email.split("@")[0]],
-        );
+      const user = await pool.query<{ id: string }>("SELECT id FROM users WHERE email = $1", [email]);
+      let userId = user.rows[0]?.id;
+      if (!userId) {
+        const created = await upsertOAuthUser({
+          kind: "google", subject: `dev:${email}`, email, name: request.body.name ?? email.split("@")[0],
+          picture: null, hosted_domain: null,
+        });
+        userId = created.id;
       }
-      return tokenResponse(reply, await createSession(user.rows[0].id, clientInfo(request)), user.rows[0].id);
+      return tokenResponse(reply, await createSession(userId, clientInfo(request)), userId);
     });
   }
 }

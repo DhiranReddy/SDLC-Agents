@@ -7,6 +7,9 @@ const calls = vi.hoisted(() => ({
   chatSessions: vi.fn(),
   chatOptions: vi.fn(),
   pinChatSession: vi.fn(),
+  chatMessages: vi.fn(),
+  streamChat: vi.fn(),
+  decidePlan: vi.fn(),
 }));
 
 vi.mock("@/lib/api", () => ({ api: calls }));
@@ -23,6 +26,26 @@ beforeEach(() => {
   window.history.replaceState(null, "", "/chat");
   Element.prototype.scrollIntoView = vi.fn();
   calls.chatOptions.mockResolvedValue({ models: [], mcp_servers: [] });
+  calls.streamChat.mockResolvedValue(undefined);
+});
+
+it("shows another member's conversation and plan without mutation controls", async () => {
+  const other = { id: "other", user_id: "other-user", is_read_only: true, title: "Team conversation", project_id: null, ticket_id: null, is_pinned: false, created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z" };
+  calls.chatSessions.mockResolvedValue({ items: [other] });
+  calls.chatMessages.mockResolvedValue({ items: [
+    { id: 1, role: "user", content: "Visible message", attachments: [], created_at: "2026-01-01T00:00:00Z" },
+    { id: 2, role: "assistant", kind: "plan", content: "", data: { status: "pending", summary: "Visible plan" }, created_at: "2026-01-01T00:00:00Z" },
+  ] });
+  render(<TooltipProvider><ChatPage /></TooltipProvider>);
+  fireEvent.click(await screen.findByRole("button", { name: /Team conversation/ }));
+  expect(await screen.findByText("Visible message")).toBeInTheDocument();
+  expect(screen.getByText("Visible plan")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /Approve & start fix/ })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Request changes" })).toBeDisabled();
+  expect(screen.getByText(/conversation is read-only/)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Options for Team conversation" })).not.toBeInTheDocument();
+  expect(document.querySelector("textarea")).not.toBeInTheDocument();
+  expect(calls.decidePlan).not.toHaveBeenCalled();
 });
 
 it("pins a conversation and refreshes the ordered list", async () => {

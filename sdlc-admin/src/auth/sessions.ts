@@ -1,6 +1,7 @@
 import { settings } from "../config.js";
 import { inTransaction, pool, type Queryable } from "../db.js";
 import { unauthorized } from "../errors.js";
+import { personalTeam } from "../team/teams.js";
 import { randomToken, sha256, signAccessToken } from "./tokens.js";
 
 export interface IssuedSession {
@@ -25,10 +26,11 @@ export async function createSession(
   const refreshToken = randomToken();
   const absolute = new Date(Date.now() + settings.SESSION_REFRESH_MAX_DAYS * DAY_MS);
   const expires = idleExpiry(absolute);
+  const team = await personalTeam(db, userId);
   const result = await db.query<{ id: string }>(
-    `INSERT INTO auth_sessions (user_id, refresh_token_hash, expires_at, absolute_expires_at, user_agent, ip)
-     VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
-    [userId, sha256(refreshToken), expires, absolute, client.user_agent?.slice(0, 500) ?? null, client.ip ?? null],
+    `INSERT INTO auth_sessions (user_id, refresh_token_hash, expires_at, absolute_expires_at, user_agent, ip, active_org_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
+    [userId, sha256(refreshToken), expires, absolute, client.user_agent?.slice(0, 500) ?? null, client.ip ?? null, team.org_id],
   );
   await db.query("UPDATE users SET last_login_at = now() WHERE id = $1", [userId]);
   const access = await signAccessToken({ user_id: userId, session_id: result.rows[0].id });
@@ -46,7 +48,7 @@ export async function createSession(
  * Presenting an already-rotated token revokes the whole session, since it indicates theft.
  */
 export async function rotateSession(refreshToken: string | undefined): Promise<IssuedSession> {
-  if (!refreshToken) throw unauthorized("No refresh token; sign in again");
+  if (!refreshToken) throw unauthorized("No refresh token; sign in again", "REFRESH_TOKEN_MISSING");
   const hash = sha256(refreshToken);
   const outcome = await inTransaction(async (client): Promise<IssuedSession | { error: string }> => {
     const current = await client.query<{ id: string; user_id: string; expires_at: Date; absolute_expires_at: Date; revoked_at: Date | null; is_active: boolean }>(

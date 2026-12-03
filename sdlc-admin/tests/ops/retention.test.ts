@@ -6,7 +6,9 @@ import path from "node:path";
 import { after, before, test } from "node:test";
 import { settings } from "../../src/config.js";
 import { pool } from "../../src/db.js";
-import { purgeExpiredData } from "../../src/maintenance/retention.js";
+import { runMaintenance } from "../../src/maintenance/retention.js";
+import { createLogger } from "../../src/observability/logger.js";
+import { Writable } from "node:stream";
 import { LocalDiskStorage, setStorage } from "../../src/storage/index.js";
 
 const tag = randomUUID().slice(0, 8);
@@ -95,7 +97,16 @@ after(async () => {
 });
 
 test("retention purges only expired or used data and keeps run summaries and dead letters", async () => {
-  const purged = await purgeExpiredData({ runEventsDays: 90, unsentAttachmentHours: 24, doneJobsDays: 7 });
+  const lines: Array<Record<string, unknown>> = [];
+  const log = createLogger("api", new Writable({ write(chunk, _encoding, done) { lines.push(JSON.parse(String(chunk)) as Record<string, unknown>); done(); } })).child({ component: "worker" });
+  log.level = "info";
+  const purged = await runMaintenance(log, { runEventsDays: 90, unsentAttachmentHours: 24, doneJobsDays: 7 });
+  assert.ok(purged);
+  const entry = lines.find((line) => line.event === "maintenance.retention_sweep.finished");
+  assert.equal(entry?.component, "worker");
+  assert.equal(entry?.level, "info");
+  assert.ok(typeof entry?.durationMs === "number" && entry.durationMs >= 0);
+  assert.deepEqual(entry?.purged, purged);
   for (const table of ["email_tokens", "auth_sessions", "rate_limits", "chat_attachments", "run_events", "jobs"]) {
     assert.ok((purged[table] ?? 0) >= 1, `expected ${table} rows to be purged`);
   }

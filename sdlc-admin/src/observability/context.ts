@@ -5,6 +5,15 @@ import { randomUUID } from "node:crypto";
 export interface TraceContext {
   request_id?: string;
   job_id?: number;
+  run_id?: string;
+  project_id?: string;
+  team_id?: string;
+  user_id?: string;
+  log?: {
+    info: (object: object, message?: string) => void;
+    warn: (object: object, message?: string) => void;
+    error: (object: object, message?: string) => void;
+  };
 }
 
 export const traceContext = new AsyncLocalStorage<TraceContext>();

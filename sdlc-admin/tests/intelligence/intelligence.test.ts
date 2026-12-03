@@ -39,7 +39,7 @@ before(async () => {
   orgId = (await pool.query("INSERT INTO orgs(name) VALUES($1) RETURNING id", [`index-${fixture}`])).rows[0].id;
   otherOrg = (await pool.query("INSERT INTO orgs(name) VALUES($1) RETURNING id", [`index-other-${fixture}`])).rows[0].id;
   const uid = (await pool.query("INSERT INTO users(org_id,google_sub,email,role) VALUES($1,$2,$3,'super_admin') RETURNING id", [orgId, fixture, `${fixture}@example.test`])).rows[0].id;
-  const sessionId = (await pool.query("INSERT INTO auth_sessions(user_id,refresh_token_hash,expires_at,absolute_expires_at) VALUES($1,$2,now()+interval '1 day',now()+interval '1 day') RETURNING id", [uid, fixture.replaceAll("-", "").padEnd(64, "0")])).rows[0].id;
+  const sessionId = (await pool.query("INSERT INTO auth_sessions(user_id,refresh_token_hash,expires_at,absolute_expires_at,active_org_id) VALUES($1,$2,now()+interval '1 day',now()+interval '1 day',$3) RETURNING id", [uid, fixture.replaceAll("-", "").padEnd(64, "0"), orgId])).rows[0].id;
   user = { id: uid, org_id: orgId, email: `${fixture}@example.test`, name: null, role: "super_admin", session_id: sessionId };
   token = (await signAccessToken({ user_id: uid, session_id: sessionId })).token;
   const createRun = async (org: string) => {

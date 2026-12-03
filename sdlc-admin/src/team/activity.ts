@@ -33,14 +33,15 @@ export interface TeamHealth {
 
 const pushedStatuses = ["ready_for_test", "pr_raised", "merged", "closed"];
 
-/** Per-member activity in the team over the last `days` days. Session time counts sign-in to last activity. */
+/** Per-member activity in this team; session time counts bounded authenticated activity intervals. */
 export async function memberActivity(orgId: string, days: number, db: Queryable = pool): Promise<MemberActivity[]> {
   const result = await db.query<Omit<MemberActivity, "last_sign_in_at" | "last_active_at"> & { last_sign_in_at: Date | null; last_active_at: Date | null }>(
     `WITH since AS (SELECT now() - make_interval(days => $2) AS at),
      s AS (
-       SELECT s.user_id, count(*)::int AS sessions, max(s.created_at) AS last_sign_in_at, max(s.last_used_at) AS last_active_at,
-              COALESCE(sum(EXTRACT(EPOCH FROM (LEAST(COALESCE(s.revoked_at, s.last_used_at), s.last_used_at) - s.created_at))) / 60, 0)::int AS active_minutes
-       FROM auth_sessions s, since WHERE s.created_at >= since.at GROUP BY s.user_id),
+       SELECT s.user_id, count(*)::int AS sessions, max(a.first_used_at) AS last_sign_in_at, max(a.last_used_at) AS last_active_at,
+              (COALESCE(sum(a.active_seconds), 0) / 60)::int AS active_minutes
+       FROM team_session_activity a JOIN auth_sessions s ON s.id = a.session_id, since
+       WHERE a.org_id = $1 AND a.first_used_at >= since.at GROUP BY s.user_id),
      p AS (
        SELECT cs.user_id, count(*)::int AS prompts FROM chat_messages cm JOIN chat_sessions cs ON cs.id = cm.session_id, since
        WHERE cs.org_id = $1 AND cm.role = 'user' AND cm.created_at >= since.at GROUP BY cs.user_id),
@@ -143,17 +144,20 @@ export interface SessionEntry {
   user_agent: string | null;
 }
 
-/** Sign-in sessions of the team's members, newest first. `before` pages by signed_in_at. */
+/** Sessions actually used in this team; never expose account-wide sign-in timestamps. */
 export async function listSessions(orgId: string, query: { user_id?: string; before?: string; limit: number }, db: Queryable = pool): Promise<{ items: SessionEntry[]; next_before: string | null }> {
   const result = await db.query<{
     id: string; user_id: string; name: string | null; email: string; created_at: Date; last_used_at: Date; revoked_at: Date | null;
-    revoked_reason: string | null; expires_at: Date; ip: string | null; user_agent: string | null;
+    revoked_reason: string | null; expires_at: Date; ip: string | null; user_agent: string | null; active_seconds: number;
   }>(
-    `SELECT s.id, s.user_id, u.name, u.email, s.created_at, s.last_used_at, s.revoked_at, s.revoked_reason, s.expires_at, s.ip, s.user_agent
-     FROM auth_sessions s JOIN users u ON u.id = s.user_id
-     JOIN team_memberships m ON m.user_id = s.user_id AND m.org_id = $1
-     WHERE ($2::uuid IS NULL OR s.user_id = $2) AND ($3::timestamptz IS NULL OR s.created_at < $3)
-     ORDER BY s.created_at DESC LIMIT $4`,
+    `SELECT s.id, s.user_id, u.name, u.email, a.first_used_at AS created_at, a.last_used_at,
+            CASE WHEN s.revoked_at IS NOT NULL OR s.active_org_id IS DISTINCT FROM a.org_id THEN a.last_used_at END AS revoked_at,
+            CASE WHEN s.active_org_id IS DISTINCT FROM a.org_id THEN 'team_switched' ELSE s.revoked_reason END AS revoked_reason,
+            s.expires_at, s.ip, s.user_agent, a.active_seconds
+     FROM team_session_activity a JOIN auth_sessions s ON s.id = a.session_id JOIN users u ON u.id = s.user_id
+     JOIN team_memberships m ON m.user_id = s.user_id AND m.org_id = a.org_id AND m.is_active
+     WHERE a.org_id = $1 AND ($2::uuid IS NULL OR s.user_id = $2) AND ($3::timestamptz IS NULL OR a.first_used_at < $3)
+     ORDER BY a.first_used_at DESC LIMIT $4`,
     [orgId, query.user_id ?? null, query.before ?? null, query.limit + 1],
   );
   const rows = result.rows.slice(0, query.limit);
@@ -161,7 +165,6 @@ export async function listSessions(orgId: string, query: { user_id?: string; bef
   return {
     items: rows.map((row) => {
       const ended = row.revoked_at ?? (row.expires_at.getTime() <= now ? row.expires_at : null);
-      const end = Math.min(row.last_used_at.getTime(), (row.revoked_at ?? row.last_used_at).getTime());
       return {
         id: row.id,
         user_id: row.user_id,
@@ -172,7 +175,7 @@ export async function listSessions(orgId: string, query: { user_id?: string; bef
         ended_at: ended?.toISOString() ?? null,
         status: row.revoked_at ? "signed_out" : ended ? "expired" : "active",
         ended_reason: row.revoked_reason,
-        duration_minutes: Math.max(0, Math.round((end - row.created_at.getTime()) / 60_000)),
+        duration_minutes: Math.max(0, Math.round(row.active_seconds / 60)),
         ip: row.ip,
         user_agent: row.user_agent,
       };

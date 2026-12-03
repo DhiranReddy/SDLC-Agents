@@ -21,6 +21,8 @@ const eventLabels: Record<NotificationEvent, string> = {
   pr_raised: "Pull request raised",
   pr_merged: "Pull request merged",
   pr_closed: "Pull request closed",
+  review_approved: "Changes approved",
+  review_changes_requested: "Changes requested",
 };
 
 export default function NotificationsPage() {
@@ -42,7 +44,16 @@ export default function NotificationsPage() {
     }
   }, []);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    void load();
+    const timer = window.setInterval(() => void load(), 15000);
+    const onFocus = () => void load();
+    window.addEventListener("focus", onFocus);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [load]);
 
   async function markAllRead() {
     try {
@@ -71,7 +82,7 @@ export default function NotificationsPage() {
       <PageHeader
         eyebrow="Your updates"
         title="Notifications"
-        description={unread ? `${unread} unread update${unread === 1 ? "" : "s"} about your fix runs.` : "Updates about your fix runs and pull requests."}
+        description={unread ? `${unread} unread update${unread === 1 ? "" : "s"} in this workspace.` : "Review requests, fix runs and pull request updates for the selected workspace."}
         actions={
           <div className="flex gap-2">
             <Button variant="outline" size="sm" onClick={() => void load()}><RefreshCw /> Refresh</Button>
@@ -84,7 +95,7 @@ export default function NotificationsPage() {
         <Card><CardContent className="py-12 text-center text-sm text-muted-foreground" role="status">Loading notifications…</CardContent></Card>
       ) : items.length === 0 ? (
         <EmptyBlock icon={Inbox} title="You're all caught up" className="py-16">
-          Run progress and pull request updates will show up here.
+          Team review requests, run progress and pull request updates will show up here.
         </EmptyBlock>
       ) : (
         <div className="grid gap-2">
@@ -94,7 +105,7 @@ export default function NotificationsPage() {
                 <span className="mt-1 grid size-8 shrink-0 place-items-center rounded-lg bg-secondary text-muted-foreground">
                   <Bell className="size-4" aria-hidden="true" />
                 </span>
-                <Link href={`/runs/${item.run_id}`} onClick={() => void markRead(item)} className="min-w-0 flex-1 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                <Link href={`/runs/${item.run_id}?team=${encodeURIComponent(item.org_id)}`} onClick={() => void markRead(item)} className="min-w-0 flex-1 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring">
                   <span className="flex flex-wrap items-center gap-2">
                     <span className="font-medium">{eventLabels[item.event]}</span>
                     {!item.read_at && <Badge variant="secondary">New</Badge>}

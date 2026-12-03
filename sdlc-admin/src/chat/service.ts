@@ -57,6 +57,7 @@ export function greeting(name: string | null, projectCount: number): string {
 
 interface SessionRow {
   id: string;
+  user_id: string;
   title: string;
   project_id: string | null;
   ticket_id: string | null;
@@ -65,7 +66,15 @@ interface SessionRow {
   updated_at: Date;
 }
 
-const sessionOut = (row: SessionRow) => ({ ...row, created_at: row.created_at.toISOString(), updated_at: row.updated_at.toISOString() });
+const sessionOut = (row: SessionRow, user: AuthenticatedUser) => ({
+  ...row, is_read_only: row.user_id !== user.id,
+  created_at: row.created_at.toISOString(), updated_at: row.updated_at.toISOString(),
+});
+
+const sessionAccess = `s.org_id = $2 AND EXISTS (
+  SELECT 1 FROM team_memberships m WHERE m.org_id = s.org_id AND m.user_id = $1 AND m.is_active
+  AND (s.user_id = $1 OR ($3::boolean AND m.role = 'super_admin'))
+)`;
 
 export interface AttachmentMeta {
   id: string;
@@ -112,40 +121,44 @@ async function messageById(sessionId: string, id: number | string): Promise<Chat
 export async function createChatSession(user: AuthenticatedUser) {
   const projects = await pool.query<{ count: string }>("SELECT count(*)::text AS count FROM projects WHERE org_id = $1", [user.org_id]);
   const session = await pool.query<SessionRow>(
-    "INSERT INTO chat_sessions (org_id, user_id) VALUES ($1, $2) RETURNING id, title, project_id, ticket_id, is_pinned, created_at, updated_at",
+    `INSERT INTO chat_sessions (org_id, user_id)
+     SELECT org_id, user_id FROM team_memberships WHERE org_id = $1 AND user_id = $2 AND is_active
+     RETURNING id, user_id, title, project_id, ticket_id, is_pinned, created_at, updated_at`,
     [user.org_id, user.id],
   );
+  if (!session.rows[0]) throw notFound("Team membership not found");
   await pool.query("INSERT INTO chat_messages (session_id, role, content) VALUES ($1, 'assistant', $2)",
     [session.rows[0].id, greeting(user.name, Number(projects.rows[0].count))]);
-  return { session: sessionOut(session.rows[0]), messages: await listMessages(user, session.rows[0].id) };
+  return { session: sessionOut(session.rows[0], user), messages: await listMessages(user, session.rows[0].id) };
 }
 
 export async function listChatSessions(user: AuthenticatedUser, search?: string) {
-  const values: unknown[] = [user.id];
+  const values: unknown[] = [user.id, user.org_id, true];
   let filter = "";
   if (search?.trim()) {
     values.push(`%${search.trim()}%`);
-    filter = "AND (s.title ILIKE $2 OR EXISTS (SELECT 1 FROM chat_messages m WHERE m.session_id = s.id AND m.content ILIKE $2))";
+    filter = "AND (s.title ILIKE $4 OR EXISTS (SELECT 1 FROM chat_messages m WHERE m.session_id = s.id AND m.content ILIKE $4))";
   }
   const result = await pool.query<SessionRow>(
-    `SELECT s.id, s.title, s.project_id, s.ticket_id, s.is_pinned, s.created_at, s.updated_at FROM chat_sessions s
-     WHERE s.user_id = $1 ${filter} ORDER BY s.is_pinned DESC, s.updated_at DESC, s.id DESC LIMIT 100`,
+    `SELECT s.id, s.user_id, s.title, s.project_id, s.ticket_id, s.is_pinned, s.created_at, s.updated_at FROM chat_sessions s
+     WHERE ${sessionAccess} ${filter} ORDER BY s.is_pinned DESC, s.updated_at DESC, s.id DESC LIMIT 100`,
     values,
   );
-  return result.rows.map(sessionOut);
+  return result.rows.map((row) => sessionOut(row, user));
 }
 
-async function ownedSession(user: AuthenticatedUser, sessionId: string): Promise<SessionRow> {
+async function ownedSession(user: AuthenticatedUser, sessionId: string, allowTeamRead = false): Promise<SessionRow> {
   const result = await pool.query<SessionRow>(
-    "SELECT id, title, project_id, ticket_id, is_pinned, created_at, updated_at FROM chat_sessions WHERE id = $1 AND user_id = $2",
-    [sessionId, user.id],
+    `SELECT s.id, s.user_id, s.title, s.project_id, s.ticket_id, s.is_pinned, s.created_at, s.updated_at
+     FROM chat_sessions s WHERE s.id = $4 AND ${sessionAccess}`,
+    [user.id, user.org_id, allowTeamRead, sessionId],
   );
   if (!result.rows[0]) throw notFound("Chat session not found");
   return result.rows[0];
 }
 
 export async function listMessages(user: AuthenticatedUser, sessionId: string, afterId = 0) {
-  await ownedSession(user, sessionId);
+  await ownedSession(user, sessionId, true);
   return messagesAfter(sessionId, afterId, 500);
 }
 
@@ -321,6 +334,7 @@ async function runTurn(
   credentials: { anthropicApiKey: string | null; copilotToken: string | null },
   hooks: TurnHooks,
 ): Promise<TurnResult> {
+  await ownedSession(user, sessionId);
   const userId = await inTransaction(async (client) => {
     const inserted = await client.query<{ id: string }>(
       "INSERT INTO chat_messages (session_id, role, content) VALUES ($1, 'user', $2) RETURNING id",
@@ -419,23 +433,24 @@ export async function deleteChatSession(user: AuthenticatedUser, sessionId: stri
 }
 
 export async function setChatPinned(user: AuthenticatedUser, sessionId: string, pinned: boolean) {
+  await ownedSession(user, sessionId);
   const result = await pool.query<SessionRow>(
     `UPDATE chat_sessions SET is_pinned = $3 WHERE id = $1 AND user_id = $2
-     RETURNING id, title, project_id, ticket_id, is_pinned, created_at, updated_at`,
+     RETURNING id, user_id, title, project_id, ticket_id, is_pinned, created_at, updated_at`,
     [sessionId, user.id, pinned],
   );
   if (!result.rows[0]) throw notFound("Chat session not found");
-  return sessionOut(result.rows[0]);
+  return sessionOut(result.rows[0], user);
 }
 
 /** Messages and run progress newer than the cursors, for the live stream. */
 export async function chatUpdates(user: AuthenticatedUser, sessionId: string, afterMessage: number, afterEvent: number) {
-  await ownedSession(user, sessionId);
+  await ownedSession(user, sessionId, true);
   const messages = await messagesAfter(sessionId, afterMessage, 200);
   const events = await pool.query<{ id: string; run_id: string; step: string; level: string; message: string; created_at: Date }>(
     `SELECT e.id, e.run_id, e.step, e.level, e.message, e.created_at FROM run_events e
-     JOIN agent_runs r ON r.id = e.run_id WHERE r.chat_session_id = $1 AND e.id > $2 ORDER BY e.id LIMIT 500`,
-    [sessionId, afterEvent],
+     JOIN agent_runs r ON r.id = e.run_id WHERE r.chat_session_id = $1 AND e.id > $2 AND r.org_id = $3 ORDER BY e.id LIMIT 500`,
+    [sessionId, afterEvent, user.org_id],
   );
   return {
     messages,
@@ -470,8 +485,9 @@ export async function uploadAttachment(user: AuthenticatedUser, sessionId: strin
 export async function getAttachment(user: AuthenticatedUser, attachmentId: string) {
   const result = await pool.query<AttachmentMeta & { content: Buffer | null; storage_key: string | null }>(
     `SELECT a.id, a.file_name, a.mime_type, a.size_bytes, a.content, a.storage_key FROM chat_attachments a
-     JOIN chat_sessions s ON s.id = a.session_id WHERE a.id = $1 AND s.user_id = $2`,
-    [attachmentId, user.id],
+     JOIN chat_sessions s ON s.id = a.session_id WHERE a.id = $4 AND ${sessionAccess}
+       AND (s.user_id = $1 OR a.message_id IS NOT NULL)`,
+    [user.id, user.org_id, true, attachmentId],
   );
   const row = result.rows[0];
   if (!row) throw notFound("Attachment not found");
@@ -483,8 +499,8 @@ export async function getAttachment(user: AuthenticatedUser, attachmentId: strin
 export async function deleteAttachment(user: AuthenticatedUser, attachmentId: string): Promise<void> {
   const result = await pool.query<{ storage_key: string | null }>(
     `DELETE FROM chat_attachments a USING chat_sessions s
-     WHERE a.id = $1 AND s.id = a.session_id AND s.user_id = $2 AND a.message_id IS NULL RETURNING a.storage_key`,
-    [attachmentId, user.id],
+     WHERE a.id = $4 AND s.id = a.session_id AND ${sessionAccess} AND a.message_id IS NULL RETURNING a.storage_key`,
+    [user.id, user.org_id, false, attachmentId],
   );
   if (!result.rowCount) throw notFound("Attachment not found or already sent");
   const keys = result.rows.flatMap((row) => (row.storage_key ? [row.storage_key] : []));

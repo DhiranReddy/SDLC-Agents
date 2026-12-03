@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type pg from "pg";
 import { pool } from "./db.js";
+import { createLogger, currentLogger } from "./observability/logger.js";
 
 export const MIGRATIONS_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "../migrations");
 const LOCK_KEY = "agentic-sdlc-migrations";
@@ -21,7 +22,7 @@ export async function runMigrations(options: {
 } = {}): Promise<string[]> {
   const db = options.pool ?? pool;
   const directory = options.directory ?? MIGRATIONS_DIR;
-  const log = options.log ?? ((message: string) => console.info(message));
+  const log = options.log ?? ((message: string) => currentLogger().info({ event: "database.migration" }, message));
   const files = await listMigrations(directory);
   const applied: string[] = [];
   const client = await db.connect();
@@ -64,10 +65,11 @@ export async function runMigrations(options: {
 
 const isMain = process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1]);
 if (isMain) {
+  const log = createLogger("maintenance").child({ component: "migrations" });
   try {
-    await runMigrations();
+    await runMigrations({ log: (message) => log.info({ event: "database.migration" }, message) });
   } catch (error) {
-    console.error(error instanceof Error ? error.message : error);
+    log.error({ event: "database.migration.failed", err: error }, "Database migration failed");
     process.exitCode = 1;
   } finally {
     await pool.end();

@@ -21,6 +21,9 @@ import { RunWorkspace } from "../../src/runs/workspace.js";
 import type { SandboxDriver } from "../../src/sandbox/base.js";
 import { encryptSecret } from "../../src/secrets.js";
 import { detectToolchain } from "../../src/toolchain.js";
+import { createSession } from "../../src/auth/sessions.js";
+import { getTeamReview, submitTeamReview } from "../../src/runs/team-review.js";
+import { listInbox } from "../../src/notifications/service.js";
 
 const tag = randomUUID().slice(0, 8);
 let fixture: SeedResult;
@@ -33,7 +36,8 @@ const originalFetch = globalThis.fetch;
 
 before(async () => {
   fixture = await seedE2E({ E2E_EMAIL: `pipeline-${tag}@example.test`, E2E_PROJECT: `Pipeline ${tag}` });
-  user = { id: fixture.user_id, org_id: fixture.org_id, email: fixture.email, name: null, role: "super_admin", session_id: randomUUID() };
+  const session = await createSession(fixture.user_id, {});
+  user = { id: fixture.user_id, org_id: fixture.org_id, email: fixture.email, name: null, role: "super_admin", session_id: session.session_id };
   root = await mkdtemp(path.join(os.tmpdir(), "sdlc-pipeline-test-"));
   const source = path.join(root, "source");
   remote = path.join(root, "remote.git");
@@ -141,6 +145,61 @@ test("bugs, features and enhancements reach a real local Git branch after indepe
     assert.equal((await git(["--git-dir", remote, "show", `${run.branch}:calc.js`])).trim(), "export const add = (a, b) => a + b;");
   }
   assert.equal((await git(["--git-dir", remote, "show", "main:calc.js"])).trim(), "export const add = (a, b) => a - b;", "the base branch must remain untouched");
+});
+
+test("shared developer runs require a reviewed saved fix before branch publication", async () => {
+  const teamId = (await pool.query<{ id: string }>("INSERT INTO orgs (name) VALUES ($1) RETURNING id", [`Pipeline team ${tag}`])).rows[0].id;
+  try {
+    await pool.query("INSERT INTO team_memberships (org_id, user_id, role) VALUES ($1, $2, 'developer')", [teamId, user.id]);
+    await pool.query("UPDATE auth_sessions SET active_org_id = $1 WHERE id = $2", [teamId, user.session_id]);
+    const teamUser: AuthenticatedUser = { ...user, org_id: teamId, role: "developer" };
+    const project = await pool.query<{ id: string }>(
+      `INSERT INTO projects (org_id, name, default_branch, run_config, policy, created_by_id)
+       SELECT $1, name, default_branch, run_config, policy, created_by_id FROM projects WHERE id = $2 RETURNING id`,
+      [teamId, fixture.project_id],
+    );
+    await pool.query(
+      `INSERT INTO repositories (org_id, project_id, provider, url, owner, azure_project, name, branches, connection_id, scm_auth_mode)
+       SELECT $1, $2, provider, url, owner, azure_project, name, branches, connection_id, scm_auth_mode FROM repositories WHERE project_id = $3`,
+      [teamId, project.rows[0].id, fixture.project_id],
+    );
+    const refsBefore = await git(["--git-dir", remote, "for-each-ref", "--format=%(refname)", "refs/heads"]);
+    const started = await startFix(teamUser, {
+      project_id: project.rows[0].id, model: "fixture-model",
+      user_request: { title: "Shared team review", kind: "bug", description: "Correct addition before publishing." },
+    });
+    const dependencies = {
+      repositoryAccess: async () => ({ remote }),
+      provider: fixtureProvider("export const add = (a, b) => a + b;\n"),
+      workspaceFactory: (directory: string, config: ConstructorParameters<typeof RunWorkspace>[1], protectedPaths: string[], runId: string,
+        _driver: ConstructorParameters<typeof RunWorkspace>[4], activity: ConstructorParameters<typeof RunWorkspace>[5]) =>
+        new RunWorkspace(directory, config, protectedPaths, runId, fixtureDriver(directory), activity),
+    };
+    await executeRun(started.run_id, await claimFixtureRun(started.run_id), dependencies);
+    const prepared = await getRun(teamId, started.run_id);
+    assert.equal(prepared.status, "prepared", prepared.error ?? "");
+    assert.equal(prepared.has_saved_fix, true);
+    assert.equal(prepared.branch, null);
+    assert.equal(await git(["--git-dir", remote, "for-each-ref", "--format=%(refname)", "refs/heads"]), refsBefore);
+    assert.ok((await listInbox(teamUser)).some((item) => item.run_id === started.run_id && item.event === "fix_prepared"));
+    await assert.rejects(pushPreparedRun(teamUser, started.run_id), /explicit review approval/);
+    const review = await getTeamReview(teamUser, started.run_id);
+    assert.ok(review.revision);
+    await submitTeamReview(teamUser, started.run_id, { revision: review.revision, decision: "approved" });
+    await pool.query("DELETE FROM jobs WHERE kind = 'fix_run' AND payload->>'run_id' = $1", [started.run_id]);
+    await pushPreparedRun(teamUser, started.run_id);
+    await executeRun(started.run_id, await claimFixtureRun(started.run_id), dependencies);
+    const published = await getRun(teamId, started.run_id);
+    assert.equal(published.status, "ready_for_test", published.error ?? "");
+    assert.ok(published.branch);
+    assert.notEqual(published.review_revision, review.revision);
+    assert.equal((await git(["--git-dir", remote, "show", `${published.branch}:calc.js`])).trim(), "export const add = (a, b) => a + b;");
+  } finally {
+    await pool.query("UPDATE auth_sessions SET active_org_id = $1 WHERE id = $2", [fixture.org_id, user.session_id]);
+    await pool.query("DELETE FROM jobs WHERE payload->>'run_id' IN (SELECT id::text FROM agent_runs WHERE org_id = $1)", [teamId]);
+    await pool.query("DELETE FROM audit_log WHERE org_id = $1", [teamId]);
+    await pool.query("DELETE FROM orgs WHERE id = $1", [teamId]);
+  }
 });
 
 test("failed independent checks exhaust retries without publishing a branch", async () => {

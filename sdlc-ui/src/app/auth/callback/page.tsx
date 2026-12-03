@@ -2,9 +2,9 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CircleX } from "lucide-react";
-import { api } from "@/lib/api";
+import { api, publishAccountChange } from "@/lib/api";
 import { safeRedirectPath } from "@/lib/redirect";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -14,6 +14,7 @@ import { Logo } from "../../components/ui";
 export default function AuthCallbackPage() {
   const router = useRouter();
   const [error, setError] = useState("");
+  const started = useRef(false);
 
   useEffect(() => {
     let active = true;
@@ -23,10 +24,18 @@ export default function AuthCallbackPage() {
       ? "/onboarding"
       : requested ?? "/chat";
 
+    if (!started.current) {
+      started.current = true;
+      publishAccountChange();
+    }
     void api.refreshSession()
-      .then((session) => {
+      .then(async (session) => {
         if (!session) throw new Error("Your sign-in session could not be established.");
-        if (active) router.replace(next === "/" ? "/chat" : next);
+        const progress = await api.onboarding();
+        if (!active) return;
+        publishAccountChange();
+        const destination = next === "/" ? "/chat" : next;
+        router.replace(destination === "/chat" && progress.step !== "complete" ? "/onboarding" : destination);
       })
       .catch((reason: unknown) => {
         if (active) setError(reason instanceof Error ? reason.message : String(reason));

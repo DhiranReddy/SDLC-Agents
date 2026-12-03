@@ -8,11 +8,12 @@ import {
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 
-export function RetryRunDialog({ workTitle, isUserRequest, instructions, clarification, onRetry }: {
+export function RetryRunDialog({ workTitle, isUserRequest, instructions, clarification, requestedChanges, onRetry }: {
   workTitle: string;
   isUserRequest: boolean;
   instructions: string | null;
   clarification?: string;
+  requestedChanges?: string;
   onRetry: (instructions: string) => Promise<void>;
 }) {
   const id = useId();
@@ -41,7 +42,7 @@ export function RetryRunDialog({ workTitle, isUserRequest, instructions, clarifi
 
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!pending) { setOpen(next); if (next) setError(""); } }}>
-      <DialogTrigger asChild><Button variant="outline">{clarification ? "Answer and retry" : "Retry with guidance"}</Button></DialogTrigger>
+      <DialogTrigger asChild><Button variant="outline">{requestedChanges ? "Revise changes" : clarification ? "Answer and retry" : "Retry with guidance"}</Button></DialogTrigger>
       <DialogContent showCloseButton={!pending} onEscapeKeyDown={(event) => { if (pending) event.preventDefault(); }} onInteractOutside={(event) => { if (pending) event.preventDefault(); }}>
         <form onSubmit={submit} className="space-y-4">
           <DialogHeader>
@@ -52,6 +53,7 @@ export function RetryRunDialog({ workTitle, isUserRequest, instructions, clarifi
             </DialogDescription>
           </DialogHeader>
           {clarification && <p className="text-sm whitespace-pre-wrap"><strong>Question:</strong> {clarification}</p>}
+          {requestedChanges && <p className="text-sm whitespace-pre-wrap"><strong>Reviewer requested:</strong> {requestedChanges}</p>}
           <div className="space-y-2">
             <label htmlFor={id} className="text-sm font-medium">Guidance for the agent</label>
             <Textarea id={id} value={guidance} onChange={(event) => setGuidance(event.target.value)} maxLength={8000} required={Boolean(clarification)} disabled={pending} placeholder={clarification ? "Answer the question and include any guidance to retain." : "What should the agent try differently?"} />

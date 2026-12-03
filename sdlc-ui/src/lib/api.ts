@@ -1,17 +1,21 @@
 import { toast } from "sonner";
+import { safeErrorCode, safeRequestId } from "./error-reference";
 
 export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
 const ACCESS_TOKEN_KEY = "sdlc.access_token";
+const CONTEXT_KEY = "sdlc.auth_context";
+const TEAM_EVENT_KEY = "sdlc.team_change";
 
 export type ConnectionProvider = "github" | "azure_devops" | "atlassian";
 export type RepositoryProvider = "github" | "azure_devops";
 export type TicketProvider = "jira" | "azure_boards";
 export type ChannelKind = "slack" | "teams" | "outlook" | "gmail";
-export type NotificationEvent = "fix_started" | "input_needed" | "fix_prepared" | "fix_ready" | "fix_failed" | "pr_raised" | "pr_merged" | "pr_closed";
+export type NotificationEvent = "fix_started" | "input_needed" | "fix_prepared" | "fix_ready" | "fix_failed" | "pr_raised" | "pr_merged" | "pr_closed" | "review_approved" | "review_changes_requested";
 
 export interface InboxNotification {
   id: string;
+  org_id: string;
   run_id: string;
   event: NotificationEvent;
   project: string;
@@ -30,6 +34,15 @@ export interface Connection {
   connected_at: string;
 }
 
+export interface JiraProjectOption {
+  id: string;
+  key: string;
+  name: string;
+  cloud_id: string;
+  site_url: string;
+  site_name: string;
+}
+
 export interface GitHubAppStatus {
   configured: boolean;
   install_url: string | null;
@@ -43,6 +56,7 @@ export type Role = "super_admin" | "developer" | "contributor";
 
 /** What the current user may do in their current team (from /auth/me). */
 export interface Permissions {
+  create_team: boolean;
   manage_team: boolean;
   onboard_projects: boolean;
   start_fix: boolean;
@@ -56,6 +70,7 @@ export interface TeamSummary {
   id: string;
   name: string;
   role: Role;
+  is_personal: boolean;
   is_current: boolean;
   member_count: number;
   project_count: number;
@@ -67,6 +82,7 @@ export interface CurrentUser {
   email: string;
   name: string | null;
   picture_url: string | null;
+  account_role: "admin_user";
   /** Role in the current team. */
   role: Role;
   role_label: string;
@@ -74,7 +90,7 @@ export interface CurrentUser {
   /** Every team the user belongs to. */
   teams: TeamSummary[];
   /** The current team. */
-  org: { id: string; name: string; domain: string | null };
+  org: { id: string; name: string; domain: string | null; is_personal: boolean };
   sign_in_methods: SignInMethod[];
   email_verified?: boolean;
   connections: Array<Pick<Connection, "provider" | "account_name" | "connected_at">>;
@@ -277,6 +293,8 @@ export interface NotificationChannel {
 
 export interface ChatSession {
   id: string;
+  user_id: string;
+  is_read_only: boolean;
   title: string;
   project_id: string | null;
   ticket_id: string | null;
@@ -417,6 +435,8 @@ export interface Run {
   project_id: string;
   project_name: string;
   status: RunStatus;
+  review_revision: string | null;
+  review_status: "pending" | "approved" | "changes_requested" | null;
   ticket: {
     id: string;
     title: string;
@@ -522,17 +542,88 @@ interface SessionTokenResponse {
   user: Pick<CurrentUser, "id" | "email" | "name" | "picture_url" | "org" | "role">;
 }
 
-function accessToken(): string | null {
+export function accessToken(): string | null {
   return typeof window === "undefined" ? null : window.localStorage.getItem(ACCESS_TOKEN_KEY);
+}
+
+let contextVersion = 0;
+let currentSessionId: string | null = null;
+let currentIdentity: { userId: string; teamId: string } | null = null;
+const contextListeners = new Set<() => void>();
+const activeReaders = new Set<ReadableStreamDefaultReader<Uint8Array>>();
+const responseContexts = new WeakMap<Response, ReturnType<typeof snapshot>>();
+
+function invalidateContext(notify = true): void {
+  contextVersion++;
+  for (const reader of activeReaders) void reader.cancel().catch(() => undefined);
+  if (notify) for (const listener of contextListeners) listener();
+}
+
+function contextStamp(): string | null {
+  return typeof window === "undefined" ? null : window.localStorage.getItem(CONTEXT_KEY);
+}
+
+function snapshot(sessionId = currentSessionId) {
+  const teamEvent = typeof window === "undefined" ? null : window.localStorage.getItem(TEAM_EVENT_KEY);
+  let teamStamp: string | null = null;
+  try {
+    if (teamEvent && sessionId && (JSON.parse(teamEvent) as { sessionId?: string }).sessionId === sessionId) teamStamp = teamEvent;
+  } catch { /* Ignore malformed events. */ }
+  return { version: contextVersion, stamp: contextStamp(), teamStamp, sessionId };
+}
+
+function assertContext(context: ReturnType<typeof snapshot>): void {
+  const now = snapshot(context.sessionId);
+  if (context.version !== now.version || context.stamp !== now.stamp || context.teamStamp !== now.teamStamp) {
+    throw new DOMException("The account or team changed. Please try again.", "AbortError");
+  }
+}
+
+export function publishAccountChange(): void {
+  if (typeof window === "undefined") return;
+  window.localStorage.setItem(CONTEXT_KEY, `${Date.now()}-${Math.random()}`);
+  currentSessionId = null;
+  currentIdentity = null;
+  invalidateContext(false);
+}
+
+/** Call after a server-side team change, before opening the new workspace. */
+export function publishTeamChange(): void {
+  if (typeof window === "undefined") return;
+  if (currentSessionId) {
+    window.localStorage.setItem(TEAM_EVENT_KEY, JSON.stringify({ sessionId: currentSessionId, nonce: `${Date.now()}-${Math.random()}` }));
+  }
+  invalidateContext(false);
+}
+
+export function subscribeContextChange(listener: () => void): () => void {
+  contextListeners.add(listener);
+  return () => { contextListeners.delete(listener); };
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("storage", (event) => {
+    if (event.key === CONTEXT_KEY) {
+      currentSessionId = null;
+      currentIdentity = null;
+      invalidateContext();
+    } else if (event.key === TEAM_EVENT_KEY && event.newValue) {
+      try {
+        const change = JSON.parse(event.newValue) as { sessionId?: string };
+        if (currentSessionId && change.sessionId === currentSessionId) invalidateContext();
+      } catch { /* Ignore malformed events. */ }
+    }
+  });
 }
 
 export function clearSession(): void {
   if (typeof window !== "undefined") {
     window.localStorage.removeItem(ACCESS_TOKEN_KEY);
+    publishAccountChange();
   }
 }
 
-let refreshInFlight: Promise<SessionTokenResponse | null> | null = null;
+let refreshInFlight: { context: ReturnType<typeof snapshot>; promise: Promise<SessionTokenResponse | null> } | null = null;
 
 /** Endpoints that work without a session; a 401 from these is an answer, not an expired session. */
 const ANONYMOUS_AUTH_PATHS = new Set([
@@ -575,35 +666,81 @@ function isAuthenticatedPath(path: string): boolean {
   return !ANONYMOUS_AUTH_PATHS.has(path.split("?")[0]);
 }
 
-function storeSession(session: SessionTokenResponse): SessionTokenResponse {
+function storeSession(session: SessionTokenResponse, accountChange = false): SessionTokenResponse {
   window.localStorage.setItem(ACCESS_TOKEN_KEY, session.access_token);
+  if (accountChange) publishAccountChange();
   sessionExpiring = false;
   return session;
 }
 
 async function refreshSession(): Promise<SessionTokenResponse | null> {
-  if (refreshInFlight) return refreshInFlight;
-  refreshInFlight = (async () => {
-    const response = await fetch(`${API_URL}/auth/refresh`, {
+  const context = snapshot();
+  if (refreshInFlight) {
+    try {
+      assertContext(refreshInFlight.context);
+      return refreshInFlight.promise;
+    } catch { /* An older refresh must not be shared with a new context. */ }
+  }
+  const promise = (async () => {
+    const token = accessToken();
+    const response = await contextFetch(context, `${API_URL}/auth/refresh`, {
       method: "POST",
       credentials: "include",
       headers: { "Content-Type": "application/json" },
       body: "{}",
       cache: "no-store",
     });
-    if (!response.ok) {
+    assertContext(context);
+    if (!response.ok) return null;
+    const session = (await response.json()) as SessionTokenResponse;
+    assertContext(context);
+    if (currentIdentity && session.user && (session.user.id !== currentIdentity.userId || session.user.org.id !== currentIdentity.teamId)) {
       clearSession();
-      return null;
+      invalidateContext();
+      throw new DOMException("The account or team changed. Please sign in again.", "AbortError");
     }
-    return storeSession((await response.json()) as SessionTokenResponse);
-  })().finally(() => {
-    refreshInFlight = null;
+    if (accessToken() !== token) {
+      const currentToken = accessToken();
+      if (!currentToken) throw new DOMException("The account or team changed. Please try again.", "AbortError");
+      return { ...session, access_token: currentToken };
+    }
+    return storeSession(session);
   });
-  return refreshInFlight;
+  const pending = promise();
+  refreshInFlight = { context, promise: pending };
+  try {
+    return await pending;
+  } finally {
+    if (refreshInFlight?.promise === pending) refreshInFlight = null;
+  }
 }
 
 /** Authenticated JSON request to the API; feature modules in src/lib build on this. */
+export class ApiError extends Error {
+  public readonly requestId?: string;
+  public readonly code?: string;
+
+  constructor(message: string, public readonly status: number, requestId?: string, code?: string) {
+    const reference = safeRequestId(requestId);
+    super(reference ? `${message} (Reference: ${reference})` : message);
+    this.name = "ApiError";
+    this.requestId = reference;
+    this.code = safeErrorCode(code);
+  }
+}
+
+async function contextFetch(context: ReturnType<typeof snapshot>, input: string, init: RequestInit): Promise<Response> {
+  try {
+    return await fetch(input, init);
+  } catch (error) {
+    assertContext(context);
+    if (init.signal?.aborted || (error !== null && typeof error === "object" && "name" in error && error.name === "AbortError")) throw error;
+    throw new ApiError("Unable to reach the server. Check your connection and try again.", 0);
+  }
+}
+
 export async function request<T>(path: string, init: RequestInit = {}, retry = true): Promise<T> {
+  const context = snapshot();
   const headers = new Headers(init.headers);
   if (init.body && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
@@ -611,30 +748,44 @@ export async function request<T>(path: string, init: RequestInit = {}, retry = t
   const token = accessToken();
   if (token) headers.set("Authorization", `Bearer ${token}`);
 
-  const response = await fetch(`${API_URL}${path}`, {
+  const response = await contextFetch(context, `${API_URL}${path}`, {
     ...init,
     headers,
     credentials: "include",
     cache: "no-store",
   });
+  assertContext(context);
 
   if (response.status === 401 && retry && isAuthenticatedPath(path)) {
     // Once the session is known to be gone, skip further refresh attempts from parallel requests.
     if (!sessionExpiring) {
-      const refreshed = await refreshSession();
-      if (refreshed) return request<T>(path, init, false);
+      const refreshed = token && accessToken() !== token ? null : await refreshSession();
+      assertContext(context);
+      if (refreshed || (token && accessToken() && accessToken() !== token)) return request<T>(path, init, false);
     }
     if (token) handleSessionExpired();
   }
-  if (!response.ok) throw new Error(await errorDetail(response));
+  if (!response.ok) {
+    const error = await responseError(response);
+    assertContext(context);
+    throw error;
+  }
   if (response.status === 204) return undefined as T;
-  return (await response.json()) as T;
+  const result = (await response.json()) as T;
+  assertContext(context);
+  return result;
 }
 
-async function errorDetail(response: Response): Promise<string> {
-  let detail = response.statusText || "Request failed";
+export async function responseError(response: Response, fallback = response.statusText || "Request failed"): Promise<ApiError> {
+  const context = responseContexts.get(response);
+  if (context) assertContext(context);
+  let detail = fallback;
+  let requestId = safeRequestId(response.headers.get("x-request-id"));
+  let code: string | undefined;
   try {
-    const body = (await response.json()) as { detail?: unknown };
+    const body = (await response.json()) as { detail?: unknown; request_id?: unknown; code?: unknown };
+    requestId = safeRequestId(body.request_id) ?? requestId;
+    code = safeErrorCode(body.code);
     if (typeof body.detail === "string") detail = body.detail;
     else if (Array.isArray(body.detail)) {
       detail = body.detail.map((item) => (item && typeof item === "object" && "message" in item ? String(item.message) : String(item))).join("; ");
@@ -642,24 +793,39 @@ async function errorDetail(response: Response): Promise<string> {
   } catch {
     // Keep the HTTP status when the server does not return JSON.
   }
-  return detail;
+  if (context) assertContext(context);
+  return new ApiError(detail, response.status, requestId, code);
 }
 
 /** fetch with the bearer token, refreshing the session once on 401; the caller reads the body. */
-async function authorizedFetch(path: string, init: RequestInit = {}): Promise<Response> {
+export async function authorizedFetch(path: string, init: RequestInit = {}): Promise<Response> {
+  const context = snapshot();
   const makeRequest = (token: string | null) => {
     const headers = new Headers(init.headers);
     if (token) headers.set("Authorization", `Bearer ${token}`);
-    return fetch(`${API_URL}${path}`, { ...init, headers, credentials: "include", cache: "no-store" });
+    return contextFetch(context, `${API_URL}${path}`, { ...init, headers, credentials: "include", cache: "no-store" });
   };
   const token = accessToken();
   let response = await makeRequest(token);
+  assertContext(context);
   if (response.status === 401) {
-    const session = sessionExpiring ? null : await refreshSession();
-    if (session) response = await makeRequest(session.access_token);
+    const session = sessionExpiring ? null : token && accessToken() !== token ? null : await refreshSession();
+    assertContext(context);
+    const nextToken = token && accessToken() !== token ? accessToken() : session?.access_token;
+    if (nextToken) response = await makeRequest(nextToken);
     else if (token) handleSessionExpired();
   }
+  assertContext(context);
+  responseContexts.set(response, context);
   return response;
+}
+
+export async function responseBlob(response: Response): Promise<Blob> {
+  const context = responseContexts.get(response) ?? snapshot();
+  assertContext(context);
+  const blob = await response.blob();
+  assertContext(context);
+  return blob;
 }
 
 /** Parses one Server-Sent Events frame ("event:" + JSON "data:"); null for comments, empty or malformed frames. */
@@ -682,16 +848,21 @@ export function parseSseFrame(frame: string): { event: string; data: unknown } |
 export async function readEvents(response: Response, onEvent: (event: string, data: unknown) => void, signal: AbortSignal): Promise<void> {
   if (!response.body) throw new Error("The server did not return a stream");
   const reader = response.body.getReader();
+  const context = responseContexts.get(response) ?? snapshot();
+  assertContext(context);
+  activeReaders.add(reader);
   const decoder = new TextDecoder();
   let buffer = "";
   const consume = (frame: string) => {
     const parsed = parseSseFrame(frame);
     // Malformed frames are ignored and the stream keeps being read.
-    if (parsed) onEvent(parsed.event, parsed.data);
+    assertContext(context);
+    if (parsed && !signal.aborted) onEvent(parsed.event, parsed.data);
   };
   try {
     while (!signal.aborted) {
       const { done, value } = await reader.read();
+      assertContext(context);
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
       const frames = buffer.split(/\r?\n\r?\n/);
@@ -700,6 +871,7 @@ export async function readEvents(response: Response, onEvent: (event: string, da
     }
     if (!signal.aborted && buffer.trim()) consume(buffer);
   } finally {
+    activeReaders.delete(reader);
     await reader.cancel().catch(() => undefined);
   }
 }
@@ -717,19 +889,37 @@ export const json = (value: unknown): RequestInit => ({
   body: JSON.stringify(value),
 });
 
+export type OnboardingStep = "source" | "jira" | "team" | "complete";
+
 export const api = {
   refreshSession,
   providers: () => request<AuthProviders>("/auth/providers", {}, false),
   signUp: async (body: { name: string; email: string; password: string }) =>
-    storeSession(await request<SessionTokenResponse>("/auth/signup", json(body), false)),
-  signIn: async (body: { email: string; password: string }) => storeSession(await request<SessionTokenResponse>("/auth/login", json(body), false)),
-  devSignIn: async (email: string) => storeSession(await request<SessionTokenResponse>("/auth/dev-login", json({ email }), false)),
-  me: () => request<CurrentUser>("/auth/me"),
+    storeSession(await request<SessionTokenResponse>("/auth/signup", json(body), false), true),
+  signIn: async (body: { email: string; password: string }) => storeSession(await request<SessionTokenResponse>("/auth/login", json(body), false), true),
+  devSignIn: async (email: string) => storeSession(await request<SessionTokenResponse>("/auth/dev-login", json({ email }), false), true),
+  me: async (): Promise<CurrentUser> => {
+    const teamEvent = typeof window === "undefined" ? null : window.localStorage.getItem(TEAM_EVENT_KEY);
+    const user = await request<CurrentUser>("/auth/me");
+    const latestTeamEvent = typeof window === "undefined" ? null : window.localStorage.getItem(TEAM_EVENT_KEY);
+    if (teamEvent !== latestTeamEvent && latestTeamEvent) {
+      try {
+        if ((JSON.parse(latestTeamEvent) as { sessionId?: string }).sessionId === user.session.id) return api.me();
+      } catch { /* Ignore malformed events. */ }
+    }
+    currentSessionId = user.session.id;
+    currentIdentity = { userId: user.id, teamId: user.org.id };
+    return user;
+  },
+  onboarding: () => request<{ step: OnboardingStep }>("/auth/onboarding"),
+  updateOnboarding: (step: OnboardingStep) => request<{ step: OnboardingStep }>("/auth/onboarding", { ...json({ step }), method: "PATCH" }),
   logoutAll: () => request<{ revoked_sessions: number }>("/auth/logout-all", json({})),
   logout: async () => {
+    const context = snapshot();
     try {
       await request<void>("/auth/logout", json({}));
     } finally {
+      assertContext(context);
       clearSession();
     }
   },
@@ -741,6 +931,7 @@ export const api = {
     request<{ authorize_url: string }>(`/connections/${provider}/authorize?redirect_to=${encodeURIComponent(redirectTo)}`),
   deleteConnection: (provider: ConnectionProvider) => request<void>(`/connections/${provider}`, { method: "DELETE" }),
   repositories: (provider: RepositoryProvider) => request<RepositoryListing>(`/connections/${provider}/repositories`),
+  jiraProjects: () => request<{ items: JiraProjectOption[] }>("/connections/atlassian/projects"),
   branches: (provider: RepositoryProvider, repositoryUrl: string) =>
     request<{ items: string[]; default_branch: string | null }>(`/connections/${provider}/branches?repository_url=${encodeURIComponent(repositoryUrl)}`),
   projects: () => request<{ items: Project[] }>("/list-onboarded-projects"),
@@ -821,9 +1012,8 @@ export const api = {
       headers: { Accept: "text/event-stream" },
       signal,
     });
-    if (!response.ok || !response.body) {
-      throw new Error(`Chat stream failed (${response.status})`);
-    }
+    if (!response.ok) throw await responseError(response, `Chat stream failed (${response.status})`);
+    if (!response.body) throw new Error("The server did not return a stream");
     await readEvents(
       response,
       (event, value) => {
@@ -841,7 +1031,7 @@ export const api = {
       body: JSON.stringify({ content, ...options }),
       signal,
     });
-    if (!response.ok) throw new Error(await errorDetail(response));
+    if (!response.ok) throw await responseError(response);
     let finished = false;
     await readEvents(
       response,
@@ -866,17 +1056,21 @@ export const api = {
       handlers.onError?.("The connection closed before the agent finished. Reload the conversation to see its reply.", null);
     }
   },
-  uploadChatAttachment: async (sessionId: string, file: File) =>
-    request<ChatAttachment>(
+  uploadChatAttachment: async (sessionId: string, file: File) => {
+    const context = snapshot();
+    const data_base64 = await fileToBase64(file);
+    assertContext(context);
+    return request<ChatAttachment>(
       `/chat/sessions/${sessionId}/attachments`,
-      json({ file_name: file.name || "pasted-image.png", mime_type: file.type, data_base64: await fileToBase64(file) }),
-    ),
+      json({ file_name: file.name || "pasted-image.png", mime_type: file.type, data_base64 }),
+    );
+  },
   deleteChatAttachment: (id: string) => request<void>(`/chat/attachments/${id}`, { method: "DELETE" }),
   /** The file's bytes (the endpoint needs the bearer token, so <img src> cannot load it directly). */
   chatAttachmentBlob: async (id: string) => {
     const response = await authorizedFetch(`/chat/attachments/${id}`);
-    if (!response.ok) throw new Error(await errorDetail(response));
-    return response.blob();
+    if (!response.ok) throw await responseError(response);
+    return responseBlob(response);
   },
   decidePlan: (sessionId: string, messageId: number, decision: "approve" | "reject", note?: string) =>
     request<ChatMessage>(`/chat/sessions/${sessionId}/plans/${messageId}/decision`, json({ decision, ...(note ? { note } : {}) })),
@@ -897,7 +1091,8 @@ export const api = {
       headers: { Accept: "text/event-stream" },
       signal,
     });
-    if (!response.ok || !response.body) throw new Error(`Run activity stream failed (${response.status})`);
+    if (!response.ok) throw await responseError(response, `Run activity stream failed (${response.status})`);
+    if (!response.body) throw new Error("The server did not return a stream");
     let complete = false;
     await readEvents(
       response,

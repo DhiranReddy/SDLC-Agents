@@ -113,7 +113,12 @@ const optionalBoolean = z.enum(["true", "false"]).transform((value) => value ===
 // Each setting maps to config/config.yaml as <section>.<key>, e.g. GOOGLE_CLIENT_ID -> google.client_id.
 const settingsSchema = z.object({
   ENVIRONMENT: z.enum(["development", "staging", "production"]).default("development"),
-  LOG_LEVEL: z.string().default("info"),
+  LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"]).default("info"),
+  APP_RELEASE: z.string().min(1).max(120).optional(),
+  GIT_SHA: z.string().min(1).max(120).optional(),
+  OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: z.string().url().optional(),
+  OTEL_EXPORTER_OTLP_HEADERS: z.string().optional(),
+  OTEL_TRACE_SAMPLE_RATE: z.coerce.number().min(0).max(1).default(1),
   API_HOST: z.string().default("0.0.0.0"),
   API_PORT: z.coerce.number().int().positive().default(8000),
   WORKSPACE_PREVIEW_ORIGIN: z.string().optional(),

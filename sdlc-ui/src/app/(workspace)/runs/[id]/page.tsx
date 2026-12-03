@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useParams, useRouter } from "next/navigation";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { LucideIcon } from "lucide-react";
 import {
@@ -34,6 +34,8 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { allRunEvents, api, type ChatProgress, type PullRequestFeedback, type Run } from "@/lib/api";
+import type { TeamReviewState } from "@/lib/team-review-api";
+import { teamApi } from "@/lib/team-api";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
   AlertDialog,
@@ -56,10 +58,11 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { RunDetailSkeleton } from "../../../components/page-skeletons";
 import { RetryRunDialog } from "../../../components/retry-run-dialog";
 import { RequirementsReview } from "../../../components/run-review";
+import { TeamRunReview } from "../../../components/team-run-review";
 import { LiveWorkspace } from "../../../components/live-workspace";
 import { PrReadiness } from "../../../components/pr-readiness";
 import { Eyebrow, IconTile, isActiveRun, Page, RunBadge, runStatusLabel } from "../../../components/ui";
-import { useWorkspace } from "../../../components/workspace-shell";
+import { openCurrentTeam, useWorkspace } from "../../../components/workspace-shell";
 
 function SectionCard({
   title,
@@ -109,6 +112,33 @@ function DetailRow({ icon: Icon, label, children }: { icon: LucideIcon; label: s
 
 export default function RunDetailPage() {
   const { id } = useParams<{ id: string }>();
+  const { user } = useWorkspace();
+  const searchParams = useSearchParams();
+  const requestedTeam = searchParams.get("team");
+  const contextKey = `${id}:${requestedTeam ?? ""}:${user.org.id}`;
+  const [readyContext, setReadyContext] = useState("");
+  const [contextError, setContextError] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    const teamId = requestedTeam;
+    setContextError("");
+    if (!teamId || teamId === user.org.id) {
+      setReadyContext(contextKey);
+      return;
+    }
+    if (!user.teams.some((team) => team.id === teamId)) {
+      setContextError("You no longer have access to the team linked by this notification.");
+      return;
+    }
+    void teamApi.switchTeam(teamId)
+      .then(() => { if (active) openCurrentTeam(`/runs/${id}`); })
+      .catch((reason: unknown) => { if (active) setContextError(reason instanceof Error ? reason.message : String(reason)); });
+    return () => { active = false; };
+  }, [id, requestedTeam, contextKey, user.org.id, user.teams]);
+
+  if (contextError) return <Page><Alert variant="destructive"><CircleAlert /><AlertDescription>{contextError}</AlertDescription></Alert><Button asChild variant="outline"><Link href="/team">Choose a team</Link></Button></Page>;
+  if (readyContext !== contextKey) return <RunDetailSkeleton />;
   return <RunDetail key={id} id={id} />;
 }
 
@@ -131,10 +161,13 @@ function RunDetail({ id }: { id: string }) {
   const [ticketComment, setTicketComment] = useState("");
   const [ticketStatus, setTicketStatus] = useState("");
   const [ticketSyncBusy, setTicketSyncBusy] = useState(false);
+  const [teamReview, setTeamReview] = useState<{ key: string; review: TeamReviewState | null } | null>(null);
   const announcedStatus = useRef<string | null>(null);
   const loadingRef = useRef(false);
   const eventCursor = useRef(0);
   const status = run?.status;
+  const reviewKey = `${id}:${status ?? ""}:${run?.commit_sha ?? ""}`;
+  const updateTeamReview = useCallback((review: TeamReviewState | null) => setTeamReview({ key: reviewKey, review }), [reviewKey]);
 
   // Tell screen reader users when the polled status moves on (not on the first load).
   useEffect(() => {
@@ -323,8 +356,13 @@ function RunDetail({ id }: { id: string }) {
   }
 
   const inProgress = isActiveRun(run.status);
+  const needsTeamReview = !user.org.is_personal && ["prepared", "ready_for_test"].includes(run.status);
+  const currentReview = teamReview?.key === reviewKey ? teamReview.review : null;
+  const reviewApproved = !needsTeamReview || Boolean(currentReview?.revision && currentReview.decision?.revision === currentReview.revision && currentReview.decision.decision === "approved");
   const isMine = run.requested_by_id === user.id;
   const canCancel = inProgress && (permissions.push_branch || isMine);
+  const requestedChanges = currentReview?.decision?.decision === "changes_requested" ? currentReview.decision.comment ?? undefined : undefined;
+  const canRevise = Boolean(needsTeamReview && requestedChanges && (isMine || permissions.push_branch));
   const person = (email: string | null) => (email ? (email === user.email ? `${email} (you)` : email) : null);
   const requester = run.requested_by ? `${run.requested_by.name ?? run.requested_by.email}${isMine ? " (you)" : ""}` : null;
   const added = run.changed_files.reduce((sum, file) => sum + file.added, 0);
@@ -367,13 +405,14 @@ function RunDetail({ id }: { id: string }) {
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {["failed", "cancelled", "needs_input"].includes(run.status) && permissions.start_fix && (
+          {(["failed", "cancelled", "needs_input"].includes(run.status) || canRevise) && permissions.start_fix && (
             <RetryRunDialog
               key={run.id}
               workTitle={run.ticket.title}
               isUserRequest={run.ticket.source === "user_request"}
               instructions={run.instructions}
               clarification={run.status === "needs_input" ? run.summary ?? "Provide the missing information before starting again." : undefined}
+              requestedChanges={canRevise ? requestedChanges : undefined}
               onRetry={async (instructions) => {
                 const started = await api.retryRun(run.id, instructions);
                 router.push(`/runs/${started.run_id}`);
@@ -405,7 +444,7 @@ function RunDetail({ id }: { id: string }) {
               </AlertDialogContent>
             </AlertDialog>
           )}
-          {run.chat_session_id && (
+          {run.chat_session_id && (isMine || user.role === "super_admin") && (
             <Button asChild variant="outline">
               <Link href={`/chat?c=${run.chat_session_id}`}>
                 <MessageSquareText data-icon="inline-start" /> Open conversation
@@ -415,7 +454,7 @@ function RunDetail({ id }: { id: string }) {
           {run.status === "prepared" &&
             permissions.push_branch &&
             (run.has_saved_fix ? (
-              <Button disabled={busy} onClick={() => void act("push")}>
+              <Button disabled={busy || !reviewApproved} onClick={() => void act("push")}>
                 {busy ? <Spinner data-icon="inline-start" /> : <Upload data-icon="inline-start" />} Push feature branch
               </Button>
             ) : (
@@ -434,7 +473,7 @@ function RunDetail({ id }: { id: string }) {
             (permissions.raise_pr ? (
               <AlertDialog>
                 <AlertDialogTrigger asChild>
-                  <Button disabled={busy}>
+                  <Button disabled={busy || !reviewApproved}>
                     {busy ? <Spinner data-icon="inline-start" /> : <GitPullRequest data-icon="inline-start" />} Raise pull request
                   </Button>
                 </AlertDialogTrigger>
@@ -512,6 +551,7 @@ function RunDetail({ id }: { id: string }) {
           </Button>
         </Alert>
       )}
+      {needsTeamReview && <TeamRunReview key={reviewKey} runId={id} awaitingPush={run.status === "prepared"} onChange={updateTeamReview} />}
       {run.pr_number !== null && run.pr_number !== undefined && (
         <SectionCard
           title={`Pull request review · #${run.pr_number}`}

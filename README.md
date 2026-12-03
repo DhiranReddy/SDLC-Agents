@@ -122,11 +122,26 @@ Local regression tests exercise bugs, features and enhancements through real tem
 | Chat, read tickets, start work runs | ✅ | ✅ | ✅ (changes are prepared, not pushed) |
 | Push feature branches (incl. a contributor's prepared fix by run ID) | ✅ | ✅ | ❌ |
 | Raise pull requests; close PRs raised by SDLC Agent | ✅ | ❌ | ❌ |
-| Create, rename, delete teams; invite, re-role, remove members | ✅ | ❌ | ❌ |
+| Create a new team (become its Super admin) | ✅ | ✅ | ✅ |
+| Rename/delete current team; invite, re-role, remove members | ✅ | ❌ | ❌ |
 | Onboard projects, connect ticket systems, notification channels, MCP servers, budget | ✅ | ❌ | ❌ |
 | Activity: sessions, prompts, actions, team health | ✅ | ❌ | ❌ |
 
 Roles are enforced on the server (REST routes and inside every MCP tool); the UI only hides what a role cannot do.
+
+Every account starts as **Admin user** in a private personal workspace, independent of its team roles. Google Workspace domains do not enroll users into shared teams: joining requires an invitation. The selected team belongs to the sign-in session, not the whole account. Chats are limited to that team: members see their own conversations, and that team's Super admins can read other members' conversations and sent attachments without modifying them. Audit/activity access requires Super admin in the selected team. Session activity reports include only activity actually attributed to that team.
+
+Migration `0026_personal_workspaces_and_session_teams.sql` gives existing accounts a new private workspace while preserving existing teams, memberships, conversations and signed-in sessions' selected teams. Existing data remains available by selecting its original team; historical account-wide sessions are not copied into team activity. Review any previously automatic domain memberships manually; this migration does not guess which existing memberships were intentional.
+
+### Guided setup and team reviews
+
+New accounts resume an account-level setup flow: connect GitHub/Azure DevOps and select repositories, optionally connect Jira, then create a team and invite members or continue privately. Repository and ticket steps can be skipped and completed later. Existing accounts are not forced to restart setup. The personal account label is **Admin user**; membership in another team never prevents creating a new team as its Superadmin.
+
+Team creation shows the creator as a locked Superadmin and accepts multiple invitation rows with independent roles. Other people join only after accepting an email-matched invitation. Private projects, connections and conversations are not implicitly shared with a new team.
+
+Use the **Teams** dropdown to select a personal workspace or team. **Team review** lists prepared changes and published branches awaiting review. Contributors' prepared changes require a Developer/Superadmin approval before a separate push action. Published team revisions require Superadmin approval before a separate PR action. Approvals are tied to the exact saved/published revision; changes requested can be addressed through a confirmed new run without overwriting an existing PR.
+
+Reviewers receive team-scoped in-app notifications and queued email notifications when a mail provider is configured. Email delivery failures are retried independently of the inbox; log-only development mail is not actual delivery. Notification links recheck team membership before switching context. Live workspace events show real file changes and command output; diffs and verification results remain bounded evidence, not proof that every requirement passed.
 
 ## Local setup from scratch
 
@@ -452,8 +467,8 @@ and `Strict-Transport-Security` outside development, including the streaming (SS
 
 **Observability.** Every request gets a request id: a sane incoming `X-Request-Id` (letters, digits, `._:-`, up to
 128 chars) is reused, otherwise one is generated. It is echoed in the `X-Request-Id` response header, appears as
-`request_id` on every request log line, is stored on jobs the request enqueues (`jobs.request_id`) and is attached
-to the worker's log lines for those jobs (with `job_id`, `kind`, `attempt`). `GET /metrics` serves Prometheus text
+`requestId` on every shared-logger request line, is stored on jobs the request enqueues (`jobs.request_id`) and is attached
+to the worker's log lines for those jobs (with `jobId`, `kind`, `attempt`). `GET /metrics` serves Prometheus text
 format (no client library): `http_requests_total` / `http_request_duration_seconds` by method, route and status,
 `sdlc_fix_runs_started_total`, `sdlc_fix_runs_finished_total{status}`, `sdlc_fix_run_duration_seconds`,
 `sdlc_fix_runs_recovered_total`, `sdlc_fix_runs_active`, `sdlc_model_tokens_total{provider,direction}`,
@@ -462,8 +477,16 @@ format (no client library): `http_requests_total` / `http_request_duration_secon
 depth and active runs are read from the database at scrape time; the other counters are per process, so a standalone
 worker serves its own `/metrics` when `metrics.worker_port` is set. Set `metrics.token` and scrape with
 `Authorization: Bearer <token>`; without a token `/metrics` and `/ops/*` are open outside production and return 404
-in production. OpenTelemetry is not bundled (it would add dependencies): `src/observability/tracing.ts` exposes
-`setTracer()`, and jobs and model calls already run inside `withSpan()`, so an OTel adapter can be plugged in later.
+in production. API and standalone workers use the same secret-sanitized Pino JSON logger. Browser failures are
+reported to authenticated `POST /client-errors`, and API failures include a safe `code` and `request_id` support
+reference. Successful preflight/health/metrics requests remain in metrics but do not flood logs. HTTP acceptance
+and `job.finished` are not run success: use `run.finished` and its `outcome`.
+
+Optional OpenTelemetry OTLP/HTTP tracing links incoming W3C trace context, queued jobs, provider requests and
+model spans. Set `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` to enable it; leave it unset for stdout logs/metrics only.
+See [production logging and tracing](sdlc-admin/README.md#production-logging-and-tracing) for configuration,
+central collection, example logs and debugging guidance. Collector storage, access controls and alerts must be
+configured in your deployment; no external monitoring service is provisioned automatically.
 
 **Worker resilience.** Jobs get `job.max_attempts` attempts (default 3) with exponential backoff
 (`job.backoff_base_seconds` × 2^(attempt−1), capped at `job.backoff_max_seconds`). A job that fails its last attempt
@@ -492,7 +515,7 @@ Shared-key and managed-identity auth for Azure Blob are future work.
 1. **Sign up or sign in** with any of:
    - **GitHub** (`GET /auth/github/login`) — also stores a GitHub connection with the `repo` scope, so onboarding can
      list the user's public and private repositories immediately.
-   - **Google** (`GET /auth/google/login`) — users of the same Google Workspace domain share an organisation.
+   - **Google** (`GET /auth/google/login`) — each account gets a private workspace; shared teams require invitations.
    - **Email and password** (`POST /auth/signup`, `POST /auth/login`) — scrypt-hashed, rate-limited, personal workspace.
 
    `GET /auth/providers` reports which methods are configured so the sign-in page can disable the rest. Google and

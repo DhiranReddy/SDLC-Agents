@@ -52,6 +52,8 @@ export interface AuditPage {
 }
 
 export type CreatedInvite = Invite & { invite_url: string; emailed: boolean };
+export type SetupInvite = Invite & { invite_url: string; delivery: "not_sent" | "emailed" | "share_link" };
+export type CreatedTeam = TeamSummary & { invitations?: SetupInvite[] };
 
 export const teamApi = {
   members: () => request<{ items: Member[] }>("/team/members"),
@@ -75,8 +77,11 @@ export const teamApi = {
     return request<AuditPage>(`/team/audit?${query}`);
   },
   teams: () => request<{ items: TeamSummary[] }>("/teams"),
-  /** Super admin only; the new team becomes the current one. */
-  createTeam: (name: string) => request<TeamSummary>("/teams", json({ name })),
+  personalProjects: () => request<{ items: Array<{ id: string; name: string; repository_url: string }> }>("/teams/personal-projects"),
+  enablePersonalProject: (project_id: string) => request<{ id: string; name: string }>("/teams/personal-projects/enable", json({ project_id })),
+  /** Any account may create a team; it becomes the current one. */
+  createTeam: (name: string, setup?: { request_id: string; invitations: Array<{ email: string; role: Role }> }) =>
+    request<CreatedTeam>("/teams", json({ name, ...setup })),
   switchTeam: (teamId: string) => request<{ team_id: string; role: Role }>("/teams/switch", json({ team_id: teamId })),
   renameTeam: (name: string) => request<{ id: string; name: string }>("/team", { ...json({ name }), method: "PATCH" }),
   /** Deletes the current team; the caller is moved to another of their teams. */

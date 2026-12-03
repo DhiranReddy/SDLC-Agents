@@ -22,6 +22,7 @@ import { assertWithinBudget } from "../usage/service.js";
 import { activeStatuses, emitRunEvent, postAssistantMessage, setRunStatus, type RunStatus } from "./events.js";
 import type { SubmittedFix } from "../agent/servers/fix.js";
 import { captureReviewDiff, requirementsEvidence, type ReviewDiff } from "./review.js";
+import { activeRunMember, assertCurrentApproval } from "./team-review.js";
 
 export interface ReviewTarget {
   source_run_id: string;
@@ -40,6 +41,7 @@ interface StartFixBase {
   chat_session_id?: string | null;
   instructions?: string | null;
   review_target?: ReviewTarget;
+  revision_claim?: { run_id: string; revision: string; review_id: string };
 }
 
 export type StartFixInput = StartFixBase & (
@@ -94,6 +96,22 @@ export async function startFix(user: AuthenticatedUser, input: StartFixInput) {
     // Serialises starts per project so two concurrent requests cannot both pass the active-run check.
     await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`run-start:${project.id}`]);
     await assertNoActiveRun(project.id, client);
+    if (input.revision_claim) {
+      const currentMember = await activeRunMember(user, client);
+      const claimed = await client.query<{ requested_by_id: string | null; status: string; revision: string | null; review_id: string | null; decision: string | null }>(
+        `SELECT r.requested_by_id, r.status, run_review_revision(r) AS revision,
+          (SELECT rr.id::text FROM run_reviews rr WHERE rr.run_id = r.id AND rr.revision = run_review_revision(r) ORDER BY rr.id DESC LIMIT 1) AS review_id,
+          (SELECT rr.decision FROM run_reviews rr WHERE rr.run_id = r.id AND rr.revision = run_review_revision(r) ORDER BY rr.id DESC LIMIT 1) AS decision
+         FROM agent_runs r WHERE r.id = $1 AND r.org_id = $2 AND r.project_id = $3 FOR UPDATE`,
+        [input.revision_claim.run_id, user.org_id, project.id],
+      );
+      const row = claimed.rows[0];
+      if (!row || !["prepared", "ready_for_test"].includes(row.status) || row.revision !== input.revision_claim.revision
+        || row.review_id !== input.revision_claim.review_id || row.decision !== "changes_requested") {
+        throw conflict("The review changed; refresh before revising this run");
+      }
+      if (row.requested_by_id !== user.id && !hasRole(currentMember.role, pushRoles)) throw forbidden("Only the requester or a team developer can revise this run");
+    }
     if (input.automation_claim) {
       if (input.expected_ticket_fingerprint !== input.automation_claim.content_hash) {
         throw conflict("The approval claim does not match the reviewed ticket snapshot");
@@ -120,7 +138,7 @@ export async function startFix(user: AuthenticatedUser, input: StartFixInput) {
         `SELECT p.policy, m.role FROM monitoring_proposals mp
          JOIN projects p ON p.id = mp.project_id AND p.org_id = mp.org_id
          JOIN monitoring_config c ON c.project_id = p.id AND c.org_id = p.org_id AND c.enabled
-         JOIN users u ON u.id = $4 AND u.is_active AND u.org_id = mp.org_id
+         JOIN users u ON u.id = $4 AND u.is_active
          JOIN team_memberships m ON m.user_id = u.id AND m.org_id = mp.org_id AND m.is_active
          JOIN auth_sessions s ON s.id = $6 AND s.user_id = u.id AND s.revoked_at IS NULL AND s.expires_at > now()
          WHERE mp.id = $1 AND mp.org_id = $2 AND mp.project_id = $3 AND mp.approved_by_id = $4
@@ -203,8 +221,12 @@ const runColumns = `r.id, r.project_id, p.name AS project_name, r.status, r.tick
   r.commit_sha, r.attempts, r.summary, r.root_cause, r.test_instructions, r.changed_files, r.check_results, r.pr_url, r.pr_number,
   r.error, r.input_tokens, r.output_tokens, r.chat_session_id, r.created_at, r.started_at, r.finished_at,
   r.requested_by_id, ru.email AS requested_by_email, ru.name AS requested_by_name, pu.email AS pushed_by_email,
-  prr.email AS pr_raised_by_email, prc.email AS pr_closed_by_email, (r.fix_patch IS NOT NULL) AS has_saved_fix, r.submitted_fix`;
+  prr.email AS pr_raised_by_email, prc.email AS pr_closed_by_email, (r.fix_patch IS NOT NULL) AS has_saved_fix, r.submitted_fix,
+  run_review_revision(r) AS review_revision,
+  CASE WHEN o.personal_owner_id IS NOT NULL OR r.status NOT IN ('prepared', 'ready_for_test') OR run_review_revision(r) IS NULL THEN NULL
+    ELSE COALESCE((SELECT rr.decision FROM run_reviews rr WHERE rr.run_id = r.id AND rr.revision = run_review_revision(r) ORDER BY rr.id DESC LIMIT 1), 'pending') END AS review_status`;
 const runFrom = `agent_runs r JOIN projects p ON p.id = r.project_id
+  JOIN orgs o ON o.id = r.org_id
   LEFT JOIN users ru ON ru.id = r.requested_by_id LEFT JOIN users pu ON pu.id = r.push_requested_by_id
   LEFT JOIN users prr ON prr.id = r.pr_raised_by_id LEFT JOIN users prc ON prc.id = r.pr_closed_by_id`;
 
@@ -242,6 +264,8 @@ interface RunDbRow {
   pr_closed_by_email: string | null;
   has_saved_fix: boolean;
   submitted_fix: SubmittedFix | null;
+  review_revision: string | null;
+  review_status: "pending" | "approved" | "changes_requested" | null;
 }
 
 function runOut(row: RunDbRow) {
@@ -284,7 +308,7 @@ export async function getRunDiff(orgId: string, runId: string): Promise<{ availa
   );
   const row = result.rows[0];
   if (!row) throw notFound("Run not found");
-  const diff = row.review_diff ?? (row.fix_patch ? captureReviewDiff(row.fix_patch) : null);
+  const diff = row.fix_patch ? captureReviewDiff(row.fix_patch) : row.review_diff;
   return { available: diff !== null, diff };
 }
 
@@ -297,8 +321,29 @@ export async function retryRun(
   if (!input.approved) throw new AppError(400, "Explicit approval is required before retrying a run");
   if (input.instructions !== undefined && input.instructions.length > 8000) throw new AppError(400, "Guidance must not exceed 8000 characters");
   const run = await getRun(user.org_id, runId);
-  if (!["failed", "cancelled", "needs_input"].includes(run.status)) {
-    throw conflict("Only failed, cancelled or awaiting-input runs can be retried");
+  let revisionClaim: StartFixBase["revision_claim"];
+  let retryInstructions = input.instructions ?? run.instructions;
+  if (["prepared", "ready_for_test"].includes(run.status)) {
+    const member = await activeRunMember(user);
+    if (member.personal || (run.requested_by_id !== user.id && !hasRole(member.role, pushRoles))) {
+      throw forbidden("Only the requester or a team developer can revise this run");
+    }
+    const feedback = await pool.query<{ id: string; revision: string; decision: string; comment: string | null }>(
+      `SELECT rr.id::text, rr.revision, rr.decision, rr.comment FROM agent_runs r
+       JOIN LATERAL (SELECT * FROM run_reviews WHERE run_id = r.id AND revision = run_review_revision(r) ORDER BY id DESC LIMIT 1) rr ON true
+       WHERE r.id = $1 AND r.org_id = $2`,
+      [runId, user.org_id],
+    );
+    const review = feedback.rows[0];
+    if (!review || review.decision !== "changes_requested" || !review.comment) throw conflict("Only a current changes-requested review can be revised");
+    revisionClaim = { run_id: runId, revision: review.revision, review_id: review.id };
+    retryInstructions = [
+      `Reviewer requested these changes to the earlier run:\n${review.comment}`,
+      ...(run.instructions ? [`Original requester guidance:\n${run.instructions.slice(0, 1800)}`] : []),
+      ...(input.instructions?.trim() ? [`Additional revision guidance:\n${input.instructions.trim().slice(0, 1800)}`] : []),
+    ].join("\n\n").slice(0, 8000);
+  } else if (!["failed", "cancelled", "needs_input"].includes(run.status)) {
+    throw conflict("Only failed, cancelled, awaiting-input or changes-requested runs can be retried");
   }
   if (run.status === "needs_input" && !input.instructions?.trim()) {
     throw new AppError(400, "Provide an answer to the clarification question before retrying");
@@ -306,8 +351,9 @@ export async function retryRun(
   const common = {
     project_id: run.project_id,
     model: run.model_id ?? undefined,
-    instructions: input.instructions ?? run.instructions,
+    instructions: retryInstructions,
     chat_session_id: chatSessionId,
+    revision_claim: revisionClaim,
   };
   const result = run.ticket.source === "user_request" && run.ticket.request
     ? await startFix(user, {
@@ -363,21 +409,32 @@ export async function cancelRun(user: AuthenticatedUser, runId: string) {
 }
 
 /**
- * Pushes a fix a contributor prepared: the saved, checked change is re-applied to a fresh clone and pushed to a
- * feature branch without running the AI again. Solution developers and super admins only.
+ * Pushes a saved, checked fix on a fresh clone without running the AI again. Shared-team fixes require
+ * revision-specific approval; only solution developers and super admins may push.
  */
 export async function pushPreparedRun(user: AuthenticatedUser, runId: string) {
-  if (!hasRole(user.role, pushRoles)) throw forbidden("Only a Solution developer or Super admin can push a prepared fix");
+  const member = await activeRunMember(user);
+  if (!hasRole(member.role, pushRoles)) throw forbidden("Only a Solution developer or Super admin can push a prepared fix");
   const run = await getRun(user.org_id, runId);
-  await assertProjectRole(user, run.project_id, "push");
+  await assertProjectRole({ ...user, role: member.role }, run.project_id, "push");
   if (run.status !== "prepared") throw conflict(`Only a prepared fix can be pushed (this run is ${run.status})`);
   if (!run.has_saved_fix) throw conflict("The prepared fix was not saved; start the fix again");
   await inTransaction(async (client) => {
     await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`run-start:${run.project_id}`]);
     await assertNoActiveRun(run.project_id, client);
+    const currentMember = await activeRunMember(user, client);
+    if (!hasRole(currentMember.role, pushRoles)) throw forbidden("You no longer have permission to push this fix");
+    await assertProjectRole({ ...user, role: currentMember.role }, run.project_id, "push", client);
+    const current = await client.query<{ revision: string | null; has_submission: boolean }>(
+      "SELECT run_review_revision(r) AS revision, submitted_fix IS NOT NULL AS has_submission FROM agent_runs r WHERE id = $1 AND org_id = $2 AND status = 'prepared' FOR UPDATE",
+      [runId, user.org_id],
+    );
+    if (!current.rows[0]) throw conflict("The prepared fix is no longer available");
+    if (!currentMember.personal && !current.rows[0].has_submission) throw conflict("The prepared fix is incomplete; start a new run");
+    if (!currentMember.personal) await assertCurrentApproval(client, runId, current.rows[0].revision);
     const updated = await client.query(
-      "UPDATE agent_runs SET status = 'queued', push_requested_by_id = $2, finished_at = NULL, error = NULL WHERE id = $1 AND status = 'prepared' AND fix_patch IS NOT NULL",
-      [runId, user.id],
+      "UPDATE agent_runs SET status = 'queued', push_requested_by_id = $2, push_approved_revision = $3, finished_at = NULL, error = NULL WHERE id = $1 AND status = 'prepared' AND fix_patch IS NOT NULL",
+      [runId, user.id, currentMember.personal ? null : current.rows[0].revision],
     );
     if (!updated.rowCount) throw conflict("The prepared fix is no longer available; refresh to see its current status");
     await enqueueJob("fix_run", { run_id: runId }, {}, client);
@@ -416,9 +473,10 @@ function pullRequestBody(run: RunView, ticket: WorkItemDetails): string {
 
 /** Raises the pull request from the fix branch to the base branch once the developer has tested it. Super admins only. */
 export async function raisePullRequest(user: AuthenticatedUser, runId: string) {
-  if (!hasRole(user.role, pullRequestRoles)) throw forbidden("Only a Super admin can raise pull requests");
+  const member = await activeRunMember(user);
+  if (!hasRole(member.role, pullRequestRoles)) throw forbidden("Only a Super admin can raise pull requests");
   const run = await getRun(user.org_id, runId);
-  await assertProjectRole(user, run.project_id, "pull_request");
+  await assertProjectRole({ ...user, role: member.role }, run.project_id, "pull_request");
   if (run.status === "pr_raised" && run.pr_url) return { pr_url: run.pr_url, pr_number: run.pr_number, already_raised: true };
   if (run.status !== "ready_for_test" || !run.branch) throw conflict(`A pull request can only be raised for a fix that is ready for test (this run is ${run.status})`);
   const { repository } = await loadProject(run.project_id);
@@ -426,16 +484,33 @@ export async function raisePullRequest(user: AuthenticatedUser, runId: string) {
   const ticket = ticketRow.rows[0].ticket_snapshot;
   const { client } = await scmClientFor(repository);
   const changeType = ticket.provider === "user_request" && ticket.type !== "bug" ? "feat" : "fix";
-  const pull = await client.createPullRequest({
-    title: `${changeType}(${ticket.ticket_id}): ${ticket.title}`.slice(0, 250),
-    head: run.branch,
-    base: run.base_branch,
-    body: pullRequestBody(run, ticket),
+  const pull = await inTransaction(async (db) => {
+    const currentMember = await activeRunMember(user, db);
+    if (!hasRole(currentMember.role, pullRequestRoles)) throw forbidden("You no longer have permission to raise pull requests");
+    await assertProjectRole({ ...user, role: currentMember.role }, run.project_id, "pull_request", db);
+    const current = await db.query<{ revision: string | null; status: string; branch: string | null; commit_sha: string | null }>(
+      "SELECT run_review_revision(r) AS revision, status, branch, commit_sha FROM agent_runs r WHERE id = $1 AND org_id = $2 FOR UPDATE",
+      [runId, user.org_id],
+    );
+    const row = current.rows[0];
+    if (!row || row.status !== "ready_for_test" || row.branch !== run.branch || row.commit_sha !== run.commit_sha ||
+      row.revision !== run.review_revision) throw conflict("Run changed; refresh and review it again");
+    if (!currentMember.personal) {
+      await assertCurrentApproval(db, runId, row.revision);
+      if (!row.commit_sha || await client.getBranchSha(run.branch!) !== row.commit_sha) throw conflict("The remote branch changed; review a new run before raising a pull request");
+    }
+    const created = await client.createPullRequest({
+      title: `${changeType}(${ticket.ticket_id}): ${ticket.title}`.slice(0, 250),
+      head: run.branch!,
+      base: run.base_branch,
+      body: pullRequestBody(run, ticket),
+    });
+    await setRunStatus(runId, "pr_raised", { pr_url: created.url, pr_number: created.number, pr_raised_by_id: user.id }, db);
+    await emitRunEvent(runId, "pull_request", `Pull request raised: ${created.url}`, {}, db);
+    await audit(user.org_id, user.email, "run.pull_request", { run_id: runId, pr_url: created.url }, db);
+    await notifyRun(runId, "pr_raised", {}, db);
+    return created;
   });
-  await setRunStatus(runId, "pr_raised", { pr_url: pull.url, pr_number: pull.number, pr_raised_by_id: user.id });
-  await emitRunEvent(runId, "pull_request", `Pull request raised: ${pull.url}`);
-  await audit(user.org_id, user.email, "run.pull_request", { run_id: runId, pr_url: pull.url });
-  await notifyRun(runId, "pr_raised");
   const workLabel = ticket.provider === "user_request" ? ticket.title : ticket.ticket_id;
   await postAssistantMessage(run.chat_session_id, `Pull request raised for ${workLabel}: ${pull.url}\nIt merges \`${run.branch}\` into \`${run.base_branch}\`; your team's review and CI apply as usual.`, runId);
   return { pr_url: pull.url, pr_number: pull.number, already_raised: false };
@@ -446,8 +521,10 @@ export async function raisePullRequest(user: AuthenticatedUser, runId: string) {
  * Only pull requests recorded on a run can be closed here, never ones raised manually. Super admins only.
  */
 export async function closePullRequest(user: AuthenticatedUser, runId: string) {
-  if (!hasRole(user.role, pullRequestRoles)) throw forbidden("Only a Super admin can close pull requests");
+  const member = await activeRunMember(user);
+  if (!hasRole(member.role, pullRequestRoles)) throw forbidden("Only a Super admin can close pull requests");
   const run = await getRun(user.org_id, runId);
+  await assertProjectRole({ ...user, role: member.role }, run.project_id, "pull_request");
   if (run.status !== "pr_raised" || !run.pr_number) {
     throw conflict(`Only an open pull request raised by SDLC Agent can be closed (this run is ${run.status})`);
   }

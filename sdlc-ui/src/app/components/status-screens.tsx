@@ -1,19 +1,17 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect } from "react";
 import { Home, RotateCw, SearchX, TriangleAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { cn } from "@/lib/utils";
+import { useErrorReference } from "@/lib/use-error-reference";
 
 type RouteError = Error & { digest?: string };
 
 /** Shared body for error boundaries: retry + a way home; error details only outside production. */
 export function ErrorState({ error, reset, homeHref, homeLabel, className }: { error: RouteError; reset: () => void; homeHref: string; homeLabel: string; className?: string }) {
-  useEffect(() => {
-    console.error(error);
-  }, [error]);
+  const reference = useErrorReference(error);
 
   const showDetails = process.env.NODE_ENV !== "production";
 
@@ -24,7 +22,7 @@ export function ErrorState({ error, reset, homeHref, homeLabel, className }: { e
         <EmptyTitle className="text-base">Something went wrong</EmptyTitle>
         <EmptyDescription>
           This page hit an unexpected error. Try again — if it keeps happening, reload the app.
-          {error.digest && <span className="mt-1 block font-mono text-xs">Reference: {error.digest}</span>}
+          {reference && <span className="mt-1 block font-mono text-xs">Reference: {reference}</span>}
         </EmptyDescription>
         {showDetails && error.message && (
           <pre className="mt-2 max-h-40 w-full overflow-auto rounded-md bg-muted px-3 py-2 text-left font-mono text-xs whitespace-pre-wrap text-muted-foreground">{error.message}</pre>
