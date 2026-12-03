@@ -145,6 +145,9 @@ export default function ProjectsPage() {
                     <Link href={`/projects/${project.id}/lifecycle`} className="inline-flex items-center gap-1 font-medium text-foreground hover:underline">
                       <HeartPulse className="size-3.5" aria-hidden="true" /> Lifecycle
                     </Link>
+                    <Link href={`/projects/${project.id}/insights`} className="font-medium text-foreground hover:underline">Insights</Link>
+                    <Link href={`/projects/${project.id}/quality`} className="font-medium text-foreground hover:underline">Quality</Link>
+                    <Link href={`/projects/${project.id}/monitoring`} className="font-medium text-foreground hover:underline">Monitoring</Link>
                     {user.permissions.manage_team && (
                       <Link href={`/projects/${project.id}`} className="inline-flex items-center gap-1 font-medium text-foreground hover:underline">
                         <Settings2 className="size-3.5" aria-hidden="true" /> Settings

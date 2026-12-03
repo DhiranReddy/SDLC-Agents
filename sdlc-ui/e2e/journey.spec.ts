@@ -203,3 +203,31 @@ test("record release and linked operational evidence through the project lifecyc
   await expect(page.getByText("Synthetic browser observation; no live health probe was run.")).toBeVisible();
   await checkAccessibility(page);
 });
+
+test("open production insights, quality evidence and monitoring proposals", async ({ page }) => {
+  await signIn(page);
+  await page.goto("/projects");
+  await page.getByRole("link", { name: "Insights", exact: true }).click();
+  await expect(page.getByRole("heading", { name: `${e2e.project} · production insights` })).toBeVisible();
+  await expect(page.getByText("No release bundles yet.")).toBeVisible();
+  await page.getByLabel("Window in days").fill("7");
+  await page.getByRole("button", { name: "Load delivery analytics" }).click();
+  await expect(page.getByText(/7 days · production ·/)).toBeVisible();
+  await expect(page.getByText("Not available", { exact: true }).first()).toBeVisible();
+  await checkAccessibility(page);
+  const [quality] = await Promise.all([
+    page.waitForResponse((response) => response.url().endsWith("/quality/policy") && response.request().method() === "GET"),
+    page.getByRole("link", { name: "Quality policies", exact: true }).click(),
+  ]);
+  expect(quality.status()).toBe(200);
+  await expect(page.getByRole("heading", { level: 1 })).toContainText(/quality/i);
+  await checkAccessibility(page);
+  await page.goto("/projects");
+  const [monitoring] = await Promise.all([
+    page.waitForResponse((response) => response.url().endsWith("/monitoring") && response.request().method() === "GET"),
+    page.getByRole("link", { name: "Monitoring", exact: true }).click(),
+  ]);
+  expect(monitoring.status()).toBe(200);
+  await expect(page.getByRole("heading", { level: 1 })).toContainText(/monitor/i);
+  await checkAccessibility(page);
+});
