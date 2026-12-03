@@ -9,6 +9,13 @@ test.describe.configure({ mode: "serial" });
 const RUN_STATUS = /^(Queued|Cloning|Preparing|Fixing|Verifying|Pushing|Needs input|Prepared \(waiting for push\)|Ready to test|Failed|Cancelled|PR raised|Merged|Closed)$/;
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 
+test.beforeEach(async ({ page }) => {
+  // Seeded OAuth credentials are synthetic; do not call live repository providers.
+  await page.route(`${e2e.apiURL}/connections/*/repositories`, (route) =>
+    route.fulfill({ json: { items: [], truncated: false, manage_access_url: null } }),
+  );
+});
+
 async function signIn(page: Page) {
   await page.goto("/login");
   await checkAccessibility(page);
@@ -18,6 +25,22 @@ async function signIn(page: Page) {
   await page.getByLabel("Work email").fill(e2e.email);
   await page.getByLabel("Password", { exact: true }).fill(e2e.password);
   await page.locator("form").getByRole("button", { name: /sign in/i }).click();
+  await expect(page).toHaveURL(/\/(?:chat|onboarding)/, { timeout: 60_000 });
+  if (new URL(page.url()).pathname === "/onboarding") {
+    const repositories = page.getByRole("heading", { name: "Choose repositories", exact: true });
+    const tickets = page.getByRole("heading", { name: "Link a ticket system", exact: true });
+    const team = page.getByRole("heading", { name: "Create a team", exact: true });
+    await expect(repositories.or(tickets).or(team)).toBeVisible();
+    if (await repositories.isVisible()) {
+      await page.getByRole("button", { name: "Skip this step", exact: true }).click();
+      await expect(tickets).toBeVisible();
+    }
+    if (await tickets.isVisible()) {
+      await page.getByRole("button", { name: "Skip this step", exact: true }).click();
+      await expect(team).toBeVisible();
+    }
+    await page.getByRole("button", { name: "Continue personal-only" }).click();
+  }
   await expect(page).toHaveURL(/\/chat/, { timeout: 60_000 });
 }
 
@@ -120,7 +143,9 @@ test("sign in, skip onboarding, chat, start a fix run and open it", async ({ pag
     await page.getByRole("tab", { name: "Intelligence", exact: true }).click();
     await page.getByLabel("Search query", { exact: true }).fill("profile");
     await page.getByRole("button", { name: "Search repository", exact: true }).click();
-    await expect(page.getByText("No repository index found for this run and commit, or it has expired", { exact: true })).toBeVisible();
+    await expect(page.getByRole("tabpanel", { name: "Intelligence" }).getByRole("alert")).toHaveText(
+      new RegExp(`^No repository index found for this run and commit, or it has expired \\(Reference: ${UUID.source}\\)$`),
+    );
     await checkAccessibility(page);
   });
 
@@ -182,7 +207,7 @@ test("sign in, skip onboarding, chat, start a fix run and open it", async ({ pag
   });
 });
 
-test("open approval, recovery and GitHub App administration entry points", async ({ page }) => {
+test("open personal approvals and recovery, then administer a new team", async ({ page }) => {
   await signIn(page);
   await page.goto("/approvals");
   await expect(page.getByRole("heading", { level: 1, name: "Ticket proposals" })).toBeVisible();
@@ -193,6 +218,18 @@ test("open approval, recovery and GitHub App administration entry points", async
   await expect(page.getByText("Job queued", { exact: true }).first()).toBeVisible();
   await expect(page.getByRole("button", { name: "Stop abandoned run" })).toHaveCount(0);
   await checkAccessibility(page);
+  await page.goto("/integrations");
+  await expect(page.getByRole("heading", { name: "Integrations", exact: true })).toBeVisible();
+  await expect(page.getByText(/GitHub App repository access/)).toHaveCount(0);
+  await page.goto("/team");
+  await page.getByRole("button", { name: "Create team", exact: true }).click();
+  const teamSetup = page.getByRole("dialog", { name: "Create a team", exact: true });
+  await teamSetup.getByLabel("Team name", { exact: true }).fill(`E2E administrators ${test.info().retry}`);
+  await expect(teamSetup.getByLabel("Member 1 email", { exact: true })).toBeVisible();
+  await expect(teamSetup.getByLabel("Your role", { exact: true })).toHaveValue("Super admin");
+  await teamSetup.getByRole("button", { name: "Create team", exact: true }).click();
+  await teamSetup.getByRole("button", { name: "Done", exact: true }).click();
+  await expect(page).toHaveURL(/\/chat/);
   await page.goto("/integrations");
   await expect(page.getByText(/GitHub App repository access/)).toBeVisible();
   await checkAccessibility(page);

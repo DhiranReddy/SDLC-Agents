@@ -43,6 +43,7 @@ export default defineConfig({
       env: {
         ...databaseEnv,
         AGENT_PROVIDER: "fake",
+        WORKER_ENABLED: "false",
         API_PORT: portOf(e2e.apiURL),
         APP_PUBLIC_URL: e2e.apiURL,
         APP_FRONTEND_URL: e2e.baseURL,
