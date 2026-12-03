@@ -58,6 +58,7 @@ import { AuditLog } from "../../components/audit-log";
 import { InviteForm, InviteLink } from "../../components/invite-form";
 import { RoleSelect } from "../../components/role-select";
 import { TimeAgo } from "../../components/time-ago";
+import { TeamMemberships } from "../../components/team-memberships";
 import { IconTile, Page, PageHeader, RoleBadge, StatusBadge } from "../../components/ui";
 import { CreateTeamDialog, openCurrentTeam, UserAvatar, useWorkspace } from "../../components/workspace-shell";
 
@@ -164,6 +165,8 @@ export default function TeamPage() {
           <AlertDescription>{error}</AlertDescription>
         </Alert>
       )}
+
+      <TeamMemberships />
 
       <Tabs value={tab} onValueChange={setTab} className="gap-4">
         {isAdmin && (

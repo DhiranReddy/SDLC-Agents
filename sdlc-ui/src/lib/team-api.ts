@@ -32,7 +32,12 @@ export interface InviteLookup {
   role: Role;
   expires_at: string;
   expired: boolean;
-  status: "pending" | "accepted" | "revoked";
+  status: "pending" | "accepted" | "revoked" | "declined";
+}
+
+export interface IncomingInvite extends Invite {
+  org_id: string;
+  org_name: string;
 }
 
 export interface AuditEntry {
@@ -77,6 +82,10 @@ export const teamApi = {
     return request<AuditPage>(`/team/audit?${query}`);
   },
   teams: () => request<{ items: TeamSummary[] }>("/teams"),
+  myInvites: () => request<{ items: IncomingInvite[] }>("/teams/invitations"),
+  acceptMyInvite: (id: string) =>
+    request<{ org_id: string; org_name: string; role: Role }>(`/teams/invitations/${id}/accept`, json({})),
+  declineMyInvite: (id: string) => request<void>(`/teams/invitations/${id}/decline`, json({})),
   personalProjects: () => request<{ items: Array<{ id: string; name: string; repository_url: string }> }>("/teams/personal-projects"),
   enablePersonalProject: (project_id: string) => request<{ id: string; name: string }>("/teams/personal-projects/enable", json({ project_id })),
   /** Any account may create a team; it becomes the current one. */
@@ -108,6 +117,7 @@ const actionLabels: Record<string, string> = {
   "team.invite_create": "Invited a member",
   "team.invite_revoke": "Revoked an invitation",
   "team.invite_accept": "Joined the team",
+  "team.invite_decline": "Declined an invitation",
   "team.create": "Created a team",
   "team.rename": "Renamed the team",
   "team.delete": "Deleted a team",

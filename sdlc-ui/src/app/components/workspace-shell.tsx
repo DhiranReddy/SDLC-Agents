@@ -18,6 +18,7 @@ import {
   FolderPlus,
   LayoutDashboard,
   LogOut,
+  Mail,
   MessageSquareText,
   Moon,
   Plus,
@@ -282,6 +283,7 @@ export function WorkspaceShell({ children, defaultOpen = true }: { children: Rea
                     <DropdownMenuSeparator />
                     <DropdownMenuItem asChild><Link href="/projects"><FolderKanban /> Projects<DropdownMenuShortcut>{projects.length}</DropdownMenuShortcut></Link></DropdownMenuItem>
                     <DropdownMenuItem asChild><Link href="/team"><Users /> Team settings</Link></DropdownMenuItem>
+                    <DropdownMenuItem asChild><Link href="/team#your-teams"><Mail /> Your teams &amp; invitations</Link></DropdownMenuItem>
                     {setupStep !== "complete" && <DropdownMenuItem asChild><Link href="/onboarding"><FolderPlus /> Continue setup</Link></DropdownMenuItem>}
                     {permissions.onboard_projects && <DropdownMenuItem asChild><Link href="/onboarding?step=1"><FolderPlus /> Onboard projects</Link></DropdownMenuItem>}
                     {permissions.create_team && (

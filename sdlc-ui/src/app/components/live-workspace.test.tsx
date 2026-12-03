@@ -7,7 +7,7 @@ import TeamPage from "../(workspace)/team/page";
 
 const shell = vi.hoisted(() => ({
   me: vi.fn(), projects: vi.fn(), runs: vi.fn(),
-  members: vi.fn(), invites: vi.fn(),
+  members: vi.fn(), invites: vi.fn(), myInvites: vi.fn(),
   router: { replace: vi.fn(), push: vi.fn() },
 }));
 
@@ -20,7 +20,7 @@ vi.mock("@/lib/api", async (importOriginal) => {
 });
 vi.mock("@/lib/team-api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/team-api")>();
-  return { ...actual, teamApi: { ...actual.teamApi, members: shell.members, invites: shell.invites } };
+  return { ...actual, teamApi: { ...actual.teamApi, members: shell.members, invites: shell.invites, myInvites: shell.myInvites } };
 });
 
 vi.mock("./run-review", () => ({ RunDiffReview: () => <div>Recorded diff snapshot</div> }));
@@ -73,6 +73,7 @@ it.each([
   shell.projects.mockResolvedValue({ items: [] });
   shell.runs.mockResolvedValue({ items: [] });
   shell.members.mockResolvedValue({ items: [] });
+  shell.myInvites.mockResolvedValue({ items: [] });
   render(<TooltipProvider><WorkspaceShell><TeamPage /></WorkspaceShell></TooltipProvider>);
   const create = await screen.findByRole("button", { name: "Create team" });
   expect(screen.queryByRole("button", { name: "Invite member" })).not.toBeInTheDocument();

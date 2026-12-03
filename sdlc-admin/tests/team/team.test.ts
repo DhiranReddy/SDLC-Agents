@@ -12,10 +12,10 @@ import { authRoutes } from "../../src/routes/auth.js";
 import { teamRoutes } from "../../src/routes/team.js";
 import { buildApp } from "../../src/main.js";
 import { decryptSecret } from "../../src/secrets.js";
-import { sha256 } from "../../src/auth/tokens.js";
+import { sha256, signAccessToken } from "../../src/auth/tokens.js";
 import type { AuthenticatedUser, UserRole } from "../../src/models.js";
 import { listAudit, parseAuditCursor } from "../../src/team/audit-log.js";
-import { acceptInvite, createInvite, listInvites, lookupInvite, revokeInvite } from "../../src/team/invites.js";
+import { acceptInvite, acceptMyInvite, createInvite, declineMyInvite, listInvites, listMyInvites, lookupInvite, revokeInvite } from "../../src/team/invites.js";
 import { memberChangeProblem, updateMember } from "../../src/team/members.js";
 import { createTeam, deleteTeam, listMyTeams, removeMember, resolveActiveTeam, switchTeam } from "../../src/team/teams.js";
 
@@ -196,6 +196,114 @@ test("teams: create, switch, list, and removal moves the user to another team", 
   orgIds.push(fallback.org_id);
 });
 
+test("incoming invitations follow the account's verified email across teams and never join automatically", async () => {
+  const recipient = await createUser(await createOrg("Incoming home"), "incoming-recipient", "contributor");
+  const otherAdmin = await createUser(await createOrg("Other inviting team"), "incoming-owner", "super_admin");
+  const first = await createInvite(admin, { email: recipient.email.toUpperCase(), role: "developer" });
+  const second = await createInvite(otherAdmin, { email: recipient.email, role: "contributor" });
+  await createInvite(otherAdmin, { email: email("different-recipient"), role: "developer" });
+  const pending = await listMyInvites({ ...recipient, email: admin.email });
+  assert.deepEqual(pending.map((item) => item.id).sort(), [first.id, second.id].sort(), "The recipient is resolved from the database, not caller email or active team");
+  assert.equal(pending.find((item) => item.id === first.id)?.org_name, `Team test ${tag}`);
+  assert.equal(pending.find((item) => item.id === second.id)?.org_id, otherAdmin.org_id);
+  assert.ok(pending.every((item) => !("token_hash" in item) && !("invite_url" in item)));
+  assert.deepEqual((await listMyTeams(recipient)).map((item) => item.id), [recipient.org_id]);
+  await pool.query("UPDATE users SET email_verified = false WHERE id = $1", [recipient.id]);
+  await assert.rejects(listMyInvites(recipient), status(403));
+  await assert.rejects(acceptMyInvite(recipient, first.id), status(403));
+  await assert.rejects(declineMyInvite(recipient, first.id), status(403));
+  await pool.query("UPDATE users SET email_verified = true WHERE id = $1", [recipient.id]);
+});
+
+test("decline preserves memberships and sessions, invalidates the email link, and permits a fresh invitation", async () => {
+  const recipient = await createUser(await createOrg("Decline home"), "decline-recipient", "contributor");
+  const outsider = await createUser(await createOrg("Decline outsider"), "decline-outsider", "super_admin");
+  const invite = await createInvite(admin, { email: recipient.email, role: "developer" });
+  await assert.rejects(acceptMyInvite(outsider, invite.id), status(404));
+  await assert.rejects(declineMyInvite(outsider, invite.id), status(404));
+  await declineMyInvite(recipient, invite.id);
+  assert.deepEqual(await listMyInvites(recipient), []);
+  assert.ok(!(await listInvites(org)).some((item) => item.id === invite.id));
+  assert.equal((await lookupInvite(tokenOf(invite.invite_url))).status, "declined");
+  await assert.rejects(acceptInvite(recipient, tokenOf(invite.invite_url)), status(410));
+  await assert.rejects(acceptMyInvite(recipient, invite.id), status(410));
+  await assert.rejects(declineMyInvite(recipient, invite.id), status(410));
+  assert.deepEqual((await listMyTeams(recipient)).map((item) => item.id), [recipient.org_id]);
+  const selected = await pool.query<{ active_org_id: string }>("SELECT active_org_id FROM auth_sessions WHERE id = $1", [recipient.session_id]);
+  assert.equal(selected.rows[0].active_org_id, recipient.org_id);
+
+  const fresh = await createInvite(admin, { email: recipient.email, role: "contributor" });
+  const otherSession = await pool.query<{ id: string }>(
+    `INSERT INTO auth_sessions (user_id, refresh_token_hash, expires_at, absolute_expires_at, active_org_id)
+     VALUES ($1, $2, now() + interval '1 day', now() + interval '1 day', $3) RETURNING id`,
+    [recipient.id, randomUUID().replaceAll("-", "").padEnd(64, "0"), recipient.org_id],
+  );
+  const joined = await acceptMyInvite(recipient, fresh.id);
+  assert.deepEqual([joined.org_id, joined.role], [org, "contributor"]);
+  const teams = await listMyTeams({ ...recipient, org_id: org });
+  assert.equal(teams.length, 2);
+  assert.ok(teams.some((team) => team.id === recipient.org_id));
+  const sessions = await pool.query<{ id: string; active_org_id: string }>(
+    "SELECT id, active_org_id FROM auth_sessions WHERE id = ANY($1::uuid[])", [[recipient.session_id, otherSession.rows[0].id]],
+  );
+  assert.equal(sessions.rows.find((session) => session.id === recipient.session_id)?.active_org_id, org);
+  assert.equal(sessions.rows.find((session) => session.id === otherSession.rows[0].id)?.active_org_id, recipient.org_id);
+  assert.equal((await lookupInvite(tokenOf(invite.invite_url))).status, "declined", "Reinviting must not overwrite the declined history");
+});
+
+test("expired and revoked invitations are not actionable, and concurrent accept/decline has one outcome", async () => {
+  const recipient = await createUser(await createOrg("Invitation race home"), "invitation-race", "developer");
+  const expired = await createInvite(admin, { email: recipient.email, role: "developer" });
+  await pool.query("UPDATE org_invites SET expires_at = now() - interval '1 minute' WHERE id = $1", [expired.id]);
+  assert.deepEqual(await listMyInvites(recipient), []);
+  await assert.rejects(acceptMyInvite(recipient, expired.id), status(410));
+  await assert.rejects(declineMyInvite(recipient, expired.id), status(410));
+  const revoked = await createInvite(admin, { email: recipient.email, role: "developer" });
+  await revokeInvite(admin, revoked.id);
+  assert.deepEqual(await listMyInvites(recipient), []);
+  await assert.rejects(acceptMyInvite(recipient, revoked.id), status(410));
+  await assert.rejects(declineMyInvite(recipient, revoked.id), status(410));
+
+  const live = await createInvite(admin, { email: recipient.email, role: "developer" });
+  const outcomes = await Promise.allSettled([acceptMyInvite(recipient, live.id), declineMyInvite(recipient, live.id)]);
+  assert.equal(outcomes.filter((outcome) => outcome.status === "fulfilled").length, 1);
+  const rejected = outcomes.find((outcome) => outcome.status === "rejected");
+  assert.ok(rejected?.status === "rejected" && status(410)(rejected.reason));
+  const info = await lookupInvite(tokenOf(live.invite_url));
+  const membership = await pool.query("SELECT 1 FROM team_memberships WHERE org_id = $1 AND user_id = $2", [org, recipient.id]);
+  assert.equal(membership.rowCount, info.status === "accepted" ? 1 : 0);
+  assert.deepEqual(await listMyInvites(recipient), []);
+});
+
+test("the incoming invitation API works for Contributors and returns joined teams without email tokens", async () => {
+  fullApp ??= buildApp();
+  const recipient = await createUser(await createOrg("Incoming API home"), "incoming-api", "contributor");
+  const token = await signAccessToken({ user_id: recipient.id, session_id: recipient.session_id });
+  const headers = { authorization: `Bearer ${token.token}` };
+  const declined = await createInvite(admin, { email: recipient.email, role: "developer" });
+  assert.equal((await fullApp.inject({ method: "GET", url: "/teams/invitations" })).statusCode, 401);
+  const pending = await fullApp.inject({ method: "GET", url: "/teams/invitations", headers });
+  assert.equal(pending.statusCode, 200, pending.body);
+  assert.deepEqual(pending.json().items.map((item: { id: string; org_id: string; org_name: string }) => [item.id, item.org_id, item.org_name]),
+    [[declined.id, org, `Team test ${tag}`]]);
+  assert.ok(!pending.body.includes("token_hash") && !pending.body.includes("invite_url"));
+  const decline = await fullApp.inject({ method: "POST", url: `/teams/invitations/${declined.id}/decline`, headers, payload: {} });
+  assert.equal(decline.statusCode, 204, decline.body);
+  const lookup = await fullApp.inject({ method: "GET", url: `/team/invites/lookup?token=${encodeURIComponent(tokenOf(declined.invite_url))}` });
+  assert.equal(lookup.statusCode, 200, lookup.body);
+  assert.equal(lookup.json().status, "declined");
+  const fresh = await createInvite(admin, { email: recipient.email, role: "developer" });
+  const joined = await fullApp.inject({ method: "POST", url: `/teams/invitations/${fresh.id}/accept`, headers, payload: {} });
+  assert.equal(joined.statusCode, 200, joined.body);
+  assert.deepEqual(joined.json(), { org_id: org, org_name: `Team test ${tag}`, role: "developer" });
+  const memberships = await fullApp.inject({ method: "GET", url: "/teams", headers });
+  assert.equal(memberships.statusCode, 200, memberships.body);
+  assert.deepEqual(memberships.json().items.map((team: { id: string }) => team.id).sort(), [recipient.org_id, org].sort());
+  const me = await fullApp.inject({ method: "GET", url: "/auth/me", headers });
+  assert.equal(me.statusCode, 200, me.body);
+  assert.equal(me.json().org.id, org);
+});
+
 test("Google Workspace accounts get separate personal workspaces rather than automatic domain enrollment", async () => {
   const users = [];
   for (const name of ["google-one", "google-two"]) {
@@ -219,7 +327,7 @@ test("Google Workspace accounts get separate personal workspaces rather than aut
 });
 
 test("fresh dev onboarding creates a team without invitations using the production app", async () => {
-  fullApp = buildApp();
+  fullApp ??= buildApp();
   const login = await fullApp.inject({
     method: "POST", url: "/auth/dev-login",
     payload: { email: email("fresh-browser") },

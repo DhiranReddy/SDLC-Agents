@@ -24,7 +24,36 @@ export interface InviteLookup {
   role: UserRole;
   expires_at: string;
   expired: boolean;
-  status: "pending" | "accepted" | "revoked";
+  status: "pending" | "accepted" | "revoked" | "declined";
+}
+
+export interface IncomingInvite extends Invite {
+  org_id: string;
+  org_name: string;
+}
+
+interface InviteState {
+  expires_at: Date;
+  accepted_at: Date | null;
+  revoked_at: Date | null;
+  declined_at: Date | null;
+}
+
+function assertPending(invite: InviteState): void {
+  if (invite.accepted_at) throw new AppError(410, "This invitation has already been used");
+  if (invite.revoked_at) throw new AppError(410, "This invitation was revoked; ask a super admin for a new one");
+  if (invite.declined_at) throw new AppError(410, "This invitation was declined; ask a super admin for a new one");
+  if (invite.expires_at.getTime() <= Date.now()) throw new AppError(410, "This invitation has expired; ask a super admin for a new one");
+}
+
+async function verifiedRecipientEmail(userId: string, db: Queryable, lock = false): Promise<string> {
+  const found = await db.query<{ email: string; email_verified: boolean }>(
+    `SELECT email, email_verified FROM users WHERE id = $1${lock ? " FOR UPDATE" : ""}`, [userId],
+  );
+  const current = found.rows[0];
+  if (!current) throw notFound("User not found");
+  if (!current.email_verified) throw forbidden("Verify your email address before responding to team invitations");
+  return current.email;
 }
 
 interface InviteRow {
@@ -55,8 +84,8 @@ export function inviteUrl(token: string, frontend = settings.APP_FRONTEND_URL): 
   return url.toString();
 }
 
-const inviteSelect = `SELECT i.id, i.email, i.role, u.name AS inviter_name, u.email AS inviter_email, i.expires_at, i.created_at
-  FROM org_invites i LEFT JOIN users u ON u.id = i.invited_by_id`;
+const inviteSelect = `SELECT i.id, i.org_id, o.name AS org_name, i.email, i.role, u.name AS inviter_name, u.email AS inviter_email, i.expires_at, i.created_at
+  FROM org_invites i JOIN orgs o ON o.id = i.org_id LEFT JOIN users u ON u.id = i.invited_by_id`;
 
 /** Creates a 7-day invitation; inviting the same address again replaces its pending link. */
 export async function createInvite(
@@ -81,7 +110,7 @@ export async function createInviteInTransaction(
     if (member.rowCount) throw conflict(`${email} is already a member of this team`);
     const replaced = await client.query(
       `UPDATE org_invites SET revoked_at = now()
-       WHERE org_id = $1 AND lower(email) = $2 AND accepted_at IS NULL AND revoked_at IS NULL RETURNING id`,
+       WHERE org_id = $1 AND lower(email) = $2 AND accepted_at IS NULL AND revoked_at IS NULL AND declined_at IS NULL RETURNING id`,
       [actor.org_id, email],
     );
     const created = await client.query<{ id: string }>(
@@ -102,16 +131,28 @@ export async function creationInvite(db: Queryable, id: string, token: string): 
 }
 export async function listInvites(orgId: string, db: Queryable = pool): Promise<Invite[]> {
   const result = await db.query<InviteRow>(
-    `${inviteSelect} WHERE i.org_id = $1 AND i.accepted_at IS NULL AND i.revoked_at IS NULL ORDER BY i.created_at DESC`,
+    `${inviteSelect} WHERE i.org_id = $1 AND i.accepted_at IS NULL AND i.revoked_at IS NULL AND i.declined_at IS NULL ORDER BY i.created_at DESC`,
     [orgId],
   );
   return result.rows.map(toInvite);
 }
 
+export async function listMyInvites(user: AuthenticatedUser, db: Queryable = pool): Promise<IncomingInvite[]> {
+  const email = await verifiedRecipientEmail(user.id, db);
+  const result = await db.query<InviteRow & { org_id: string; org_name: string }>(
+    `${inviteSelect}
+     WHERE lower(i.email) = lower($1) AND i.accepted_at IS NULL AND i.revoked_at IS NULL AND i.declined_at IS NULL
+       AND i.expires_at > now() AND o.personal_owner_id IS NULL
+     ORDER BY i.created_at DESC, i.id DESC`,
+    [email],
+  );
+  return result.rows.map((row) => ({ ...toInvite(row), org_id: row.org_id, org_name: row.org_name }));
+}
+
 export async function revokeInvite(actor: AuthenticatedUser, inviteId: string): Promise<void> {
   const result = await pool.query<{ email: string }>(
     `UPDATE org_invites SET revoked_at = now()
-     WHERE id = $1 AND org_id = $2 AND accepted_at IS NULL AND revoked_at IS NULL RETURNING email`,
+     WHERE id = $1 AND org_id = $2 AND accepted_at IS NULL AND revoked_at IS NULL AND declined_at IS NULL RETURNING email`,
     [inviteId, actor.org_id],
   );
   if (!result.rows[0]) throw notFound("Invitation not found");
@@ -121,9 +162,9 @@ export async function revokeInvite(actor: AuthenticatedUser, inviteId: string): 
 export async function lookupInvite(token: string): Promise<InviteLookup> {
   const result = await pool.query<{
     org_name: string; inviter_name: string | null; inviter_email: string | null; email: string; role: UserRole;
-    expires_at: Date; accepted_at: Date | null; revoked_at: Date | null;
+    expires_at: Date; accepted_at: Date | null; revoked_at: Date | null; declined_at: Date | null;
   }>(
-    `SELECT o.name AS org_name, u.name AS inviter_name, u.email AS inviter_email, i.email, i.role, i.expires_at, i.accepted_at, i.revoked_at
+    `SELECT o.name AS org_name, u.name AS inviter_name, u.email AS inviter_email, i.email, i.role, i.expires_at, i.accepted_at, i.revoked_at, i.declined_at
      FROM org_invites i JOIN orgs o ON o.id = i.org_id LEFT JOIN users u ON u.id = i.invited_by_id
      WHERE i.token_hash = $1`,
     [sha256(token)],
@@ -137,7 +178,7 @@ export async function lookupInvite(token: string): Promise<InviteLookup> {
     role: row.role,
     expires_at: row.expires_at.toISOString(),
     expired: row.expires_at.getTime() <= Date.now(),
-    status: row.accepted_at ? "accepted" : row.revoked_at ? "revoked" : "pending",
+    status: row.accepted_at ? "accepted" : row.revoked_at ? "revoked" : row.declined_at ? "declined" : "pending",
   };
 }
 
@@ -146,30 +187,37 @@ export async function lookupInvite(token: string): Promise<InviteLookup> {
  * Users can belong to several teams, so their other teams are kept.
  */
 export async function acceptInvite(user: AuthenticatedUser, token: string): Promise<{ org_id: string; org_name: string; role: UserRole }> {
+  return acceptInvitation(user, { token });
+}
+
+export async function acceptMyInvite(user: AuthenticatedUser, inviteId: string): Promise<{ org_id: string; org_name: string; role: UserRole }> {
+  return acceptInvitation(user, { id: inviteId });
+}
+
+async function acceptInvitation(
+  user: AuthenticatedUser, reference: { token: string } | { id: string },
+): Promise<{ org_id: string; org_name: string; role: UserRole }> {
   return inTransaction(async (client) => {
-    const found = await client.query<{
-      id: string; org_id: string; org_name: string; email: string; role: UserRole; expires_at: Date;
-      accepted_at: Date | null; revoked_at: Date | null; invited_by_id: string | null;
+    const byToken = "token" in reference;
+    const found = await client.query<InviteState & {
+      id: string; org_id: string; org_name: string; email: string; role: UserRole; invited_by_id: string | null;
     }>(
-      `SELECT i.id, i.org_id, o.name AS org_name, i.email, i.role, i.expires_at, i.accepted_at, i.revoked_at, i.invited_by_id
-       FROM org_invites i JOIN orgs o ON o.id = i.org_id WHERE i.token_hash = $1 FOR UPDATE OF i`,
-      [sha256(token)],
+      `SELECT i.id, i.org_id, o.name AS org_name, i.email, i.role, i.expires_at, i.accepted_at, i.revoked_at, i.declined_at, i.invited_by_id
+       FROM org_invites i JOIN orgs o ON o.id = i.org_id
+       WHERE ${byToken ? "i.token_hash = $1" : "i.id = $1 AND lower(i.email) = (SELECT lower(email) FROM users WHERE id = $2)"}
+       FOR UPDATE OF i`,
+      byToken ? [sha256(reference.token)] : [reference.id, user.id],
     );
     const invite = found.rows[0];
     if (!invite) throw notFound("This invitation link is not valid");
-    if (invite.accepted_at) throw new AppError(410, "This invitation has already been used");
-    if (invite.revoked_at) throw new AppError(410, "This invitation was revoked; ask a super admin for a new one");
-    if (invite.expires_at.getTime() <= Date.now()) throw new AppError(410, "This invitation has expired; ask a super admin for a new one");
+    assertPending(invite);
     const privateTeam = await client.query("SELECT 1 FROM orgs WHERE id = $1 AND personal_owner_id IS NOT NULL", [invite.org_id]);
     if (privateTeam.rowCount) throw forbidden("Personal workspaces cannot be joined");
 
-    const me = await client.query<{ email: string; email_verified: boolean }>("SELECT email, email_verified FROM users WHERE id = $1 FOR UPDATE", [user.id]);
-    const current = me.rows[0];
-    if (!current) throw notFound("User not found");
-    if (current.email.toLowerCase() !== invite.email.toLowerCase()) {
-      throw forbidden(`This invitation was sent to ${invite.email}; you are signed in as ${current.email}`);
+    const email = await verifiedRecipientEmail(user.id, client, true);
+    if (email.toLowerCase() !== invite.email.toLowerCase()) {
+      throw forbidden(`This invitation was sent to ${invite.email}; you are signed in as ${email}`);
     }
-    if (!current.email_verified) throw forbidden("Verify your email address before accepting this invitation");
     const existing = await client.query("SELECT 1 FROM team_memberships WHERE org_id = $1 AND user_id = $2", [invite.org_id, user.id]);
     if (existing.rowCount) throw conflict(`You are already a member of ${invite.org_name}`);
 
@@ -179,7 +227,26 @@ export async function acceptInvite(user: AuthenticatedUser, token: string): Prom
     );
     await client.query("UPDATE auth_sessions SET active_org_id = $2 WHERE id = $1 AND user_id = $3", [user.session_id, invite.org_id, user.id]);
     await client.query("UPDATE org_invites SET accepted_at = now() WHERE id = $1", [invite.id]);
-    await audit(invite.org_id, current.email, "team.invite_accept", { invite_id: invite.id, role: invite.role }, client);
+    await audit(invite.org_id, email, "team.invite_accept", { invite_id: invite.id, role: invite.role }, client);
     return { org_id: invite.org_id, org_name: invite.org_name, role: invite.role };
+  });
+}
+
+export async function declineMyInvite(user: AuthenticatedUser, inviteId: string): Promise<void> {
+  await inTransaction(async (client) => {
+    const found = await client.query<InviteState & { id: string; org_id: string; email: string }>(
+      `SELECT i.id, i.org_id, i.email, i.expires_at, i.accepted_at, i.revoked_at, i.declined_at
+       FROM org_invites i
+       WHERE i.id = $1 AND lower(i.email) = (SELECT lower(email) FROM users WHERE id = $2)
+       FOR UPDATE OF i`,
+      [inviteId, user.id],
+    );
+    const invite = found.rows[0];
+    if (!invite) throw notFound("Invitation not found");
+    assertPending(invite);
+    const email = await verifiedRecipientEmail(user.id, client, true);
+    if (email.toLowerCase() !== invite.email.toLowerCase()) throw forbidden("This invitation belongs to another account");
+    await client.query("UPDATE org_invites SET declined_at = now() WHERE id = $1", [invite.id]);
+    await audit(invite.org_id, email, "team.invite_decline", { invite_id: invite.id }, client);
   });
 }

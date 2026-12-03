@@ -6,7 +6,7 @@ import { mailProvider, sendMail } from "../mail/mailer.js";
 import { adminRoles, roleLabels, userRoles } from "../models.js";
 import { listPrompts, listSessions, memberActivity, teamHealth } from "../team/activity.js";
 import { isAuditCursor, listAudit } from "../team/audit-log.js";
-import { acceptInvite, createInvite, listInvites, lookupInvite, revokeInvite } from "../team/invites.js";
+import { acceptInvite, acceptMyInvite, createInvite, declineMyInvite, listInvites, listMyInvites, lookupInvite, revokeInvite } from "../team/invites.js";
 import { listMembers, updateMember } from "../team/members.js";
 import { createTeam, createTeamSetup, deleteTeam, listMyTeams, removeMember, renameTeam, switchTeam } from "../team/teams.js";
 import { pool } from "../db.js";
@@ -124,7 +124,7 @@ export async function teamRoutes(fastify: FastifyInstance): Promise<void> {
           role: z.enum(userRoles),
           expires_at: z.string(),
           expired: z.boolean(),
-          status: z.enum(["pending", "accepted", "revoked"]),
+          status: z.enum(["pending", "accepted", "revoked", "declined"]),
         }),
         404: errorResponse,
       },
@@ -195,6 +195,42 @@ export async function teamRoutes(fastify: FastifyInstance): Promise<void> {
     preHandler: authenticate,
     schema: { tags: [TAG], summary: "Teams you belong to, with your role in each", security: bearer, response: { 200: z.object({ items: z.array(teamOut) }) } },
   }, async (request) => ({ items: await listMyTeams(currentUser(request)) }));
+
+  app.get("/teams/invitations", {
+    preHandler: authenticate,
+    schema: {
+      tags: [TAG], summary: "Pending team invitations addressed to your verified email", security: bearer,
+      response: {
+        200: z.object({ items: z.array(inviteOut.extend({ org_id: z.string().uuid(), org_name: z.string() })) }),
+        403: errorResponse,
+      },
+    },
+  }, async (request) => ({ items: await listMyInvites(currentUser(request)) }));
+
+  app.post("/teams/invitations/:invite_id/accept", {
+    preHandler: authenticate,
+    schema: {
+      tags: [TAG], summary: "Accept one of your invitations without an email link", security: bearer,
+      description: "Only the verified recipient can accept. Adds the invited membership and selects the team for this session; other teams and sessions are unchanged.",
+      params: z.object({ invite_id: z.string().uuid() }),
+      response: {
+        200: z.object({ org_id: z.string().uuid(), org_name: z.string(), role: z.enum(userRoles) }),
+        403: errorResponse, 404: errorResponse, 409: errorResponse, 410: errorResponse,
+      },
+    },
+  }, async (request) => acceptMyInvite(currentUser(request), request.params.invite_id));
+
+  app.post("/teams/invitations/:invite_id/decline", {
+    preHandler: authenticate,
+    schema: {
+      tags: [TAG], summary: "Decline one of your invitations without joining or switching teams", security: bearer,
+      params: z.object({ invite_id: z.string().uuid() }),
+      response: { 204: z.null(), 403: errorResponse, 404: errorResponse, 410: errorResponse },
+    },
+  }, async (request, reply) => {
+    await declineMyInvite(currentUser(request), request.params.invite_id);
+    return reply.code(204).send(null);
+  });
 
   app.get("/teams/personal-projects", {
     preHandler: authenticate,

@@ -185,6 +185,8 @@ All routes except sign-in, invite lookup, webhooks and health need `Authorizatio
 | Method & path                                             | Who           | Purpose                                                                              |
 | --------------------------------------------------------- | ------------- | ------------------------------------------------------------------------------------ |
 | `GET /teams`                                              | User          | Teams you belong to, with your role in each                                          |
+| `GET /teams/invitations`                                  | Verified user | Your pending, unexpired incoming invitations across all teams; no email link required |
+| `POST /teams/invitations/:id/accept` · `POST /teams/invitations/:id/decline` | Verified recipient | Accept joins and selects the team for this session; decline grants no membership and leaves the current team unchanged |
 | `POST /teams`                                             | User          | Create a team (you become its Super admin; this session selects it)                 |
 | `GET /teams/personal-projects` · `POST /teams/personal-projects/enable` | User / target team Super admin | Explicitly enable selected own personal repositories in a new team after provider access checks |
 | `POST /teams/switch`                                      | User          | Switch your current team                                                             |
@@ -198,6 +200,8 @@ All routes except sign-in, invite lookup, webhooks and health need `Authorizatio
 | `GET /team/activity/sessions` · `/prompts`                | Super admin   | Team-attributed session activity and prompts sent in this team                       |
 
 Team roles are independent: a Contributor in one team can create another as its Superadmin. `POST /teams` accepts a client `request_id` and invitation rows for retry-safe team creation. The creator is always Superadmin; invitees must accept an email-matched invitation. Private workspaces cannot be joined or expose shared-team audit trails. Enabling personal projects does not copy chats, ticket history or private ticket integrations.
+
+The Team page lists all of the account's teams and incoming invitations, including when its current role is Contributor or its current workspace is personal. In-app responses require the account's current verified email to match the invitation; knowing another invitation's ID grants no access. Accept and decline serialize on the invitation, so only one outcome can be recorded. Declined invitations cannot be accepted using an old email link; a Super admin can send a new invitation. Apply migrations `0032_incoming_team_invitations.sql` and `0033_declined_invitation_reinvite.sql` before serving the updated API.
 
 ### Connections, projects and optional tickets
 

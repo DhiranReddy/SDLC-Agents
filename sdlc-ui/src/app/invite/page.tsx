@@ -120,6 +120,7 @@ function InviteDetails({ invite, user, busy, error, loginHref, onAccept, onSwitc
 }) {
   const unusable = invite.status === "accepted" ? "This invitation has already been used."
     : invite.status === "revoked" ? "This invitation was revoked. Ask a Super admin for a new one."
+    : invite.status === "declined" ? "You declined this invitation. Ask a Super admin for a new one if you want to join."
     : invite.expired ? "This invitation has expired. Ask a Super admin for a new one."
     : null;
   const wrongAccount = Boolean(user && user.email.toLowerCase() !== invite.email.toLowerCase());
