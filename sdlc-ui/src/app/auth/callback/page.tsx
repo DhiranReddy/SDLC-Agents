@@ -29,11 +29,13 @@ export default function AuthCallbackPage() {
       publishAccountChange();
     }
     void api.refreshSession()
-      .then((session) => {
+      .then(async (session) => {
         if (!session) throw new Error("Your sign-in session could not be established.");
+        const progress = await api.onboarding();
         if (!active) return;
         publishAccountChange();
-        router.replace(next === "/" ? "/chat" : next);
+        const destination = next === "/" ? "/chat" : next;
+        router.replace(destination === "/chat" && progress.step !== "complete" ? "/onboarding" : destination);
       })
       .catch((reason: unknown) => {
         if (active) setError(reason instanceof Error ? reason.message : String(reason));

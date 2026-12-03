@@ -41,7 +41,7 @@ export function InviteLink({ invite }: { invite: CreatedInvite }) {
       <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
         {invite.emailed
           ? <><MailCheck className="size-3.5 text-success" aria-hidden="true" /> We emailed this link to {invite.email}.</>
-          : <><MailWarning className="size-3.5 text-warning" aria-hidden="true" /> Email isn&apos;t configured, so the link was not sent — share it with {invite.email} yourself.</>}
+          : <><MailWarning className="size-3.5 text-warning" aria-hidden="true" /> Email delivery could not be confirmed — share this link with {invite.email} yourself.</>}
       </p>
     </div>
   );

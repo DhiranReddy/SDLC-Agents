@@ -10,10 +10,11 @@ export type ConnectionProvider = "github" | "azure_devops" | "atlassian";
 export type RepositoryProvider = "github" | "azure_devops";
 export type TicketProvider = "jira" | "azure_boards";
 export type ChannelKind = "slack" | "teams" | "outlook" | "gmail";
-export type NotificationEvent = "fix_started" | "input_needed" | "fix_prepared" | "fix_ready" | "fix_failed" | "pr_raised" | "pr_merged" | "pr_closed";
+export type NotificationEvent = "fix_started" | "input_needed" | "fix_prepared" | "fix_ready" | "fix_failed" | "pr_raised" | "pr_merged" | "pr_closed" | "review_approved" | "review_changes_requested";
 
 export interface InboxNotification {
   id: string;
+  org_id: string;
   run_id: string;
   event: NotificationEvent;
   project: string;
@@ -30,6 +31,15 @@ export interface Connection {
   scopes: string | null;
   metadata: Record<string, unknown>;
   connected_at: string;
+}
+
+export interface JiraProjectOption {
+  id: string;
+  key: string;
+  name: string;
+  cloud_id: string;
+  site_url: string;
+  site_name: string;
 }
 
 export interface GitHubAppStatus {
@@ -424,6 +434,8 @@ export interface Run {
   project_id: string;
   project_name: string;
   status: RunStatus;
+  review_revision: string | null;
+  review_status: "pending" | "approved" | "changes_requested" | null;
   ticket: {
     id: string;
     title: string;
@@ -703,6 +715,10 @@ async function refreshSession(): Promise<SessionTokenResponse | null> {
 }
 
 /** Authenticated JSON request to the API; feature modules in src/lib build on this. */
+export class ApiError extends Error {
+  constructor(message: string, public readonly status: number) { super(message); }
+}
+
 export async function request<T>(path: string, init: RequestInit = {}, retry = true): Promise<T> {
   const context = snapshot();
   const headers = new Headers(init.headers);
@@ -732,7 +748,7 @@ export async function request<T>(path: string, init: RequestInit = {}, retry = t
   if (!response.ok) {
     const detail = await errorDetail(response);
     assertContext(context);
-    throw new Error(detail);
+    throw new ApiError(detail, response.status);
   }
   if (response.status === 204) return undefined as T;
   const result = (await response.json()) as T;
@@ -846,6 +862,8 @@ export const json = (value: unknown): RequestInit => ({
   body: JSON.stringify(value),
 });
 
+export type OnboardingStep = "source" | "jira" | "team" | "complete";
+
 export const api = {
   refreshSession,
   providers: () => request<AuthProviders>("/auth/providers", {}, false),
@@ -866,6 +884,8 @@ export const api = {
     currentIdentity = { userId: user.id, teamId: user.org.id };
     return user;
   },
+  onboarding: () => request<{ step: OnboardingStep }>("/auth/onboarding"),
+  updateOnboarding: (step: OnboardingStep) => request<{ step: OnboardingStep }>("/auth/onboarding", { ...json({ step }), method: "PATCH" }),
   logoutAll: () => request<{ revoked_sessions: number }>("/auth/logout-all", json({})),
   logout: async () => {
     const context = snapshot();
@@ -884,6 +904,7 @@ export const api = {
     request<{ authorize_url: string }>(`/connections/${provider}/authorize?redirect_to=${encodeURIComponent(redirectTo)}`),
   deleteConnection: (provider: ConnectionProvider) => request<void>(`/connections/${provider}`, { method: "DELETE" }),
   repositories: (provider: RepositoryProvider) => request<RepositoryListing>(`/connections/${provider}/repositories`),
+  jiraProjects: () => request<{ items: JiraProjectOption[] }>("/connections/atlassian/projects"),
   branches: (provider: RepositoryProvider, repositoryUrl: string) =>
     request<{ items: string[]; default_branch: string | null }>(`/connections/${provider}/branches?repository_url=${encodeURIComponent(repositoryUrl)}`),
   projects: () => request<{ items: Project[] }>("/list-onboarded-projects"),

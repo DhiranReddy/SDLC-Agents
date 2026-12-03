@@ -111,7 +111,8 @@ export default function LoginPage() {
         router.replace(redirectTo.startsWith("/invite") ? redirectTo : "/onboarding");
       } else {
         await api.signIn({ email: email.trim(), password });
-        router.replace(redirectTo);
+        const progress = await api.onboarding();
+        router.replace(redirectTo === "/chat" && progress.step !== "complete" ? "/onboarding" : redirectTo);
       }
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
@@ -124,7 +125,8 @@ export default function LoginPage() {
     setError("");
     try {
       await api.devSignIn(email.trim() || "dev@example.com");
-      router.replace(redirectTo);
+      const progress = await api.onboarding();
+      router.replace(redirectTo === "/chat" && progress.step !== "complete" ? "/onboarding" : redirectTo);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
       setBusy("");

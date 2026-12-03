@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useTheme } from "next-themes";
 import {
   Activity,
@@ -13,7 +13,6 @@ import {
   Check,
   ClipboardCheck,
   ChevronsUpDown,
-  CircleAlert,
   CircleHelp,
   FolderKanban,
   FolderPlus,
@@ -30,13 +29,12 @@ import {
   Workflow,
 } from "lucide-react";
 import { toast } from "sonner";
-import { api, publishTeamChange, subscribeContextChange, type CurrentUser, type Project, type Run } from "@/lib/api";
+import { api, ApiError, publishTeamChange, subscribeContextChange, type CurrentUser, type OnboardingStep, type Project, type Run } from "@/lib/api";
 import { roleLabel, teamApi } from "@/lib/team-api";
-import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Breadcrumb, BreadcrumbItem, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -47,8 +45,6 @@ import {
   DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
 import { Kbd } from "@/components/ui/kbd";
 import { Separator } from "@/components/ui/separator";
 import {
@@ -71,6 +67,7 @@ import {
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { CommandPalette } from "./command-palette";
+import { TeamSetupForm } from "./team-setup-form";
 import { isActiveRun, Logo, LogoMark } from "./ui";
 
 interface WorkspaceData {
@@ -138,6 +135,8 @@ export function WorkspaceShell({ children, defaultOpen = true }: { children: Rea
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [createTeamOpen, setCreateTeamOpen] = useState(false);
   const [switching, setSwitching] = useState("");
+  const [setupStep, setSetupStep] = useState<OnboardingStep>("complete");
+  const [loadError, setLoadError] = useState("");
 
   useEffect(() => subscribeContextChange(() => {
     setUser(null);
@@ -164,10 +163,14 @@ export function WorkspaceShell({ children, defaultOpen = true }: { children: Rea
       .then(async (current) => {
         if (!active) return;
         setUser(current);
+        const progress = await api.onboarding();
+        if (active) setSetupStep(progress.step);
         await refresh().catch(() => undefined);
       })
-      .catch(() => {
-        if (active) router.replace(`/login?redirect_to=${encodeURIComponent(`${window.location.pathname}${window.location.search}`)}`);
+      .catch((reason: unknown) => {
+        if (!active) return;
+        if (reason instanceof ApiError && reason.status === 401) router.replace(`/login?redirect_to=${encodeURIComponent(`${window.location.pathname}${window.location.search}`)}`);
+        else setLoadError(reason instanceof Error ? reason.message : String(reason));
       });
     return () => {
       active = false;
@@ -215,7 +218,7 @@ export function WorkspaceShell({ children, defaultOpen = true }: { children: Rea
     return (
       <div className="flex min-h-svh flex-col items-center justify-center gap-4 text-sm text-muted-foreground" role="status">
         <LogoMark size={40} className="animate-pulse" />
-        Opening your workspace…
+        {loadError || "Opening your workspace…"}
       </div>
     );
   }
@@ -279,6 +282,7 @@ export function WorkspaceShell({ children, defaultOpen = true }: { children: Rea
                     <DropdownMenuSeparator />
                     <DropdownMenuItem asChild><Link href="/projects"><FolderKanban /> Projects<DropdownMenuShortcut>{projects.length}</DropdownMenuShortcut></Link></DropdownMenuItem>
                     <DropdownMenuItem asChild><Link href="/team"><Users /> Team settings</Link></DropdownMenuItem>
+                    {setupStep !== "complete" && <DropdownMenuItem asChild><Link href="/onboarding"><FolderPlus /> Continue setup</Link></DropdownMenuItem>}
                     {permissions.onboard_projects && <DropdownMenuItem asChild><Link href="/onboarding?step=1"><FolderPlus /> Onboard projects</Link></DropdownMenuItem>}
                     {permissions.create_team && (
                       <>
@@ -315,6 +319,16 @@ export function WorkspaceShell({ children, defaultOpen = true }: { children: Rea
                       </SidebarMenuItem>
                     );
                   })}
+                  {!user.org.is_personal && <SidebarMenuItem>
+                    <SidebarMenuButton asChild tooltip="Team reviews">
+                      <Link href="/runs?status=review"><ClipboardCheck /><span>Team reviews</span></Link>
+                    </SidebarMenuButton>
+                  </SidebarMenuItem>}
+                  {setupStep !== "complete" && <SidebarMenuItem>
+                    <SidebarMenuButton asChild tooltip="Continue setup">
+                      <Link href="/onboarding"><FolderPlus /><span>Continue setup</span></Link>
+                    </SidebarMenuButton>
+                  </SidebarMenuItem>}
                 </SidebarMenu>
               </SidebarGroupContent>
             </SidebarGroup>
@@ -429,65 +443,19 @@ export function WorkspaceShell({ children, defaultOpen = true }: { children: Rea
 }
 
 export function CreateTeamDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
-  const [name, setName] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-
-  useEffect(() => {
-    if (open) {
-      setName("");
-      setError("");
-    }
-  }, [open]);
-
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const clean = name.trim();
-    if (clean.length < 2) {
-      setError("Use at least 2 characters.");
-      return;
-    }
-    setBusy(true);
-    setError("");
-    try {
-      const team = await teamApi.createTeam(clean);
-      toast.success(`${team.name} created. You're its Super admin.`);
-      openCurrentTeam("/onboarding?step=1");
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
-      setBusy(false);
-    }
-  }
-
+  const { user } = useWorkspace();
+  const [started, setStarted] = useState(false);
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(next) => {
+      if (!next && started) openCurrentTeam();
+      else onOpenChange(next);
+    }}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>Create a team</DialogTitle>
           <DialogDescription>Teams have their own members, projects, chats and fix runs. You&apos;ll be the new team&apos;s Super admin and switch to it straight away.</DialogDescription>
         </DialogHeader>
-        <form onSubmit={(event) => void submit(event)}>
-          <FieldGroup>
-            {error && (
-              <Alert variant="destructive">
-                <CircleAlert />
-                <AlertDescription>{error}</AlertDescription>
-              </Alert>
-            )}
-            <Field>
-              <FieldLabel htmlFor="team-name">Team name</FieldLabel>
-              <Input id="team-name" value={name} onChange={(event) => setName(event.target.value)} placeholder="Payments squad" minLength={2} maxLength={100} required autoFocus autoComplete="off" />
-              <FieldDescription>2–100 characters. You can rename it later.</FieldDescription>
-            </Field>
-            <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
-              <Button type="submit" disabled={busy || name.trim().length < 2}>
-                {busy && <Spinner data-icon="inline-start" />}
-                {busy ? "Creating…" : "Create team"}
-              </Button>
-            </DialogFooter>
-          </FieldGroup>
-        </form>
+        <TeamSetupForm email={user.email} onStarted={setStarted} onDone={() => openCurrentTeam()} />
       </DialogContent>
     </Dialog>
   );
