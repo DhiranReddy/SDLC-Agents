@@ -55,6 +55,12 @@ export async function purgeExpiredData(policy: RetentionPolicy = retentionFromSe
     "SELECT id FROM run_events WHERE created_at < now() - make_interval(days => $2) LIMIT $1",
     [policy.runEventsDays],
   );
+  purged.review_diffs = await deleteAll(
+    `UPDATE agent_runs SET review_diff = NULL WHERE review_diff IS NOT NULL
+     AND status NOT IN ('queued', 'cloning', 'preparing', 'fixing', 'verifying', 'pushing')
+     AND COALESCE(finished_at, created_at) < now() - make_interval(days => $1)`,
+    [policy.runEventsDays],
+  );
   purged.jobs = await deleteBatched(
     "jobs",
     "SELECT id FROM jobs WHERE status = 'done' AND COALESCE(finished_at, created_at) < now() - make_interval(days => $2) LIMIT $1",

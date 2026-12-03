@@ -373,7 +373,7 @@ export class RunWorkspace {
   }
 }
 
-function sanitizeSandboxText(text: string): string {
+export function sanitizeSandboxText(text: string): string {
   return text
     // eslint-disable-next-line no-control-regex
     .replace(/\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007]*(?:\u0007|\u001b\\))/g, "")

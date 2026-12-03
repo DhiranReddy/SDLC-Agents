@@ -166,8 +166,11 @@ export const submitFixSchema = {
   root_cause: z.string().min(1).describe("What caused the defect, with file/function references"),
   summary: z.string().min(1).describe("What was changed and why, in a few sentences"),
   acceptance_criteria: z.array(z.object({
-    criterion: z.string(),
-    how_met: z.string(),
+    criterion: z.string().max(4000),
+    how_met: z.string().max(4000),
+    status: z.enum(["claimed", "not_met"]).optional(),
+    implementation_paths: z.array(z.string().max(500)).max(50).optional(),
+    test_paths: z.array(z.string().max(500)).max(50).optional(),
   })).describe("Each acceptance criterion from the ticket and how the change satisfies it"),
   regression_tests: z.array(z.string()).describe("Paths of tests added or updated that fail before the fix and pass after"),
   test_instructions: z.string().min(1).describe("Step-by-step manual test instructions for the developer"),
@@ -177,7 +180,7 @@ export type SubmittedFix = {
   commit_title?: string;
   root_cause: string;
   summary: string;
-  acceptance_criteria: Array<{ criterion: string; how_met: string }>;
+  acceptance_criteria: Array<{ criterion: string; how_met: string; status?: "claimed" | "not_met"; implementation_paths?: string[]; test_paths?: string[] }>;
   regression_tests: string[];
   test_instructions: string;
 };

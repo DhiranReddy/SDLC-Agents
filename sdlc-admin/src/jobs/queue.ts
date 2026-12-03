@@ -1,5 +1,6 @@
 import { settings } from "../config.js";
-import { pool, type Queryable } from "../db.js";
+import { inTransaction, pool, type Queryable } from "../db.js";
+import { conflict } from "../errors.js";
 import { currentRequestId, traceContext } from "../observability/context.js";
 import { jobsProcessed } from "../observability/metrics.js";
 import { withSpan } from "../observability/tracing.js";
@@ -78,8 +79,12 @@ export async function enqueueJob(
   db: Queryable = pool,
 ): Promise<number> {
   const result = await db.query<{ id: string }>(
-    `INSERT INTO jobs (kind, payload, max_attempts, run_after, request_id)
-     VALUES ($1, $2, $3, now() + make_interval(secs => $4), $5) RETURNING id`,
+    `WITH created AS (
+       INSERT INTO jobs (kind, payload, max_attempts, run_after, request_id)
+       VALUES ($1, $2, $3, now() + make_interval(secs => $4), $5) RETURNING id
+     ), logged AS (
+       INSERT INTO job_events (job_id, event, message) SELECT id, 'queued', 'Job queued' FROM created
+     ) SELECT id FROM created`,
     [kind, JSON.stringify(payload), options.maxAttempts ?? settings.JOB_MAX_ATTEMPTS, options.delaySeconds ?? 0, currentRequestId() ?? null],
   );
   return Number(result.rows[0].id);
@@ -89,12 +94,15 @@ export async function enqueueJob(
 async function claim(kinds: string[]): Promise<ClaimedJob | null> {
   if (!kinds.length) return null;
   const result = await pool.query<Omit<ClaimedJob, "id"> & { id: string }>(
-    `UPDATE jobs SET status = 'running', locked_at = now(), lease_token = gen_random_uuid(), attempts = attempts + 1
+    `WITH claimed AS (UPDATE jobs SET status = 'running', locked_at = now(), lease_token = gen_random_uuid(), attempts = attempts + 1
      WHERE id = (
        SELECT id FROM jobs WHERE status = 'queued' AND run_after <= now() AND kind = ANY($1)
        ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 1
      )
-     RETURNING id, kind, payload, attempts, max_attempts, request_id, lease_token`,
+     RETURNING id, kind, payload, attempts, max_attempts, request_id, lease_token),
+     logged AS (INSERT INTO job_events (job_id, event, message)
+       SELECT id, 'claimed', 'Worker claimed attempt ' || attempts FROM claimed)
+     SELECT * FROM claimed`,
     [kinds],
   );
   const row = result.rows[0];
@@ -143,8 +151,10 @@ async function execute(job: ClaimedJob, log: Logger): Promise<void> {
       withSpan(`job ${job.kind}`, { "job.id": job.id, "job.attempt": job.attempts, "request.id": job.request_id ?? undefined }, () =>
         handler.run(job.payload, { job_id: job.id, attempt: job.attempts, lease_token: job.lease_token, assertLease: () => assertJobLease(job), request_id: job.request_id ?? undefined, log: jobLog })));
     const finished = await pool.query(
-      `UPDATE jobs SET status = 'done', locked_at = NULL, lease_token = NULL, finished_at = now()
-       WHERE id = $1 AND status = 'running' AND lease_token = $2 AND locked_at > now() - make_interval(secs => $3)`,
+      `WITH finished AS (UPDATE jobs SET status = 'done', locked_at = NULL, lease_token = NULL, finished_at = now()
+       WHERE id = $1 AND status = 'running' AND lease_token = $2 AND locked_at > now() - make_interval(secs => $3) RETURNING id),
+       logged AS (INSERT INTO job_events (job_id, event, message) SELECT id, 'done', 'Worker completed the job' FROM finished)
+       SELECT id FROM finished`,
       [job.id, job.lease_token, settings.WORKER_LEASE_SECONDS],
     );
     if (!finished.rowCount) throw new JobLeaseLost();
@@ -158,10 +168,13 @@ async function execute(job: ClaimedJob, log: Logger): Promise<void> {
     const retry = job.attempts < job.max_attempts;
     const delay = backoffSeconds(job.attempts);
     const failed = await pool.query(
-      `UPDATE jobs SET status = $2::varchar, last_error = $3, locked_at = NULL, lease_token = NULL,
+      `WITH failed AS (UPDATE jobs SET status = $2::varchar, last_error = $3, locked_at = NULL, lease_token = NULL,
          run_after = CASE WHEN $2::varchar = 'queued' THEN now() + make_interval(secs => $4) ELSE run_after END,
          finished_at = CASE WHEN $2::varchar = 'dead' THEN now() END
-       WHERE id = $1 AND status = 'running' AND lease_token = $5 AND locked_at > now() - make_interval(secs => $6)`,
+       WHERE id = $1 AND status = 'running' AND lease_token = $5 AND locked_at > now() - make_interval(secs => $6) RETURNING id),
+       logged AS (INSERT INTO job_events (job_id, event, message)
+         SELECT id, CASE WHEN $2::varchar = 'queued' THEN 'retry_scheduled' ELSE 'dead' END, $3 FROM failed)
+       SELECT id FROM failed`,
       [job.id, retry ? "queued" : "dead", message.slice(0, 4000), delay, job.lease_token, settings.WORKER_LEASE_SECONDS],
     );
     if (!failed.rowCount) {
@@ -182,7 +195,7 @@ async function execute(job: ClaimedJob, log: Logger): Promise<void> {
 /** Requeues (or dead-letters) jobs whose worker stopped sending heartbeats. */
 export async function recoverStaleJobs(log: Logger, leaseSeconds = settings.WORKER_LEASE_SECONDS): Promise<number> {
   const result = await pool.query<{ id: string; kind: string; payload: Record<string, unknown>; status: JobStatus }>(
-    `UPDATE jobs SET status = CASE WHEN attempts < max_attempts AND NOT (
+    `WITH recovered AS (UPDATE jobs SET status = CASE WHEN attempts < max_attempts AND NOT (
          kind = 'fix_run' AND EXISTS (
            SELECT 1 FROM agent_runs r
            WHERE r.id::text = jobs.payload->>'run_id' AND r.status <> 'queued'
@@ -196,7 +209,10 @@ export async function recoverStaleJobs(log: Logger, leaseSeconds = settings.WORK
        ) THEN NULL ELSE now() END,
        last_error = 'worker stopped while running the job', locked_at = NULL, lease_token = NULL, run_after = now()
      WHERE status = 'running' AND locked_at < now() - make_interval(secs => $1)
-     RETURNING id, kind, payload, status`,
+     RETURNING id, kind, payload, status),
+     logged AS (INSERT INTO job_events (job_id, event, message)
+       SELECT id, 'lease_expired', 'Worker lease expired; job moved to ' || status FROM recovered)
+     SELECT * FROM recovered`,
     [leaseSeconds],
   );
   for (const row of result.rows) {
@@ -255,11 +271,14 @@ export async function listJobs(status: JobStatus, limit = 100): Promise<JobRow[]
 
 /** Puts a dead-lettered job back on the queue with a fresh set of attempts. */
 export async function retryDeadJob(id: number): Promise<boolean> {
-  const result = await pool.query(
-    "UPDATE jobs SET status = 'queued', attempts = 0, run_after = now(), finished_at = NULL WHERE id = $1 AND status = 'dead'",
-    [id],
-  );
-  return Boolean(result.rowCount);
+  return inTransaction(async (client) => {
+    const job = await client.query<{ kind: string }>("SELECT kind FROM jobs WHERE id = $1 AND status = 'dead' FOR UPDATE", [id]);
+    if (!job.rows[0]) return false;
+    if (job.rows[0].kind === "fix_run") throw conflict("Fix jobs cannot be replayed. Reconcile the original run, then explicitly retry it as a new run.");
+    await client.query("UPDATE jobs SET status = 'queued', attempts = 0, run_after = now(), finished_at = NULL WHERE id = $1", [id]);
+    await client.query("INSERT INTO job_events (job_id, event, message) VALUES ($1, 'operator_retry', 'Dead job requeued by an operator')", [id]);
+    return true;
+  });
 }
 
 export interface WorkerOptions {

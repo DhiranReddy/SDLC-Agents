@@ -62,6 +62,7 @@ before(async () => {
     "INSERT INTO agent_runs (org_id, project_id, status, ticket_snapshot, base_branch, summary) VALUES ($1, $2, 'pr_raised', '{}', 'main', 'kept') RETURNING id",
     [org, project],
   );
+  await pool.query("UPDATE agent_runs SET review_diff = '{\"files\":[],\"truncated\":false}', finished_at = now() - interval '100 days' WHERE id = $1", [ids.run]);
   const event = (age: string) => one("INSERT INTO run_events (run_id, step, message, created_at) VALUES ($1, 'x', 'm', now() - $2::interval) RETURNING id", [ids.run, age]);
   ids.oldEvent = await event("100 days");
   ids.newEvent = await event("10 days");
@@ -106,6 +107,8 @@ test("retention purges only expired or used data and keeps run summaries and dea
   assert.equal(await exists("run_events", "id", ids.oldEvent), false);
   assert.equal(await exists("run_events", "id", ids.newEvent), true);
   assert.equal(await exists("agent_runs", "id", ids.run), true);
+  assert.equal((await pool.query("SELECT review_diff FROM agent_runs WHERE id = $1", [ids.run])).rows[0].review_diff, null);
+  assert.ok(purged.review_diffs >= 1);
 
   assert.equal(await exists("jobs", "id", ids.oldDone), false);
   assert.equal(await exists("jobs", "id", ids.newDone), true);
