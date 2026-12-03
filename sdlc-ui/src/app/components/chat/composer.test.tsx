@@ -2,9 +2,20 @@ import { useState } from "react";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import type { ChatOptions } from "@/lib/api";
 import { Composer } from "./composer";
 
-function Harness({ onSubmit = vi.fn() }: { onSubmit?: (raw: string) => void }) {
+function Harness({
+  onSubmit = vi.fn(),
+  options = null,
+  openModelMenu = false,
+  onConnectGitHubCopilot = vi.fn().mockResolvedValue(undefined),
+}: {
+  onSubmit?: (raw: string) => void;
+  options?: ChatOptions | null;
+  openModelMenu?: boolean;
+  onConnectGitHubCopilot?: () => Promise<void>;
+}) {
   const [value, setValue] = useState("");
   return (
     <TooltipProvider>
@@ -15,9 +26,13 @@ function Harness({ onSubmit = vi.fn() }: { onSubmit?: (raw: string) => void }) {
         onAction={vi.fn()}
         sending={false}
         variant="docked"
-        options={null}
+        options={options}
         model=""
         onModelChange={vi.fn()}
+        onConnectClaude={vi.fn().mockResolvedValue(undefined)}
+        onDisconnectClaude={vi.fn().mockResolvedValue(undefined)}
+        onConnectGitHubCopilot={onConnectGitHubCopilot}
+        onRefreshModels={vi.fn().mockResolvedValue(undefined)}
         toolGroups={[]}
         onToolGroupsChange={vi.fn()}
         mcpServers={[]}
@@ -25,7 +40,7 @@ function Harness({ onSubmit = vi.fn() }: { onSubmit?: (raw: string) => void }) {
         projects={[]}
         projectId={null}
         onProjectChange={vi.fn()}
-        openMenu={null}
+        openMenu={openModelMenu ? "model" : null}
         onOpenMenuChange={vi.fn()}
         attachments={[]}
         onAddFiles={vi.fn()}
@@ -36,6 +51,19 @@ function Harness({ onSubmit = vi.fn() }: { onSubmit?: (raw: string) => void }) {
     </TooltipProvider>
   );
 }
+
+const providerOptions = {
+  models: [
+    { id: "claude-opus-5", label: "Claude Opus 5", is_default: true, provider: "anthropic" },
+    { id: "copilot:gpt-4.1", label: "GPT-4.1 (GitHub Copilot)", is_default: false, provider: "copilot" },
+  ],
+  model_connections: {
+    anthropic: { connected: false, model_count: 0 },
+    github_copilot: { connected: false, account_name: null, model_count: 0, error: null },
+  },
+  mcp_servers: [],
+  external_mcp_url: "",
+} satisfies ChatOptions;
 
 describe("Composer slash menu", () => {
   it("opens on / and Enter on a command with a required argument fills it in instead of sending", () => {
@@ -77,5 +105,21 @@ describe("Composer slash menu", () => {
     expect(screen.getAllByRole("option")[0]).toHaveTextContent("/runs");
     fireEvent.keyDown(input, { key: "Escape" });
     expect(screen.queryByRole("listbox", { name: "Commands" })).not.toBeInTheDocument();
+  });
+});
+
+describe("Composer model connections", () => {
+  it("shows account-specific models and GitHub Copilot connection action", () => {
+    render(<Harness options={providerOptions} openModelMenu />);
+    expect(screen.getByRole("group", { name: "GitHub Copilot" })).toHaveTextContent("GPT-4.1 (GitHub Copilot)");
+    expect(screen.getByRole("menuitem", { name: /Connect GitHub Copilot/ })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: /Connect Claude API key/ })).toBeInTheDocument();
+  });
+
+  it("starts the GitHub OAuth flow from the model picker", async () => {
+    const onConnectGitHubCopilot = vi.fn().mockResolvedValue(undefined);
+    render(<Harness options={providerOptions} openModelMenu onConnectGitHubCopilot={onConnectGitHubCopilot} />);
+    fireEvent.click(screen.getByRole("menuitem", { name: /Connect GitHub Copilot/ }));
+    await vi.waitFor(() => expect(onConnectGitHubCopilot).toHaveBeenCalledOnce());
   });
 });

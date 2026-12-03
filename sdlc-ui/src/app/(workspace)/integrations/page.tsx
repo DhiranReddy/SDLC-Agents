@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { LucideIcon } from "lucide-react";
 import {
   ArrowUpRight,
@@ -33,6 +33,7 @@ import {
   type ChannelKind,
   type Connection,
   type ConnectionProvider,
+  type GitHubAppStatus,
   type NotificationChannel,
 } from "@/lib/api";
 import { providerName, relativeTime } from "@/lib/format";
@@ -91,6 +92,8 @@ export default function IntegrationsPage() {
   const { user, projects, refresh } = useWorkspace();
   const isAdmin = user.permissions.manage_team;
   const [connections, setConnections] = useState<Connection[]>([]);
+  const [githubApp, setGithubApp] = useState<GitHubAppStatus | null>(null);
+  const [installationId, setInstallationId] = useState("");
   const [channels, setChannels] = useState<NotificationChannel[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [kind, setKind] = useState<ChannelKind>("slack");
@@ -101,11 +104,14 @@ export default function IntegrationsPage() {
   const [error, setError] = useState("");
   const [removing, setRemoving] = useState<NotificationChannel | null>(null);
 
-  async function load() {
-    const [connectionResult, channelResult] = await Promise.all([api.connections(), api.channels()]);
+  const load = useCallback(async () => {
+    const [connectionResult, channelResult, appResult] = await Promise.all([
+      api.connections(), api.channels(), isAdmin ? api.githubApp() : Promise.resolve(null),
+    ]);
     setConnections(connectionResult.items);
     setChannels(channelResult.items);
-  }
+    setGithubApp(appResult);
+  }, [isAdmin]);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -118,7 +124,7 @@ export default function IntegrationsPage() {
     void load()
       .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : String(reason)))
       .finally(() => setLoaded(true));
-  }, []);
+  }, [load]);
 
   async function run(key: string, work: () => Promise<void>) {
     setBusy(key);
@@ -165,6 +171,45 @@ export default function IntegrationsPage() {
           <CircleAlert />
           <AlertDescription>{error}</AlertDescription>
         </Alert>
+      )}
+
+      {isAdmin && githubApp && (
+        <section aria-labelledby="github-app-heading">
+          <Card>
+            <CardHeader>
+              <CardTitle id="github-app-heading">GitHub App repository access</CardTitle>
+              <CardDescription>Use a team installation for new GitHub projects. Existing OAuth projects keep their connection.</CardDescription>
+            </CardHeader>
+            <CardContent className="flex flex-col gap-3">
+              {!githubApp.configured ? (
+                <p className="text-sm text-muted-foreground">Ask your server administrator to configure the GitHub App ID, slug and private key.</p>
+              ) : (
+                <>
+                  <p className="text-sm">{githubApp.installation
+                    ? `Connected to ${githubApp.installation.account_login} (installation ${githubApp.installation.installation_id}). Changing or disconnecting it can interrupt App-backed projects.`
+                    : "Connect your GitHub OAuth account first. Install the App, then enter its installation ID from GitHub settings. You must own the GitHub account or organization."}</p>
+                  {githubApp.install_url && <a className="text-sm underline" href={githubApp.install_url} target="_blank" rel="noreferrer">Install or manage GitHub App</a>}
+                  <div className="flex flex-wrap items-end gap-2">
+                    <div className="flex flex-col gap-1">
+                      <label className="text-sm font-medium" htmlFor="github-installation-id">Installation ID</label>
+                      <Input id="github-installation-id" inputMode="numeric" value={installationId} onChange={(event) => setInstallationId(event.target.value)} placeholder="e.g. 12345678" />
+                    </div>
+                    <Button disabled={Boolean(busy) || !/^[1-9]\d{0,14}$/.test(installationId)} onClick={() => void run("github-app", async () => {
+                      setGithubApp(await api.associateGitHubApp(installationId));
+                      setInstallationId("");
+                      toast.success("GitHub App installation connected.");
+                    })}>Connect installation</Button>
+                    {githubApp.installation && <Button variant="outline" disabled={Boolean(busy)} onClick={() => void run("github-app", async () => {
+                      await api.removeGitHubApp();
+                      setGithubApp(await api.githubApp());
+                      toast.success("GitHub App disconnected. Projects using it will stop working until reconnected.");
+                    })}>Disconnect</Button>}
+                  </div>
+                </>
+              )}
+            </CardContent>
+          </Card>
+        </section>
       )}
 
       <section className="flex flex-col gap-4" aria-labelledby="accounts-heading">
@@ -284,7 +329,7 @@ export default function IntegrationsPage() {
                 </Item>
               );
             })}
-            <Item className="rounded-none px-4 py-3 opacity-70">
+            <Item className="rounded-none px-4 py-3">
               <ItemMedia><IconTile icon={Send} /></ItemMedia>
               <ItemContent className="min-w-0">
                 <ItemTitle>Telegram</ItemTitle>

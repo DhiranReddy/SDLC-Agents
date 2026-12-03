@@ -13,7 +13,7 @@ export const metadata: Metadata = {
     template: "%s · SDLC Agent",
   },
   description:
-    "Turn Jira and Azure Boards tickets into focused, tested fix branches your team reviews before raising a pull request.",
+    "Turn bugs, features and enhancement requests into focused, tested branches—with optional Jira and Azure Boards context.",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

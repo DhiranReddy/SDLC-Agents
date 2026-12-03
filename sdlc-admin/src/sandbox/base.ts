@@ -11,6 +11,9 @@ export interface SandboxSpec {
   timeout_seconds?: number;
   /** "none" (default) blocks all traffic; "open" allows outbound traffic so dependencies can be installed. */
   network?: "none" | "open";
+  /** Internal-only: a browser worker may share an owned preview's isolated loopback network. */
+  network_container_id?: string;
+  auto_remove?: boolean;
   env?: Record<string, string>;
   labels?: Record<string, string>;
 }
@@ -30,6 +33,8 @@ export interface ExecResult {
   ok: boolean;
 }
 
+export type SandboxOutputStream = "stdout" | "stderr";
+
 export interface SandboxHandle {
   id: string;
   driver: string;
@@ -42,7 +47,11 @@ export interface SandboxDriver {
   exec(
     handle: SandboxHandle,
     command: string[],
-    options?: { timeout_seconds?: number; workdir?: string },
+    options?: {
+      timeout_seconds?: number;
+      workdir?: string;
+      onOutput?: (stream: SandboxOutputStream, chunk: string) => void;
+    },
   ): Promise<ExecResult>;
   putDirectory(handle: SandboxHandle, localPath: string, remotePath: string, options?: CopyOptions): Promise<void>;
   getDirectory(handle: SandboxHandle, remotePath: string, localPath: string): Promise<void>;
@@ -53,6 +62,9 @@ export interface SandboxDriver {
 }
 
 export function validateSpec(spec: SandboxSpec): Required<Pick<SandboxSpec, "workdir" | "cpu_limit" | "memory_mb" | "pids_limit" | "disk_mb" | "timeout_seconds" | "network" | "env" | "labels">> {
+  if (spec.network_container_id && (!/^[0-9a-f]{64}$/.test(spec.network_container_id) || spec.network === "open")) {
+    throw new TypeError("network_container_id must identify an isolated Docker container");
+  }
   const workdir = spec.workdir ?? "/workspace";
   if (!workdir.startsWith("/") || workdir.includes("\0")) {
     throw new TypeError("workdir must be an absolute POSIX path");

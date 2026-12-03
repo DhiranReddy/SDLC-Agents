@@ -27,7 +27,7 @@ export async function recoverStuckRuns(log: Logger, leaseSeconds = settings.WORK
     runsRecovered.inc();
     runsFinished.inc({ status: "failed" });
     try {
-      await emitRunEvent(run.id, "failed", reason, { level: "error" });
+      await emitRunEvent(run.id, "failed", reason, { level: "error", data: { kind: "automatic_recovery", previous_status: run.status } });
       await postAssistantMessage(run.chat_session_id, `❌ ${reason}`, run.id);
       // Imported lazily: the notification module registers a job handler and would otherwise form an import cycle.
       const { notifyRun } = await import("../notifications/service.js");

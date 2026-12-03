@@ -6,10 +6,12 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState, t
 import { useTheme } from "next-themes";
 import {
   Activity,
+  Bell,
   ArrowUpRight,
   Cable,
   ChartColumn,
   Check,
+  ClipboardCheck,
   ChevronsUpDown,
   CircleAlert,
   CircleHelp,
@@ -99,12 +101,15 @@ const navigation = [
   { href: "/workspace", label: "Overview", icon: LayoutDashboard },
   { href: "/projects", label: "Projects", icon: FolderKanban },
   { href: "/runs", label: "Fix runs", icon: Workflow },
+  { href: "/approvals", label: "Approvals", icon: ClipboardCheck },
+  { href: "/notifications", label: "Notifications", icon: Bell },
   { href: "/integrations", label: "Integrations", icon: Cable },
 ];
 
 const organisation = [
   { href: "/team", label: "Team", icon: Users },
   { href: "/activity", label: "Activity", icon: Activity, adminOnly: true },
+  { href: "/recovery", label: "Recovery", icon: Workflow, adminOnly: true },
   { href: "/usage", label: "Usage", icon: ChartColumn },
 ];
 
@@ -229,9 +234,10 @@ export function WorkspaceShell({ children, defaultOpen = true }: { children: Rea
               <SidebarMenuItem>
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
-                    <SidebarMenuButton size="lg" className="border bg-background shadow-xs data-[state=open]:bg-sidebar-accent group-data-[collapsible=icon]:border-0 group-data-[collapsible=icon]:bg-transparent group-data-[collapsible=icon]:shadow-none" tooltip={`${user.org.name} · ${user.role_label}`} aria-label={`Current team: ${user.org.name}. Switch team`}>
-                      <span className="grid size-8 shrink-0 place-items-center rounded-md bg-secondary text-sm font-bold text-foreground">{(user.org.name[0] ?? "W").toUpperCase()}</span>
-                      <span className="grid flex-1 text-left leading-tight">
+                    <SidebarMenuButton size="lg" className="border bg-background shadow-xs data-[state=open]:bg-sidebar-accent group-data-[collapsible=icon]:border-0 group-data-[collapsible=icon]:bg-transparent group-data-[collapsible=icon]:shadow-none" tooltip={`${user.org.name} · ${user.role_label}`}>
+                      <span className="sr-only">Current team: {user.org.name}. {user.role_label}. Switch team</span>
+                      <span aria-hidden="true" className="grid size-8 shrink-0 place-items-center rounded-md bg-secondary text-sm font-bold text-foreground">{(user.org.name[0] ?? "W").toUpperCase()}</span>
+                      <span aria-hidden="true" className="grid flex-1 text-left leading-tight">
                         <span className="truncate text-sm font-semibold text-foreground">{user.org.name}</span>
                         <span className="truncate text-xs text-muted-foreground">{user.role_label}</span>
                       </span>
@@ -286,7 +292,7 @@ export function WorkspaceShell({ children, defaultOpen = true }: { children: Rea
 
           <SidebarContent>
             <SidebarGroup>
-              <SidebarGroupLabel className="tracking-[0.12em] uppercase">Workspace</SidebarGroupLabel>
+              <SidebarGroupLabel className="text-sidebar-foreground tracking-[0.12em] uppercase">Workspace</SidebarGroupLabel>
               <SidebarGroupContent>
                 <SidebarMenu>
                   {navigation.map((item) => {
@@ -304,7 +310,7 @@ export function WorkspaceShell({ children, defaultOpen = true }: { children: Rea
               </SidebarGroupContent>
             </SidebarGroup>
             <SidebarGroup>
-              <SidebarGroupLabel className="tracking-[0.12em] uppercase">Organisation</SidebarGroupLabel>
+              <SidebarGroupLabel className="text-sidebar-foreground tracking-[0.12em] uppercase">Organisation</SidebarGroupLabel>
               <SidebarGroupContent>
                 <SidebarMenu>
                   {organisationItems.map((item) => (
@@ -398,7 +404,7 @@ export function WorkspaceShell({ children, defaultOpen = true }: { children: Rea
               </Tooltip>
               <Tooltip>
                 <TooltipTrigger asChild>
-                  <Link href="/settings" aria-label="Account settings" className="rounded-full ring-offset-background transition hover:ring-2 hover:ring-ring/40"><UserAvatar user={user} className="size-8" /></Link>
+                  <Link href="/settings" className="rounded-full ring-offset-background transition hover:ring-2 hover:ring-ring/40"><span className="sr-only">Account settings</span><span aria-hidden="true"><UserAvatar user={user} className="size-8" /></span></Link>
                 </TooltipTrigger>
                 <TooltipContent>Account settings</TooltipContent>
               </Tooltip>

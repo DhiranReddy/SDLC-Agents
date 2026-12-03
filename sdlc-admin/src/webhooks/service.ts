@@ -21,12 +21,25 @@ export function verifyBasicSecret(secret: string, header?: string): boolean {
 }
 
 /** Records a delivery id; returns false when it was already processed (exactly-once handling). */
-export async function firstDelivery(provider: string, deliveryId: string, event: string): Promise<boolean> {
-  const result = await pool.query(
+export async function firstDelivery(
+  provider: string,
+  deliveryId: string,
+  event: string,
+  db: Pick<typeof pool, "query"> = pool,
+): Promise<boolean> {
+  const result = await db.query(
     "INSERT INTO webhook_events (provider, delivery_id, event) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
     [provider, deliveryId.slice(0, 200), event.slice(0, 100)],
   );
   return Boolean(result.rowCount);
+}
+
+/** Constant-time comparison for Jira's explicitly configured shared webhook secret. */
+export function verifySharedSecret(expected: string, supplied?: string): boolean {
+  if (!supplied) return false;
+  const left = Buffer.from(expected);
+  const right = Buffer.from(supplied);
+  return left.length === right.length && timingSafeEqual(left, right);
 }
 
 export type PullRequestOutcome = "opened" | "merged" | "closed";

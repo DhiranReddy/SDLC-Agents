@@ -1,15 +1,31 @@
 import { mkdir, readFile, rm, stat, unlink, writeFile } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { createInterface } from "node:readline";
 import path from "node:path";
 import { settings } from "../config.js";
 import { git, trackedFiles } from "../repo.js";
-import { getDriver, type SandboxDriver, type SandboxHandle } from "../sandbox/index.js";
+import { getDriver, type ExecResult, type SandboxDriver, type SandboxHandle, type SandboxOutputStream } from "../sandbox/index.js";
 import { sandboxScript, shellQuote, type RunConfig } from "../toolchain.js";
 import { matchesAny, tail } from "../utils.js";
 
 export const REMOTE_ROOT = "/workspace";
 const MAX_READ_BYTES = 400_000;
+const MAX_STREAMED_OUTPUT_CHARS = 80_000;
+const MAX_PENDING_OUTPUT_CHARS = 4_000;
+const OUTPUT_CHUNK_CHARS = 1_600;
+const OUTPUT_FLUSH_MS = 300;
+const REDACTION_OVERLAP_CHARS = 256;
 
 export type CheckStatus = "passed" | "failed" | "skipped";
+
+export type RunWorkspaceActivity =
+  | { type: "file_changed"; operation: "created" | "updated" | "deleted"; path: string }
+  | { type: "command_started"; name: string; command: string }
+  | { type: "command_output"; name: string; stream: SandboxOutputStream; output: string }
+  | { type: "command_output_truncated"; name: string }
+  | { type: "command_finished"; name: string; status: CheckStatus; exit_code: number | null; duration_seconds: number };
+
+type ActivitySink = (activity: RunWorkspaceActivity) => void | Promise<void>;
 
 export interface CheckResult {
   name: string;
@@ -37,7 +53,10 @@ export class RunWorkspace {
   private readonly dirty = new Set<string>();
   private readonly deleted = new Set<string>();
   private synced = false;
+  private streamedOutputChars = 0;
+  private streamedOutputTruncationNotified = false;
   editOnly = false;
+  deadline?: number;
 
   constructor(
     readonly root: string,
@@ -49,6 +68,7 @@ export class RunWorkspace {
       flyAppName: settings.FLY_APP_NAME,
       flyRegion: settings.FLY_REGION,
     }),
+    private readonly onActivity?: ActivitySink,
   ) {}
 
   /** Repository-relative, normalised path; refuses anything outside the checkout or inside .git. */
@@ -68,7 +88,7 @@ export class RunWorkspace {
   }
 
   async listFiles(directory = "", limit = 500): Promise<{ files: string[]; total: number }> {
-    const prefix = directory ? `${this.relative(directory)}/` : "";
+    const prefix = directory && directory !== "." && directory !== "./" ? `${this.relative(directory)}/` : "";
     const output = await git(["ls-files", "-z", "--cached", "--others", "--exclude-standard"], this.root);
     const files = output.split("\0").filter((file) => file && file.startsWith(prefix) && !this.deleted.has(file));
     return { files: files.slice(0, limit), total: files.length };
@@ -82,6 +102,35 @@ export class RunWorkspace {
     const data = await readFile(this.absolute(relative));
     if (data.subarray(0, 8000).includes(0)) throw new WorkspaceError(`${relative} is a binary file`);
     return data.toString("utf8");
+  }
+
+  async readLines(input: string, start: number, end: number): Promise<{ lines: string[]; total: number }> {
+    const relative = this.relative(input);
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start < 1 || end < start || end - start >= 800) {
+      throw new WorkspaceError("Read between 1 and 800 lines, with end_line at or after start_line");
+    }
+    const info = await stat(this.absolute(relative));
+    if (!info.isFile()) throw new WorkspaceError(`file not found: ${relative}`);
+    const stream = createReadStream(this.absolute(relative), { encoding: "utf8" });
+    const reader = createInterface({ input: stream, crlfDelay: Infinity });
+    const lines: string[] = [];
+    let total = 0;
+    let bytes = 0;
+    try {
+      for await (const line of reader) {
+        total++;
+        if (line.includes("\0")) throw new WorkspaceError(`${relative} is a binary file`);
+        if (total >= start && total <= end) {
+          bytes += Buffer.byteLength(line, "utf8");
+          if (bytes > MAX_READ_BYTES) throw new WorkspaceError(`${relative}: selected lines exceed ${MAX_READ_BYTES} bytes; select fewer lines`);
+          lines.push(line);
+        }
+      }
+    } finally {
+      reader.close();
+      stream.destroy();
+    }
+    return { lines, total };
   }
 
   /** Reads a file for detection logic; null when missing or unreadable. */
@@ -101,10 +150,12 @@ export class RunWorkspace {
   async writeText(input: string, content: string): Promise<void> {
     const relative = this.relative(input);
     this.assertWritable(relative);
+    const existed = Boolean(await stat(this.absolute(relative)).catch(() => null));
     await mkdir(path.dirname(this.absolute(relative)), { recursive: true });
     await writeFile(this.absolute(relative), content, "utf8");
     this.dirty.add(relative);
     this.deleted.delete(relative);
+    await this.onActivity?.({ type: "file_changed", operation: existed ? "updated" : "created", path: relative });
   }
 
   async deleteFile(input: string): Promise<void> {
@@ -115,6 +166,7 @@ export class RunWorkspace {
     });
     this.dirty.delete(relative);
     this.deleted.add(relative);
+    await this.onActivity?.({ type: "file_changed", operation: "deleted", path: relative });
   }
 
   /** git grep over tracked and new files; `pattern` is an extended regular expression. */
@@ -173,22 +225,133 @@ export class RunWorkspace {
   async run(name: string, command: string | null, timeoutSeconds = settings.SANDBOX_COMMAND_TIMEOUT_SECONDS): Promise<CheckResult> {
     if (!command) return { name, status: "skipped", command: null, exit_code: null, duration_seconds: 0, output: "No command configured." };
     if (this.editOnly) return { name, status: "skipped", command, exit_code: null, duration_seconds: 0, output: EDIT_ONLY_OUTPUT };
-    const handle = await this.ensureSandbox();
-    await this.sync(handle);
-    const script = sandboxScript(this.runConfig, command, REMOTE_ROOT);
+    if (this.deadline !== undefined) {
+      const remaining = this.deadline - Date.now();
+      if (remaining <= 0) throw new WorkspaceError("The run's wall-clock deadline has been reached; command was not started.");
+      timeoutSeconds = Math.min(timeoutSeconds, Math.max(1, Math.ceil(remaining / 1000)));
+    }
+    const started = Date.now();
+    await this.onActivity?.({ type: "command_started", name, command: sanitizeSandboxText(command) });
+    const pending: Record<SandboxOutputStream, string> = { stdout: "", stderr: "" };
+    const rawPending: Record<SandboxOutputStream, string> = { stdout: "", stderr: "" };
+    let flushTimer: ReturnType<typeof setTimeout> | undefined;
+    let outputQueue = Promise.resolve();
+    let outputError: unknown;
+    let truncated = false;
+    const queueOutput = (stream: SandboxOutputStream, output: string) => {
+      outputQueue = outputQueue.then(async () => {
+        if (!outputError) {
+          try {
+            await this.onActivity?.({ type: "command_output", name, stream, output });
+          } catch (error) {
+            outputError = error;
+          }
+        }
+      });
+    };
+    const enqueueSanitizedOutput = (stream: SandboxOutputStream, output: string) => {
+      if (!output) return;
+      const remaining = MAX_STREAMED_OUTPUT_CHARS - this.streamedOutputChars;
+      if (remaining <= 0) {
+        truncated = true;
+        return;
+      }
+      const accepted = output.slice(0, remaining);
+      this.streamedOutputChars += accepted.length;
+      if (accepted.length < output.length) truncated = true;
+      pending[stream] += accepted;
+      if (pending[stream].length > MAX_PENDING_OUTPUT_CHARS) {
+        while (pending[stream].length > MAX_PENDING_OUTPUT_CHARS) {
+          const chunk = pending[stream].slice(0, OUTPUT_CHUNK_CHARS);
+          pending[stream] = pending[stream].slice(OUTPUT_CHUNK_CHARS);
+          queueOutput(stream, chunk);
+        }
+      }
+      if (!flushTimer) {
+        flushTimer = setTimeout(() => {
+          flushTimer = undefined;
+          flushOutput();
+        }, OUTPUT_FLUSH_MS);
+      }
+    };
+    const enqueueOutput = (stream: SandboxOutputStream, text: string) => {
+      rawPending[stream] += text;
+      const lastLineEnd = rawPending[stream].lastIndexOf("\n") + 1;
+      const safeLength = Math.max(lastLineEnd, rawPending[stream].length - REDACTION_OVERLAP_CHARS);
+      if (safeLength > 0) {
+        enqueueSanitizedOutput(stream, sanitizeSandboxText(rawPending[stream].slice(0, safeLength)));
+        rawPending[stream] = rawPending[stream].slice(safeLength);
+      }
+    };
+    const flushOutput = () => {
+      for (const stream of ["stdout", "stderr"] as const) {
+        const buffered = pending[stream];
+        pending[stream] = "";
+        for (let offset = 0; offset < buffered.length; offset += OUTPUT_CHUNK_CHARS) {
+          queueOutput(stream, buffered.slice(offset, offset + OUTPUT_CHUNK_CHARS));
+        }
+      }
+    };
+    const finishOutput = async () => {
+      if (flushTimer) {
+        clearTimeout(flushTimer);
+        flushTimer = undefined;
+      }
+      for (const stream of ["stdout", "stderr"] as const) {
+        enqueueSanitizedOutput(stream, sanitizeSandboxText(rawPending[stream]));
+        rawPending[stream] = "";
+      }
+      if (flushTimer) {
+        clearTimeout(flushTimer);
+        flushTimer = undefined;
+      }
+      flushOutput();
+      await outputQueue;
+      if (outputError) throw outputError;
+      if (truncated && !this.streamedOutputTruncationNotified) {
+        await this.onActivity?.({ type: "command_output_truncated", name });
+        this.streamedOutputTruncationNotified = true;
+      }
+    };
     // `timeout` ends only this command; the driver's own timeout is a backstop that kills the container.
-    const result = await this.driver.exec(handle, ["timeout", "-s", "KILL", String(timeoutSeconds), "sh", "-c", script], {
-      timeout_seconds: timeoutSeconds + 60,
-    });
+    let result: ExecResult;
+    try {
+      const handle = await this.ensureSandbox();
+      await this.sync(handle);
+      const script = sandboxScript(this.runConfig, command, REMOTE_ROOT);
+      result = await this.driver.exec(handle, ["timeout", "-s", "KILL", String(timeoutSeconds), "sh", "-c", script], {
+        timeout_seconds: timeoutSeconds + 60,
+        onOutput: enqueueOutput,
+      });
+    } catch (error) {
+      await finishOutput();
+      await this.onActivity?.({
+        type: "command_finished",
+        name,
+        status: "failed",
+        exit_code: null,
+        duration_seconds: Math.round((Date.now() - started) / 1000),
+      });
+      throw error;
+    }
+    await finishOutput();
     const timedOut = result.exit_code === 137;
-    return {
+    const check: CheckResult = {
       name,
       status: result.ok ? "passed" : "failed",
-      command,
+      command: sanitizeSandboxText(command),
       exit_code: result.exit_code,
       duration_seconds: Math.round(result.duration_seconds),
-      output: tail(`${result.stdout}${result.stderr ? `\n${result.stderr}` : ""}${timedOut ? `\n[killed after ${timeoutSeconds}s]` : ""}`, 12_000),
+      output: tail(sanitizeSandboxText(`${result.stdout}${result.stderr ? `\n${result.stderr}` : ""}${timedOut ? `\n[killed after ${timeoutSeconds}s]` : ""}`), 12_000),
     };
+    await this.onActivity?.({
+      type: "command_finished",
+      name,
+      status: check.status,
+      exit_code: check.exit_code,
+      duration_seconds: check.duration_seconds,
+    });
+    return check;
   }
 
   /** Drops the sandbox so the next command starts from a clean container (used for independent verification). */
@@ -208,4 +371,14 @@ export class RunWorkspace {
     await this.resetSandbox();
     await rm(this.root, { recursive: true, force: true });
   }
+}
+
+export function sanitizeSandboxText(text: string): string {
+  return text
+    // eslint-disable-next-line no-control-regex
+    .replace(/\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007]*(?:\u0007|\u001b\\))/g, "")
+    .replace(/\b(authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password)\b(\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi, "$1$2[REDACTED]")
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi, "Bearer [REDACTED]")
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "");
 }

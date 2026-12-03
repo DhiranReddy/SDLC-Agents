@@ -3,10 +3,11 @@ import { randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
 import { mkdir, lstat, realpath } from "node:fs/promises";
 import path from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { Readable, Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { extract, pack, type Pack } from "tar-stream";
-import type { CopyOptions, ExecResult, SandboxDriver, SandboxHandle, SandboxSpec } from "./base.js";
+import type { CopyOptions, ExecResult, SandboxDriver, SandboxHandle, SandboxOutputStream, SandboxSpec } from "./base.js";
 import { SandboxError, SandboxTimeout, validateSpec } from "./base.js";
 
 interface ContainerRecord {
@@ -47,7 +48,8 @@ export class DockerDriver implements SandboxDriver {
       Labels: { app: "agentic-sdlc", ...value.labels },
       User: "1000:1000",
       HostConfig: {
-        NetworkMode: value.network === "open" ? "bridge" : "none",
+        AutoRemove: spec.auto_remove ?? false,
+        NetworkMode: spec.network_container_id ? `container:${spec.network_container_id}` : value.network === "open" ? "bridge" : "none",
         ReadonlyRootfs: true,
         Privileged: false,
         CapDrop: ["ALL"],
@@ -81,7 +83,11 @@ export class DockerDriver implements SandboxDriver {
   async exec(
     handle: SandboxHandle,
     command: string[],
-    options: { timeout_seconds?: number; workdir?: string } = {},
+    options: {
+      timeout_seconds?: number;
+      workdir?: string;
+      onOutput?: (stream: SandboxOutputStream, chunk: string) => void;
+    } = {},
   ): Promise<ExecResult> {
     if (!Array.isArray(command) || command.length === 0 || command.some((item) => typeof item !== "string")) {
       throw new TypeError("command must be a non-empty argv list");
@@ -100,6 +106,12 @@ export class DockerDriver implements SandboxDriver {
     const output = await new Promise<{ stdout: Buffer; stderr: Buffer; exitCode: number }>((resolve, reject) => {
       const out: Buffer[] = [];
       const err: Buffer[] = [];
+      const outDecoder = new StringDecoder("utf8");
+      const errDecoder = new StringDecoder("utf8");
+      const emitOutput = (channel: SandboxOutputStream, chunk: Buffer, decoder: StringDecoder) => {
+        const text = decoder.write(chunk);
+        if (text) options.onOutput?.(channel, text);
+      };
       const timer = setTimeout(() => {
         record.container.kill().catch(() => undefined);
         reject(new SandboxTimeout(`command exceeded ${timeout}s: ${command.slice(0, 5).join(" ")}`));
@@ -112,6 +124,10 @@ export class DockerDriver implements SandboxDriver {
         clearTimeout(timer);
         try {
           const inspected = await exec.inspect();
+          const outTail = outDecoder.end();
+          const errTail = errDecoder.end();
+          if (outTail) options.onOutput?.("stdout", outTail);
+          if (errTail) options.onOutput?.("stderr", errTail);
           resolve({ stdout: Buffer.concat(out), stderr: Buffer.concat(err), exitCode: inspected.ExitCode ?? -1 });
         } catch (error) {
           reject(error);
@@ -119,8 +135,28 @@ export class DockerDriver implements SandboxDriver {
       });
       this.docker.modem.demuxStream(
         stream,
-        new Writable({ write: (chunk: Buffer, _encoding, callback) => { out.push(Buffer.from(chunk)); callback(); } }),
-        new Writable({ write: (chunk: Buffer, _encoding, callback) => { err.push(Buffer.from(chunk)); callback(); } }),
+        new Writable({
+          write: (chunk: Buffer, _encoding, callback) => {
+            out.push(Buffer.from(chunk));
+            try {
+              emitOutput("stdout", chunk, outDecoder);
+              callback();
+            } catch (error) {
+              callback(error instanceof Error ? error : new Error(String(error)));
+            }
+          },
+        }),
+        new Writable({
+          write: (chunk: Buffer, _encoding, callback) => {
+            err.push(Buffer.from(chunk));
+            try {
+              emitOutput("stderr", chunk, errDecoder);
+              callback();
+            } catch (error) {
+              callback(error instanceof Error ? error : new Error(String(error)));
+            }
+          },
+        }),
       );
     });
     return {
@@ -219,6 +255,17 @@ export class DockerDriver implements SandboxDriver {
     } finally {
       this.containers.delete(handle.id);
     }
+
+  }
+
+  async attach(handle: SandboxHandle, labels: Record<string, string>, timeoutSeconds: number): Promise<void> {
+    if (!/^[0-9a-f]{64}$/.test(handle.id) || handle.driver !== this.name) throw new SandboxError("Invalid persisted sandbox handle");
+    const container = this.docker.getContainer(handle.id);
+    const info = await container.inspect();
+    if (info.Config.Labels?.app !== "agentic-sdlc" || Object.entries(labels).some(([key, value]) => info.Config.Labels?.[key] !== value)) {
+      throw new SandboxError("Sandbox ownership labels do not match");
+    }
+    this.containers.set(handle.id, { container, timeoutSeconds });
   }
 
   async close(): Promise<void> {

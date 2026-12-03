@@ -1,5 +1,7 @@
 import { settings } from "../config.js";
 import { pool } from "../db.js";
+import { purgeExpiredArtifacts } from "../evidence/service.js";
+import { purgeExpiredIndexes } from "../intelligence/service.js";
 import { maintenancePurged } from "../observability/metrics.js";
 import { removeQueuedBlobs } from "../storage/deletions.js";
 
@@ -35,7 +37,7 @@ async function deleteBatched(table: string, select: string, params: unknown[]): 
 /**
  * Removes data past its retention: used or expired email tokens, expired or long-revoked sign-in sessions, expired
  * OAuth states and rate-limit windows, attachments never sent, old run progress events (runs themselves are kept),
- * finished jobs, and blobs whose rows are gone. Dead-lettered jobs are kept for inspection.
+ * finished jobs, expired evidence, and blobs whose rows are gone. Dead-lettered jobs are kept for inspection.
  */
 export async function purgeExpiredData(policy: RetentionPolicy = retentionFromSettings()): Promise<Record<string, number>> {
   const purged: Record<string, number> = {};
@@ -55,6 +57,14 @@ export async function purgeExpiredData(policy: RetentionPolicy = retentionFromSe
     "SELECT id FROM run_events WHERE created_at < now() - make_interval(days => $2) LIMIT $1",
     [policy.runEventsDays],
   );
+  purged.review_diffs = await deleteAll(
+    `UPDATE agent_runs SET review_diff = NULL WHERE review_diff IS NOT NULL
+     AND status NOT IN ('queued', 'cloning', 'preparing', 'fixing', 'verifying', 'pushing')
+     AND COALESCE(finished_at, created_at) < now() - make_interval(days => $1)`,
+    [policy.runEventsDays],
+  );
+  purged.execution_artifacts = await purgeExpiredArtifacts();
+  purged.repository_indexes = await purgeExpiredIndexes();
   purged.jobs = await deleteBatched(
     "jobs",
     "SELECT id FROM jobs WHERE status = 'done' AND COALESCE(finished_at, created_at) < now() - make_interval(days => $2) LIMIT $1",

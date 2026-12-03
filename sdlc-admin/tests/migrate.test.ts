@@ -55,6 +55,21 @@ test("pending migrations apply in order and applied ones are skipped", async () 
   }
 });
 
+test("migrations with the same numeric prefix are tracked by full filename", async () => {
+  const directory = await migrationDir({ "0006_chat_pins.sql": "PINS", "0006_resumable_runs.sql": "RESUME" });
+  try {
+    for (const [done, pending] of [
+      ["0006_chat_pins.sql", "0006_resumable_runs.sql"],
+      ["0006_resumable_runs.sql", "0006_chat_pins.sql"],
+    ]) {
+      const fake = fakePool([done]);
+      assert.deepEqual(await runMigrations({ pool: fake.pool, directory, log: () => undefined }), [pending]);
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("a failing migration is rolled back and stops later ones", async () => {
   const directory = await migrationDir({ "0001_a.sql": "BAD SQL", "0002_b.sql": "SQL B" });
   const fake = fakePool([], "BAD SQL");

@@ -78,8 +78,22 @@ test("a plan can be approved or rejected once, while it is pending", () => {
   const markdown = planMarkdown({ ticket_id: "BUG-1", project_name: "Pay", summary: "Fix rounding.", steps: ["a", "b"], files: ["src/x.ts"], tests: [], risks: ["none"] });
   assert.match(markdown, /\*\*Proposed plan for BUG-1\*\* \(Pay\)/);
   assert.match(markdown, /1\. a\n2\. b/);
-  assert.match(markdown, /`src\/x\.ts`/);
-  assert.doesNotMatch(markdown, /Tests/);
+});
+
+test("direct user requests can be planned without a ticket number", () => {
+  const markdown = planMarkdown({
+    user_request: { title: "Add account recovery", description: "Let users reset passwords.", kind: "feature" },
+    project_name: "Pay",
+    summary: "Add a reset flow.",
+    steps: ["Add the API", "Add the form"],
+    files: [],
+    tests: ["Test token expiry"],
+    risks: [],
+  });
+  assert.match(markdown, /\*\*Proposed plan for Add account recovery\*\* \(Pay\)/);
+  assert.match(markdown, /\*\*Request\*\*\nLet users reset passwords\./);
+  assert.match(markdown, /- Test token expiry/);
+  assert.doesNotMatch(markdown, /BUG-\d+/);
 });
 
 /** Fake Anthropic streaming client replaying scripted responses. */

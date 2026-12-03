@@ -10,6 +10,7 @@ export const TOOL_LABELS: Record<string, string> = {
   get_ticket: "Read ticket",
   propose_plan: "Proposed a fix plan",
   start_fix: "Started fix run",
+  retry_fix: "Retried fix run",
   get_run_status: "Checked run status",
   list_my_runs: "Listed fix runs",
   raise_pull_request: "Prepared pull request approval",

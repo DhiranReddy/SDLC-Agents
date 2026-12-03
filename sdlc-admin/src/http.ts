@@ -7,6 +7,8 @@ export interface RequestOptions {
   headers?: Record<string, string>;
   /** JSON body; use `form` for application/x-www-form-urlencoded. */
   json?: unknown;
+  /** Override the JSON content type for APIs such as Azure DevOps' JSON Patch endpoints. */
+  contentType?: string;
   form?: Record<string, string>;
   timeoutMs?: number;
   fetchImpl?: FetchLike;
@@ -24,14 +26,14 @@ export async function requestJson<T>(service: string, action: string, url: strin
     // Azure DevOps answers an invalid token with HTTP 203 and an HTML sign-in page.
     throw new AppError(401, `${service} rejected the credentials while trying to ${action}; reconnect the account`);
   }
-  return await response.json() as T;
+  return (await response.json()) as T;
 }
 
 export async function send(service: string, url: string, options: RequestOptions = {}): Promise<Response> {
   const headers: Record<string, string> = { Accept: "application/json", "User-Agent": "sdlc-agent", ...options.headers };
   let body: string | undefined;
   if (options.json !== undefined) {
-    headers["Content-Type"] = "application/json";
+    headers["Content-Type"] = options.contentType ?? "application/json";
     body = JSON.stringify(options.json);
   } else if (options.form) {
     headers["Content-Type"] = "application/x-www-form-urlencoded";

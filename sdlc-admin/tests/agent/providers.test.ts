@@ -3,9 +3,9 @@ import test from "node:test";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { runAgent } from "../../src/agent/loop.js";
-import { AnthropicProvider, AzureOpenAIProvider, parseModelId, selectProvider, type FetchLike, type MessageParam } from "../../src/agent/providers/index.js";
+import { AnthropicProvider, AzureOpenAIProvider, CopilotProvider, parseModelId, selectProvider, type FetchLike, type MessageParam } from "../../src/agent/providers/index.js";
 import { azureDeployments, readCompletionStream, toChatMessages, toChatTools } from "../../src/agent/providers/azure-openai.js";
-import { OpenAICompatibleProvider, openAICompatibleModels } from "../../src/agent/providers/openai-compatible.js";
+import { OpenAICompatibleProvider, openAICompatibleConfig, openAICompatibleModels } from "../../src/agent/providers/openai-compatible.js";
 import { chatModels, modelLabel } from "../../src/chat/options.js";
 import { McpToolbox, ok } from "../../src/agent/toolbox.js";
 import { loadSettings, secretsToEnv } from "../../src/config.js";
@@ -34,10 +34,15 @@ function fakeFetch(responses: Array<() => Response>, requests: Array<{ url: stri
 test("model ids select the provider: plain ids are Anthropic, azure:<deployment> is Azure OpenAI", () => {
   assert.deepEqual(parseModelId("claude-opus-5"), { provider: "anthropic", model: "claude-opus-5" });
   assert.deepEqual(parseModelId("azure:gpt-4o"), { provider: "azure_openai", model: "gpt-4o" });
+  assert.deepEqual(parseModelId("copilot:gpt-4.1"), { provider: "copilot", model: "gpt-4.1" });
   assert.ok(selectProvider("claude-opus-5").provider instanceof AnthropicProvider);
   const azure = selectProvider("azure:gpt-4o");
   assert.ok(azure.provider instanceof AzureOpenAIProvider);
   assert.equal(azure.model, "gpt-4o");
+  assert.throws(() => selectProvider("copilot:gpt-4.1"), /Connect GitHub Copilot/);
+  const copilot = selectProvider("copilot:gpt-4.1", { copilotToken: "test-token" });
+  assert.ok(copilot.provider instanceof CopilotProvider);
+  assert.equal(copilot.model, "gpt-4.1");
 });
 
 test("Azure OpenAI is offered only when endpoint, key and deployments are set; yaml lists become csv", () => {
@@ -186,6 +191,35 @@ test("oc:<model> ids select the OpenAI-compatible provider, offered only when ba
   assert.equal(modelLabel("oc:nvidia/nemotron-x", "NVIDIA"), "nemotron-x (NVIDIA)");
   const models = chatModels("oc:nvidia/nemotron-x", ["oc:sneaky"], [], ["nvidia/nemotron-x"]);
   assert.deepEqual(models.map(({ id, is_default, provider }) => [id, is_default, provider]), [["oc:nvidia/nemotron-x", true, "openai_compatible"]]);
+});
+
+test("NVIDIA chat-template flags from config are sent with tool-call requests", async () => {
+  const settings = loadSettings(secretsToEnv({
+    openai_compatible: {
+      name: "NVIDIA",
+      base_url: "https://integrate.api.nvidia.com/v1",
+      api_key: "nvapi-test",
+      models: ["nvidia/nemotron-3-ultra-550b-a55b"],
+      enable_thinking: true,
+      force_nonempty_content: true,
+    },
+  }));
+  const providerConfig = openAICompatibleConfig(settings);
+  assert.deepEqual(providerConfig?.chatTemplateKwargs, { enable_thinking: true, force_nonempty_content: true });
+
+  const requests: Array<{ url: string; body: Record<string, unknown>; headers: Record<string, string> }> = [];
+  const provider = new OpenAICompatibleProvider(
+    providerConfig,
+    fakeFetch([() => new Response(sse([{ choices: [{ index: 0, delta: { content: "Done" }, finish_reason: "stop" }] }]), { status: 200 })], requests),
+  );
+  await provider.stream({
+    model: "nvidia/nemotron-3-ultra-550b-a55b",
+    system: "sys",
+    messages: [{ role: "user", content: "hello" }],
+    tools: [{ name: "get_ticket", description: "Read a ticket", input_schema: { type: "object", properties: { id: { type: "string" } } } }],
+    maxTokens: 100,
+  });
+  assert.deepEqual(requests[0].body.chat_template_kwargs, { enable_thinking: true, force_nonempty_content: true });
 });
 
 test("the OpenAI-compatible provider sends the configured sampling settings with a bearer key and retries rate limits", async () => {

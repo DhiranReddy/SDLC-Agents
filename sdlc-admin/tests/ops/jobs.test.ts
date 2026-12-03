@@ -5,10 +5,11 @@ import Fastify from "fastify";
 import pino from "pino";
 import { pool } from "../../src/db.js";
 import {
-  backoffSeconds, enqueueJob, listJobs, processNextJob, recoverStaleJobs, registerJobHandler, retryDeadJob,
+  backoffSeconds, enqueueJob, listJobs, processNextJob, recoverStaleJobs, registerJobHandler, retryDeadJob, type JobContext,
 } from "../../src/jobs/queue.js";
 import { recoverStuckRuns } from "../../src/jobs/recovery.js";
 import { observability, requestIdOptions } from "../../src/observability/http.js";
+import { activeStatuses, setRunStatus } from "../../src/runs/events.js";
 
 const tag = randomUUID().slice(0, 8);
 const log = pino({ level: "silent" });
@@ -110,6 +111,68 @@ test("jobs abandoned by a stopped worker are requeued, or dead-lettered after th
   await recoverStaleJobs(log, 60);
   assert.equal((await job(retried)).status, "queued");
   assert.equal((await job(exhausted)).status, "dead");
+});
+
+test("a resumed worker cannot overwrite the result of a newer attempt", async () => {
+  const kind = `test_lease_${tag}`;
+  let release = () => {};
+  let entered = () => {};
+  const paused = new Promise<void>((resolve) => { release = resolve; });
+  const started = new Promise<void>((resolve) => { entered = resolve; });
+  let oldContext: JobContext | undefined;
+  registerJobHandler(kind, {
+    run: async (_payload, context) => {
+      if (context.attempt === 1) {
+        oldContext = context;
+        entered();
+        await paused;
+      } else {
+        throw new Error("new attempt failed");
+      }
+    },
+  });
+  const id = await enqueueJob(kind, {}, { maxAttempts: 3 });
+  const first = processNextJob(log, [kind]);
+  try {
+    await started;
+    assert.ok(oldContext);
+    await oldContext.assertLease();
+    await pool.query("UPDATE jobs SET locked_at = now() - interval '1 hour' WHERE id = $1", [id]);
+    await recoverStaleJobs(log, 60);
+    await assert.rejects(oldContext.assertLease(), /no longer owns/);
+    await processNextJob(log, [kind]);
+    assert.equal((await job(id)).status, "queued");
+    release();
+    await first;
+    const saved = await job(id);
+    assert.equal(saved.status, "queued");
+    assert.equal(saved.attempts, 2);
+    assert.equal(saved.last_error, "new attempt failed");
+  } finally {
+    release();
+    await first;
+  }
+});
+
+test("worker run updates require a current lease and cannot revive cancelled runs", async () => {
+  const runId = await run("fixing", 0, 0);
+  const token = randomUUID();
+  const id = Number((await pool.query<{ id: string }>(
+    `INSERT INTO jobs (kind, payload, status, attempts, locked_at, lease_token)
+     VALUES ($1, $2, 'running', 1, now(), $3) RETURNING id`,
+    [hold, JSON.stringify({ run_id: runId }), token],
+  )).rows[0].id);
+  const options = { previousStatuses: activeStatuses, lease: { job_id: id, lease_token: token } };
+  assert.equal(await setRunStatus(runId, "verifying", {}, pool, options), true);
+  assert.equal(await setRunStatus(runId, "cancelled", {}, pool, { previousStatuses: activeStatuses }), true);
+  assert.equal(await setRunStatus(runId, "ready_for_test", {}, pool, options), false);
+  await pool.query("UPDATE agent_runs SET status = 'fixing' WHERE id = $1", [runId]);
+  await pool.query("UPDATE jobs SET locked_at = now() - interval '1 hour' WHERE id = $1", [id]);
+  assert.equal(await setRunStatus(runId, "pushing", {}, pool, options), false);
+  await pool.query("UPDATE jobs SET locked_at = now() WHERE id = $1", [id]);
+  await pool.query("UPDATE jobs SET lease_token = $2 WHERE id = $1", [id, randomUUID()]);
+  assert.equal(await setRunStatus(runId, "pushing", {}, pool, options), false);
+  assert.equal((await pool.query<{ status: string }>("SELECT status FROM agent_runs WHERE id = $1", [runId])).rows[0].status, "fixing");
 });
 
 test("a stale started fix job is abandoned rather than silently retried", async () => {

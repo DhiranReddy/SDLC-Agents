@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { runAgent } from "../../src/agent/loop.js";
 import type { ModelProvider, ModelResponse } from "../../src/agent/providers/index.js";
 import { McpToolbox, ok } from "../../src/agent/toolbox.js";
 import { RunGuard, RunLimitExceeded } from "../../src/runs/guardrails.js";
+import { settings } from "../../src/config.js";
 
 /** A model that never finishes: every reply asks for two more tool calls. */
 function busyProvider(tokensPerCall = 10): ModelProvider & { calls: number } {
@@ -85,6 +87,85 @@ test("the wall-time cap fails the run from shouldStop with a clear reason", asyn
       } }),
       (error: unknown) => error instanceof RunLimitExceeded && error.limit === "wall_time" && /time limit of 30 minutes per run/.test(error.message),
     );
+  } finally {
+    await toolbox.close();
+  }
+});
+
+test("SDK-managed tools preserve successful stop tools and do not execute later writes", async () => {
+  const counter = { runs: 0 };
+  const toolbox = await pingToolbox(counter);
+  try {
+    const messages: Parameters<typeof runAgent>[0]["messages"] = [{ role: "user", content: "go" }];
+    const provider: ModelProvider = {
+      id: "copilot",
+      async stream(turn) {
+        await turn.callTool!("ping", { summary: "done" });
+        const late = await turn.callTool!("ping", {});
+        assert.ok(late.is_error);
+        return { content: [{ type: "text", text: "Submitted." }], stop_reason: "end_turn", usage: { input_tokens: 10, output_tokens: 2 } };
+      },
+    };
+    const result = await runAgent({ system: "s", provider, messages, toolbox, maxSteps: 3, stopTools: ["ping"] });
+    assert.equal(result.stop, "tool");
+    assert.equal(result.stop_tool?.name, "ping");
+    assert.deepEqual(result.stop_tool?.input, { summary: "done" });
+    assert.equal(counter.runs, 1);
+    assert.ok(messages.some((message) => Array.isArray(message.content) && message.content.some((block) => block.type === "tool_result")));
+  } finally {
+    await toolbox.close();
+  }
+});
+
+test("SDK-managed tool limits and cancellation are checked between tools", async () => {
+  const counter = { runs: 0 };
+  const toolbox = await pingToolbox(counter);
+  try {
+    const provider: ModelProvider = {
+      id: "copilot",
+      async stream(turn) {
+        await turn.callTool!("ping", {});
+        assert.equal((await turn.callTool!("ping", {})).is_error, true);
+        return { content: [], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 } };
+      },
+    };
+    const result = await runAgent({ system: "s", provider, messages: [], toolbox, maxSteps: 3, maxToolCalls: 1 });
+    assert.equal(result.stop, "max_tool_calls");
+    assert.equal(counter.runs, 1);
+    await assert.rejects(runAgent({
+      system: "s", provider, messages: [], toolbox, maxSteps: 3,
+      shouldStop: async () => counter.runs > 0,
+    }), /stopped/);
+    assert.equal(counter.runs, 1);
+  } finally {
+    await toolbox.close();
+  }
+});
+
+test("local sandbox tool timeouts cover the run budget and in-flight calls can be aborted", async (t) => {
+  const server = new McpServer({ name: "test", version: "1.0.0" });
+  server.registerTool("run_checks", { description: "A sandbox check" }, async () => ok("passed"));
+  server.registerTool("run_command", { description: "A slow sandbox command" }, async () => {
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    return ok("late result");
+  });
+  const originalCall = Client.prototype.callTool;
+  const timeouts: number[] = [];
+  t.mock.method(Client.prototype, "callTool", async function (this: Client, ...args: Parameters<Client["callTool"]>) {
+    timeouts.push(args[2]?.timeout ?? 0);
+    return originalCall.apply(this, args);
+  });
+  const toolbox = await McpToolbox.connect([server]);
+  try {
+    assert.equal((await toolbox.call("run_checks", {})).is_error, false);
+    assert.ok(timeouts[0] > settings.RUN_MAX_WALL_SECONDS * 1000, "MCP must not cut off checks before the run deadline");
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 20);
+    try {
+      assert.equal((await toolbox.call("run_command", {}, controller.signal)).is_error, true);
+    } finally {
+      clearTimeout(timer);
+    }
   } finally {
     await toolbox.close();
   }

@@ -108,12 +108,16 @@ const csv = (fallback: string[]) =>
     z.array(z.string()),
   );
 
+const optionalBoolean = z.enum(["true", "false"]).transform((value) => value === "true").optional();
+
 // Each setting maps to config/config.yaml as <section>.<key>, e.g. GOOGLE_CLIENT_ID -> google.client_id.
 const settingsSchema = z.object({
   ENVIRONMENT: z.enum(["development", "staging", "production"]).default("development"),
   LOG_LEVEL: z.string().default("info"),
   API_HOST: z.string().default("0.0.0.0"),
   API_PORT: z.coerce.number().int().positive().default(8000),
+  WORKSPACE_PREVIEW_ORIGIN: z.string().optional(),
+  WORKSPACE_PREVIEW_PORT: z.coerce.number().int().min(1024).max(65535).default(8101),
   // Largest request body accepted by most routes; attachment uploads and webhooks have their own larger limits.
   API_BODY_LIMIT_KB: z.coerce.number().int().positive().default(1024),
   CORS_ORIGINS: csv(["http://localhost:3000"]),
@@ -143,6 +147,9 @@ const settingsSchema = z.object({
   GOOGLE_CLIENT_SECRET: z.string().optional(),
   GITHUB_OAUTH_CLIENT_ID: z.string().optional(),
   GITHUB_OAUTH_CLIENT_SECRET: z.string().optional(),
+  GITHUB_APP_ID: z.string().regex(/^[1-9]\d*$/).optional(),
+  GITHUB_APP_SLUG: z.string().regex(/^[a-zA-Z0-9-]+$/).optional(),
+  GITHUB_APP_PRIVATE_KEY: z.string().optional(),
   // Microsoft Entra ID app with the Azure DevOps delegated permission (covers Repos and Boards).
   AZURE_DEVOPS_OAUTH_TENANT_ID: z.string().default("organizations"),
   AZURE_DEVOPS_OAUTH_CLIENT_ID: z.string().optional(),
@@ -172,6 +179,9 @@ const settingsSchema = z.object({
   OPENAI_COMPATIBLE_MODELS: csv([]),
   OPENAI_COMPATIBLE_TEMPERATURE: z.coerce.number().min(0).max(2).optional(),
   OPENAI_COMPATIBLE_TOP_P: z.coerce.number().gt(0).max(1).optional(),
+  // NVIDIA Nemotron's chat-template flags are needed to preserve tool-call output.
+  OPENAI_COMPATIBLE_ENABLE_THINKING: optionalBoolean,
+  OPENAI_COMPATIBLE_FORCE_NONEMPTY_CONTENT: optionalBoolean,
   OPENAI_COMPATIBLE_MAX_OUTPUT_TOKENS: z.coerce.number().int().positive().default(16_384),
 
   // Default model in the chat picker (any chat model id, e.g. `oc:<model>`); defaults to ANTHROPIC_MODEL.
@@ -198,6 +208,8 @@ const settingsSchema = z.object({
   // Shared secrets configured on repository webhooks (GitHub) and service hooks (Azure DevOps).
   WEBHOOKS_GITHUB_SECRET: z.string().optional(),
   WEBHOOKS_AZURE_DEVOPS_SECRET: z.string().optional(),
+  // Jira Cloud webhooks send this value in X-SDLC-Webhook-Secret.
+  WEBHOOKS_JIRA_SECRET: z.string().optional(),
 
   SANDBOX_DRIVER: z.enum(["docker", "fly"]).default("docker"),
   // When the sandbox (Docker) is unreachable: "edit_only" still fixes and pushes the branch, marked as not verified

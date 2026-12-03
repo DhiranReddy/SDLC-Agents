@@ -35,7 +35,7 @@ interface ProviderDefinition {
 const AZURE_DEVOPS_SCOPE = "499b84ac-1321-427f-aa17-267ca6975798/user_impersonation";
 const azureAuthority = () => `https://login.microsoftonline.com/${encodeURIComponent(settings.AZURE_DEVOPS_OAUTH_TENANT_ID)}/oauth2/v2.0`;
 
-export const GITHUB_SCOPE = "repo read:user user:email";
+export const GITHUB_SCOPE = "repo read:user user:email read:org";
 
 /** Where the user can grant this OAuth app access to organization repositories. */
 export function githubManageAccessUrl(): string | null {

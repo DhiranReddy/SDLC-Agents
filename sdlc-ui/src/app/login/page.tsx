@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { ArrowLeft, ArrowRight, Eye, EyeOff, FolderGit2, LockKeyhole, ShieldCheck, Sparkles, TriangleAlert } from "lucide-react";
 import { api, githubLoginUrl, googleLoginUrl, type AuthProviders } from "@/lib/api";
 import { safeRedirectPath } from "@/lib/redirect";
@@ -14,7 +14,7 @@ import { Field, FieldError, FieldGroup, FieldLabel, FieldSeparator } from "@/com
 import { Input } from "@/components/ui/input";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { Spinner } from "@/components/ui/spinner";
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { GitHubMark, GoogleMark } from "../components/brand-marks";
 import { Logo } from "../components/ui";
@@ -50,6 +50,8 @@ export default function LoginPage() {
   const router = useRouter();
   const [mode, setMode] = useState<Mode>("signin");
   const [providers, setProviders] = useState<AuthProviders | null>(null);
+  const [providerLoadError, setProviderLoadError] = useState(false);
+  const [loadingProviders, setLoadingProviders] = useState(true);
   const [redirectTo, setRedirectTo] = useState("/chat");
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -59,14 +61,27 @@ export default function LoginPage() {
   const [error, setError] = useState("");
   const [touched, setTouched] = useState(false);
 
+  const loadProviders = useCallback(async () => {
+    setLoadingProviders(true);
+    setProviderLoadError(false);
+    try {
+      setProviders(await api.providers());
+    } catch {
+      setProviders(null);
+      setProviderLoadError(true);
+    } finally {
+      setLoadingProviders(false);
+    }
+  }, []);
+
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     setMode(params.get("intent") === "signup" ? "signup" : "signin");
     setRedirectTo(safeRedirectPath(params.get("redirect_to")) ?? "/chat");
     const message = params.get("error");
     if (message) setError(humanizeError(message));
-    void api.providers().then(setProviders).catch(() => setProviders({ google: false, github: false, password: true, dev_login: false }));
-  }, []);
+    void loadProviders();
+  }, [loadProviders]);
 
   function switchMode(next: Mode) {
     setMode(next);
@@ -130,13 +145,13 @@ export default function LoginPage() {
         <div className="relative"><Logo /></div>
         <div className="relative max-w-md animate-fade-up">
           <p className="flex items-center gap-2 text-[11px] font-semibold tracking-[0.12em] text-muted-foreground uppercase">
-            <span className="size-1.5 rounded-full bg-brand-accent" /> From ticket to tested branch
+            <span className="size-1.5 rounded-full bg-brand-accent" /> From request to tested branch
           </p>
           <h1 className="mt-5 text-4xl leading-[1.08] font-semibold tracking-[-0.035em] text-balance text-foreground lg:text-[2.75rem]">
             Good work deserves<br />a <span className="text-brand-accent">faster first pass.</span>
           </h1>
           <p className="mt-5 text-[15px] leading-relaxed text-muted-foreground">
-            Connect your repositories and tickets. The agent investigates, makes a focused change on its own branch, and runs your checks — you review and decide what ships.
+            Describe a bug, feature or enhancement. The agent investigates, makes a focused change on its own branch, and runs your checks. Tickets are optional; you decide what ships.
           </p>
           <ul className="mt-9 space-y-5">
             {benefits.map(({ icon: Icon, title, body }) => (
@@ -159,12 +174,12 @@ export default function LoginPage() {
         <div className="w-full max-w-[400px] animate-in fade-in slide-in-from-bottom-2 duration-500">
           <div className="mb-8 md:hidden"><Logo /></div>
 
-          <Tabs value={mode} onValueChange={(value) => switchMode(value as Mode)}>
+          <Tabs value={mode} onValueChange={(value) => switchMode(value as Mode)} className="gap-0">
             <TabsList className="grid h-9! w-full grid-cols-2" aria-label="Choose sign in or create account">
-              <TabsTrigger value="signin">Sign in</TabsTrigger>
-              <TabsTrigger value="signup">Create account</TabsTrigger>
+              <TabsTrigger value="signin" className="text-foreground/70">Sign in</TabsTrigger>
+              <TabsTrigger value="signup" className="text-foreground/70">Create account</TabsTrigger>
             </TabsList>
-          </Tabs>
+            <TabsContent value={mode} className="text-base">
 
           <div className="mt-8">
             <h2 className="text-2xl font-semibold tracking-[-0.025em] text-foreground">{isSignup ? "Create your workspace" : "Welcome back"}</h2>
@@ -175,6 +190,18 @@ export default function LoginPage() {
             <Alert variant="destructive" className="mt-6">
               <TriangleAlert />
               <AlertDescription>{error}</AlertDescription>
+            </Alert>
+          )}
+
+          {providerLoadError && (
+            <Alert variant="destructive" className="mt-6">
+              <TriangleAlert />
+              <AlertDescription className="flex items-center justify-between gap-3">
+                <span>Could not reach the API to load sign-in options. Check that the backend is running.</span>
+                <Button type="button" variant="outline" size="sm" disabled={loadingProviders} onClick={() => void loadProviders()}>
+                  Retry
+                </Button>
+              </AlertDescription>
             </Alert>
           )}
 
@@ -294,6 +321,8 @@ export default function LoginPage() {
               <Link href="/"><ArrowLeft /> Back to product overview</Link>
             </Button>
           </div>
+            </TabsContent>
+          </Tabs>
         </div>
       </div>
     </main>

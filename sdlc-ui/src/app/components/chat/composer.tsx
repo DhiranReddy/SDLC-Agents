@@ -1,7 +1,7 @@
 "use client";
 
 import { forwardRef, useEffect, useId, useMemo, useRef, useState } from "react";
-import { ArrowUp, Check, ChevronDown, Copy, Cpu, FolderKanban, FolderPlus, Globe, Paperclip, Plug, Server, Slash, Square } from "lucide-react";
+import { ArrowUp, Check, ChevronDown, Copy, Cpu, FolderKanban, FolderPlus, Globe, KeyRound, Paperclip, Plug, Server, Slash, Square } from "lucide-react";
 import { toast } from "sonner";
 import type { ChatOptions, Project } from "@/lib/api";
 import { cn } from "@/lib/utils";
@@ -24,6 +24,8 @@ import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
 import { ATTACHMENT_ACCEPT, PendingAttachments, type PendingAttachment } from "./attachments";
 import { findCommand, matchCommands, type SlashAction, type SlashCommand } from "./slash-commands";
 
@@ -39,6 +41,10 @@ interface ComposerProps {
   options: ChatOptions | null;
   model: string;
   onModelChange: (id: string) => void;
+  onConnectClaude: (apiKey: string) => Promise<void>;
+  onDisconnectClaude: () => Promise<void>;
+  onConnectGitHubCopilot: () => Promise<void>;
+  onRefreshModels: () => Promise<void>;
   toolGroups: string[];
   onToolGroupsChange: (ids: string[]) => void;
   /** Enabled external (organisation-added) MCP servers. */
@@ -68,6 +74,9 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
   const [cursor, setCursor] = useState(0);
   const [dismissed, setDismissed] = useState(false);
   const [dragging, setDragging] = useState(false);
+  const [connectClaudeOpen, setConnectClaudeOpen] = useState(false);
+  const [claudeApiKey, setClaudeApiKey] = useState("");
+  const [modelConnectionBusy, setModelConnectionBusy] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const uploading = attachments.some((item) => item.status === "uploading");
   const canSend = (Boolean(value.trim()) || attachments.some((item) => item.status === "ready")) && !uploading && !sending;
@@ -103,6 +112,7 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
   const allGroups = builtInServers.flatMap((server) => server.tool_groups);
   const enabledExternal = externalServers.filter((server) => props.mcpServers.includes(server.id)).length;
   const modelLabel = options?.models.find((item) => item.id === model)?.label ?? "Model";
+  const modelConnections = options?.model_connections;
   const project = projects.find((item) => item.id === projectId);
 
   function choose(command: SlashCommand) {
@@ -113,6 +123,54 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
       onChange(`/${command.name} `);
     } else {
       onSubmit(`/${command.name}`);
+    }
+  }
+
+  async function connectClaude(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!claudeApiKey.trim()) return;
+    setModelConnectionBusy(true);
+    try {
+      await props.onConnectClaude(claudeApiKey.trim());
+      setClaudeApiKey("");
+      setConnectClaudeOpen(false);
+    } catch (reason) {
+      toast.error(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setModelConnectionBusy(false);
+    }
+  }
+
+  async function disconnectClaude() {
+    setModelConnectionBusy(true);
+    try {
+      await props.onDisconnectClaude();
+    } catch (reason) {
+      toast.error(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setModelConnectionBusy(false);
+    }
+  }
+
+  async function connectCopilot() {
+    setModelConnectionBusy(true);
+    try {
+      await props.onConnectGitHubCopilot();
+    } catch (reason) {
+      toast.error(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setModelConnectionBusy(false);
+    }
+  }
+
+  async function refreshModelCatalog() {
+    setModelConnectionBusy(true);
+    try {
+      await props.onRefreshModels();
+    } catch (reason) {
+      toast.error(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setModelConnectionBusy(false);
     }
   }
 
@@ -263,13 +321,13 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
                 <Cpu /> <span className="max-w-24 truncate sm:max-w-32">{modelLabel}</span> <ChevronDown className="opacity-60" />
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="start" className="w-72">
+            <DropdownMenuContent align="start" className="w-80">
               <DropdownMenuLabel className="text-xs text-muted-foreground">Model</DropdownMenuLabel>
               <DropdownMenuRadioGroup value={model} onValueChange={props.onModelChange}>
-                {(["anthropic", "azure_openai", "openai_compatible"] as const).map((provider) => {
+                {(["anthropic", "azure_openai", "openai_compatible", "copilot"] as const).map((provider) => {
                   const group = options?.models.filter((item) => (item.provider ?? (item.id.startsWith("azure:") ? "azure_openai" : item.id.startsWith("oc:") ? "openai_compatible" : "anthropic")) === provider) ?? [];
                   if (!group.length) return null;
-                  const groupLabel = provider === "anthropic" ? "Anthropic" : provider === "azure_openai" ? "Azure OpenAI" : "Other providers";
+                  const groupLabel = provider === "anthropic" ? "Anthropic" : provider === "azure_openai" ? "Azure OpenAI" : provider === "copilot" ? "GitHub Copilot" : "Other providers";
                   return (
                     <div key={provider} role="group" aria-label={groupLabel}>
                       {options!.models.length > group.length && (
@@ -287,20 +345,83 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
                   );
                 })}
               </DropdownMenuRadioGroup>
-              {options && options.models.length < 2 && (
-                <>
-                  <DropdownMenuSeparator />
-                  <p className="px-2 py-1.5 text-xs text-muted-foreground">Admins can offer more models with <code className="font-mono">anthropic.chat_models</code>, <code className="font-mono">azure_openai.deployments</code> or <code className="font-mono">openai_compatible.models</code> in config.</p>
-                </>
+              <DropdownMenuSeparator />
+              <DropdownMenuLabel className="text-xs text-muted-foreground">Connect your models</DropdownMenuLabel>
+              {modelConnections?.anthropic.connected ? (
+                <div className="flex items-center justify-between gap-2 px-2 py-1.5">
+                  <span className="min-w-0 text-xs text-muted-foreground">Claude API · {modelConnections.anthropic.model_count} models</span>
+                  <DropdownMenuItem disabled={modelConnectionBusy} onSelect={(event) => { event.preventDefault(); void disconnectClaude(); }} className="h-7 px-2 text-xs">
+                    Disconnect
+                  </DropdownMenuItem>
+                </div>
+              ) : (
+                <DropdownMenuItem onSelect={(event) => { event.preventDefault(); setConnectClaudeOpen(true); }}>
+                  <KeyRound /> Connect Claude API key
+                </DropdownMenuItem>
               )}
+              {modelConnections?.github_copilot.connected ? (
+                <div className="px-2 py-1.5">
+                  <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                    <span className="min-w-0 truncate">GitHub Copilot · {modelConnections.github_copilot.account_name ?? "connected"}</span>
+                    <Button type="button" variant="ghost" size="xs" disabled={modelConnectionBusy} onClick={() => void refreshModelCatalog()}>
+                      {modelConnectionBusy ? <Spinner /> : "Refresh"}
+                    </Button>
+                  </div>
+                  {modelConnections.github_copilot.error && <p className="pt-1 text-[11px] text-destructive">{modelConnections.github_copilot.error}</p>}
+                  {!modelConnections.github_copilot.error && <p className="pt-1 text-[11px]">{modelConnections.github_copilot.model_count} available models</p>}
+                </div>
+              ) : (
+                <DropdownMenuItem disabled={modelConnectionBusy} onSelect={(event) => { event.preventDefault(); void connectCopilot(); }}>
+                  {modelConnectionBusy ? <Spinner /> : <Plug />} Connect GitHub Copilot
+                </DropdownMenuItem>
+              )}
+              {!modelConnections && <p className="px-2 py-1.5 text-xs text-muted-foreground">Loading your provider connections…</p>}
+              <p className="px-2 py-1.5 text-[11px] text-muted-foreground">
+                Claude API usage is billed separately; Claude.ai Pro/Max plans do not include API access.
+              </p>
             </DropdownMenuContent>
           </DropdownMenu>
+          <Dialog open={connectClaudeOpen} onOpenChange={(open) => { setConnectClaudeOpen(open); if (!open) setClaudeApiKey(""); }}>
+            <DialogContent>
+              <form onSubmit={(event) => void connectClaude(event)}>
+                <DialogHeader>
+                  <DialogTitle>Connect your Claude API account</DialogTitle>
+                  <DialogDescription>
+                    Use an Anthropic API key. Model usage is billed to your Anthropic API account, not a Claude.ai Pro or Max subscription.
+                  </DialogDescription>
+                </DialogHeader>
+                <div className="space-y-2 py-4">
+                  <label htmlFor="anthropic-api-key" className="text-sm font-medium">Anthropic API key</label>
+                  <Input
+                    id="anthropic-api-key"
+                    type="password"
+                    autoComplete="new-password"
+                    value={claudeApiKey}
+                    onChange={(event) => setClaudeApiKey(event.target.value)}
+                    placeholder="sk-ant-…"
+                    maxLength={512}
+                    required
+                  />
+                  <a className="text-xs text-muted-foreground underline underline-offset-4" href="https://console.anthropic.com/settings/keys" target="_blank" rel="noreferrer">
+                    Create an API key in Anthropic Console
+                  </a>
+                </div>
+                <DialogFooter>
+                  <Button type="button" variant="outline" disabled={modelConnectionBusy} onClick={() => setConnectClaudeOpen(false)}>Cancel</Button>
+                  <Button type="submit" disabled={!claudeApiKey.trim() || modelConnectionBusy}>
+                    {modelConnectionBusy && <Spinner />} Connect and load models
+                  </Button>
+                </DialogFooter>
+              </form>
+            </DialogContent>
+          </Dialog>
 
           <Popover open={openMenu === "tools"} onOpenChange={(open) => onOpenMenuChange(open ? "tools" : null)}>
             <PopoverTrigger asChild>
-              <Button type="button" variant="ghost" size="sm" className={chip} aria-label={`Tools: ${toolGroups.length + enabledExternal} of ${allGroups.length + externalServers.length} enabled`}>
-                <Plug /> <span className="hidden sm:inline">Tools</span>
+              <Button type="button" variant="ghost" size="sm" className={chip}>
+                <Plug /> <span className="hidden sm:inline">Tools</span><span className="sr-only sm:hidden">Tools</span>{" "}
                 <span className="rounded-full bg-muted px-1.5 text-[10px] tabular-nums">{toolGroups.length + enabledExternal}/{allGroups.length + externalServers.length || "–"}</span>
+                <span className="sr-only"> enabled</span>
               </Button>
             </PopoverTrigger>
             <PopoverContent align="start" className="max-h-[min(36rem,var(--radix-popover-content-available-height))] w-80 overflow-y-auto p-0">
