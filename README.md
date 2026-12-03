@@ -467,8 +467,8 @@ and `Strict-Transport-Security` outside development, including the streaming (SS
 
 **Observability.** Every request gets a request id: a sane incoming `X-Request-Id` (letters, digits, `._:-`, up to
 128 chars) is reused, otherwise one is generated. It is echoed in the `X-Request-Id` response header, appears as
-`request_id` on every request log line, is stored on jobs the request enqueues (`jobs.request_id`) and is attached
-to the worker's log lines for those jobs (with `job_id`, `kind`, `attempt`). `GET /metrics` serves Prometheus text
+`requestId` on every shared-logger request line, is stored on jobs the request enqueues (`jobs.request_id`) and is attached
+to the worker's log lines for those jobs (with `jobId`, `kind`, `attempt`). `GET /metrics` serves Prometheus text
 format (no client library): `http_requests_total` / `http_request_duration_seconds` by method, route and status,
 `sdlc_fix_runs_started_total`, `sdlc_fix_runs_finished_total{status}`, `sdlc_fix_run_duration_seconds`,
 `sdlc_fix_runs_recovered_total`, `sdlc_fix_runs_active`, `sdlc_model_tokens_total{provider,direction}`,
@@ -477,8 +477,16 @@ format (no client library): `http_requests_total` / `http_request_duration_secon
 depth and active runs are read from the database at scrape time; the other counters are per process, so a standalone
 worker serves its own `/metrics` when `metrics.worker_port` is set. Set `metrics.token` and scrape with
 `Authorization: Bearer <token>`; without a token `/metrics` and `/ops/*` are open outside production and return 404
-in production. OpenTelemetry is not bundled (it would add dependencies): `src/observability/tracing.ts` exposes
-`setTracer()`, and jobs and model calls already run inside `withSpan()`, so an OTel adapter can be plugged in later.
+in production. API and standalone workers use the same secret-sanitized Pino JSON logger. Browser failures are
+reported to authenticated `POST /client-errors`, and API failures include a safe `code` and `request_id` support
+reference. Successful preflight/health/metrics requests remain in metrics but do not flood logs. HTTP acceptance
+and `job.finished` are not run success: use `run.finished` and its `outcome`.
+
+Optional OpenTelemetry OTLP/HTTP tracing links incoming W3C trace context, queued jobs, provider requests and
+model spans. Set `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` to enable it; leave it unset for stdout logs/metrics only.
+See [production logging and tracing](sdlc-admin/README.md#production-logging-and-tracing) for configuration,
+central collection, example logs and debugging guidance. Collector storage, access controls and alerts must be
+configured in your deployment; no external monitoring service is provisioned automatically.
 
 **Worker resilience.** Jobs get `job.max_attempts` attempts (default 3) with exponential backoff
 (`job.backoff_base_seconds` × 2^(attempt−1), capped at `job.backoff_max_seconds`). A job that fails its last attempt

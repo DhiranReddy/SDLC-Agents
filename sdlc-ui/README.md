@@ -22,6 +22,35 @@ In one line: **sign in → choose team → onboard a repo → describe a bug, fe
 | Security   | Strict Content-Security-Policy and security headers from `next.config.mjs`; `connect-src` limited to the API origin                                                                                                                               |
 | Tests      | **Vitest** + Testing Library for units, **Playwright** for end-to-end                                                                                                                                                                             |
 
+## Production error reporting
+
+The root layout mounts browser `error` / `unhandledrejection` listeners; route and
+root error boundaries also report and display a stable support reference.
+`ApiError` preserves `status` and adds optional `requestId` / `code`; its message
+includes a validated support reference when present, so existing toast and inline
+error handlers show it automatically. API error envelopes prefer `request_id`
+from the body, falling back to the exposed `x-request-id` header. Legacy errors
+without a reference keep their original message.
+
+`src/lib/client-errors.ts` sends only authenticated, best-effort
+`POST /client-errors` requests with bearer auth, omitted cookies, no redirects,
+no refresh/retries and a five-second timeout. Arbitrary error messages and rejected
+objects are **not transmitted**: only an allowlisted error category, optional
+Next.js built-asset stack locations, a pathname with dynamic/unknown segments
+redacted (never query/hash), a generated UUID and validated API correlation fields
+are sent. No prompts, payloads, user/team fields, tokens or cookies go in the body.
+Aborts/stale-context work and normal HTTP401 errors are ignored. Reports are
+deduplicated across browser/boundary events for one minute and capped at five
+attempts per minute per tab, including failures; there is no persistent queue.
+Failures produce only a fixed sanitized warning and never prevent recovery.
+
+The API must accept the documented client-error schema and return
+`202 { error_id, request_id }`, deriving identity/team/release and re-sanitizing
+and rate-limiting server-side. CORS must expose `x-request-id`. The UUID remains
+visible when delivery fails or the user is signed out; it does not prove that a
+server record exists. Reporting is intentionally conservative: private error
+details and non-built-asset frames are unavailable to production diagnostics.
+
 ## Pages
 
 | Route                                                  | Who                                 | What it does                                                                                                                                                                                                               |

@@ -36,7 +36,7 @@ In one line: **REST + SSE API → chat agent with platform tools → background 
 | `src/runs/`                                           | Fix run service, pipeline, workspace (host clone + sandbox), events, guardrails                                       |
 | `src/sandbox/`                                        | `SandboxDriver` interface, Docker driver, Fly Machines stub                                                           |
 | `src/notifications/`, `src/mail/`                     | Slack / Teams / Outlook / Gmail senders and transactional mail                                                        |
-| `src/jobs/`, `src/maintenance/`, `src/observability/` | Queue, recovery, retention sweeps, request ids, Prometheus metrics, tracing hook                                      |
+| `src/jobs/`, `src/maintenance/`, `src/observability/` | Queue, recovery, retention sweeps, safe structured logging, Prometheus metrics and optional OTLP tracing             |
 | `migrations/`                                         | Numbered schema migrations, including lifecycle release and health evidence                                           |
 | `tests/`                                              | node:test suites mirroring `src/`                                                                                     |
 
@@ -530,9 +530,92 @@ To change the schema add a new `migrations/NNNN_name.sql`; never edit one that h
 - **Secrets:** AES-256-GCM with a key ring; `npm run rotate-keys` re-encrypts after rotation; the key can come from Azure Key Vault.
 - **Guardrails:** per-run token, time and tool-call caps; daily runs per user; a monthly token budget per team (HTTP 402 when used up).
 - **Security headers:** `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, strict CSP, HSTS outside development, request body limits, strict CORS in production.
-- **Observability:** request ids end to end (`X-Request-Id`, logs, jobs); Prometheus metrics for HTTP, runs, model tokens, chat turns, queue depth and jobs; a `withSpan()` hook for OpenTelemetry.
+- **Observability:** shared redacted Pino logging, request/error references end to end, bounded authenticated browser reports, Prometheus metrics and optional OpenTelemetry OTLP/HTTP traces across requests, jobs, providers and models.
 - **Resilience:** job heartbeats and leases, retained attempt history, stale-job recovery, guarded team recovery UI, and confirmed contextual retries. `/ops/jobs` retry never replays a fix job.
 - **Retention:** expired tokens, sessions, OAuth states, unsent attachments, old run events/review snapshots and finished jobs are purged by the maintenance pass. Job history cascades when its job is removed.
+
+## Production logging and tracing
+
+After updating, run `npm install` from the repository root and restart API/worker processes. Migration
+`0031_job_trace_context.sql` adds the nullable job trace carrier without deleting records. Migrate before
+starting the updated workers (`npm run migrate --workspace sdlc-admin`); the API also migrates on startup.
+No database reset is required.
+
+JSON severity is a lowercase name, not a number: `"level":"trace"`, `"debug"`, `"info"`, `"warn"`,
+`"error"` or `"fatal"`. These retain Pino's normal filtering order (10, 20, 30, 40, 50, 60 internally);
+numeric levels are not emitted.
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `LOG_LEVEL` | `info` | `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent`; use debug temporarily while investigating |
+| `APP_RELEASE` | `GIT_SHA`, then package version | Explicit deployed release identifier; set on API and workers |
+| `GIT_SHA` | unset | Deployment-injected commit SHA when `APP_RELEASE` is not set |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | unset | Full OTLP/HTTP **JSON** traces endpoint, e.g. `https://collector.example.net/v1/traces`; unset disables export |
+| `OTEL_EXPORTER_OTLP_HEADERS` | unset | Secret-store-injected comma-separated `name=value` headers; percent-encode values when needed |
+| `OTEL_TRACE_SAMPLE_RATE` | `1` | Parent-based trace sampling ratio from 0 to 1; incoming parent decisions are respected |
+
+Use HTTPS outside development (loopback collectors may use HTTP). Collector URLs must not contain credentials,
+query strings or fragments; use the headers setting for authentication. Standard `OTEL_TRACES_SAMPLER` and
+`OTEL_TRACES_SAMPLER_ARG` environment overrides take precedence over the sampling-ratio setting. Explicit HTTP,
+job, provider and model spans are exported; automatic request/body instrumentation is intentionally not installed.
+Telemetry export failure is logged without collector credentials and does not change application results.
+Every line has `service`, `component`, `environment`, `release` and `event`; embedded workers use
+`service: api`, `component: worker`. Unclassified legacy messages use `event: application.log`.
+Operational JSON uses camelCase context (`requestId`, `userId`, `durationMs`); API bodies and database
+columns retain their existing snake_case names (`request_id`, `error_id`). HTTP `path` is the matched route
+template, never raw query parameters.
+
+The application always emits JSON, including locally. For a human-readable **viewer only**, run from the root:
+
+```powershell
+npm run dev --workspace sdlc-admin | .\node_modules\.bin\pino-pretty.cmd --singleLine
+```
+
+**Finding a live failure.** Ask for the reference shown by the UI. Search `requestId` (API failures) or
+`errorId` (`client.error.reported` browser failures); the latter may include `relatedRequestId`.
+Follow `jobId` / `runId`, and `traceId` / `spanId` when tracing is enabled. Authenticated logs add opaque
+`userId` / `teamId`; trusted identity is never taken from the browser report. Failure events include stable
+`errorCode`, `retryable` and an operator `action` where known. Expected validation/401 responses are not
+server ERRORs. Successful OPTIONS, health and metrics calls are quiet but still counted.
+
+Illustrative JSON excerpts (real lines also include timestamp, service, environment and release):
+
+```json
+{"level":"info","event":"http.completed","requestId":"req-123","path":"/runs","statusCode":202,"outcome":"success","durationMs":42}
+{"level":"error","event":"run.failed","requestId":"req-123","jobId":17,"runId":"run-456","errorCode":"SCM_AUTH_FAILED","retryable":false,"action":"Reconnect the source-control account and verify repository permissions."}
+{"level":"info","event":"run.finished","requestId":"req-123","runId":"run-456","outcome":"failed"}
+{"level":"info","event":"job.finished","requestId":"req-123","jobId":17,"outcome":"done","msg":"Worker finished the job; check the run outcome separately"}
+```
+
+An accepted HTTP request or completed queue handler does **not** mean the business workflow succeeded.
+`run.finished` records actual execution outcomes, including `prepared`, `failed`, `cancelled` and `ready_for_test`.
+A `prepared` result is waiting for review/publishing, not a merged pull request. Inspect separate delivery/review
+state for publishing and approval.
+
+**Central collection.** Collect JSON stdout from both API and worker containers/processes using the host's log
+agent (for example Azure Monitor/Container Apps logs or an OpenTelemetry Collector feeding your chosen store).
+Retain JSON fields for searching; group by environment, service and release, and join on request/job/run/trace
+IDs. Configure the traces endpoint to the same deployment's collector. This application does not provision a
+central store, collector, dashboard or alert subscription. If no host collection is configured, logs remain stdout
+and are not durable across restarts.
+
+Give operator logs restricted operational access, not team-member access; team audit history is separate. Apply
+your organization's retention policy (for example 14-30 days searchable with restricted archival), encryption
+and deletion controls in the collector/store. Alert on sustained HTTP 5xx, `run.failed`, `job.dead_lettered`,
+repeated `job.lease_lost` and `telemetry.export.failed`; use metrics for rates/thresholds rather than alerting on
+every failed login. Size alert thresholds and sample rates for your traffic.
+
+Migration and key-rotation commands also use the shared structured logger. The uncaught-exception monitor
+records a final sanitized fatal event without suppressing Node's normal crash/exit behavior. Native runtime,
+third-party subprocess and reverse-proxy stderr are outside Pino's redaction boundary; secure and filter those
+streams at collection as well.
+
+Headers, bodies, prompts, diffs and command output are not intentional operational log payloads. URLs lose
+query strings/fragments, credentials and known invite/reset token segments are masked, and nested secrets,
+error causes and child-logger bindings are sanitized before output. Do not add raw application content to logs:
+redaction is defense in depth, not permission to log private data. Browser reports have strict field/size limits,
+deduplication and client/server rate limits; browser-originated severity/content is untrusted. They are WARN
+events, not proof of a server failure. Source maps and external crash-reporting vendors are not uploaded.
 
 ## Testing
 
