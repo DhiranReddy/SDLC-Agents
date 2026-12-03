@@ -239,7 +239,8 @@ export async function refreshDeliveryAction(user: AuthenticatedUser, projectId: 
   const status = run.status === "completed" ? "completed" : run.status === "in_progress" ? "in_progress" : "queued";
   await inTransaction(async (db) => {
     const updated = await db.query(
-      `UPDATE delivery_actions SET status = $2, provider_run_id = $3, provider_url = $4, conclusion = $5, error = NULL, updated_at = now()
+      `UPDATE delivery_actions SET status = $2, provider_run_id = $3, provider_url = $4, conclusion = $5, error = NULL, updated_at = now(),
+       completed_at = CASE WHEN $2 = 'completed' THEN COALESCE(completed_at, now()) ELSE completed_at END
        WHERE id = $1 AND status NOT IN ('completed','cancelled') AND NOT (status = 'in_progress' AND $2 = 'queued') RETURNING id`,
       [row.id, status, runId, `${row.repository_url}/actions/runs/${runId}`, run.conclusion],
     );

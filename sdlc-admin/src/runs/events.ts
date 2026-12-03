@@ -35,6 +35,7 @@ export async function setRunStatus(
   const sets = ["status = $2", ...entries.map(([key], index) => `${key} = $${index + 3}`)];
   if (status !== "queued" && !("started_at" in fields)) sets.push("started_at = COALESCE(started_at, now())");
   if (finishedStatuses.includes(status) && !("finished_at" in fields)) sets.push("finished_at = COALESCE(finished_at, now())");
+  if (status === "merged" && !("merged_at" in fields)) sets.push("merged_at = COALESCE(merged_at, now())");
   const values: unknown[] = [runId, status, ...entries.map(([, value]) => (value !== null && typeof value === "object" && !(value instanceof Date) ? JSON.stringify(value) : value))];
   const conditions = ["id = $1"];
   if (options.previousStatuses) {

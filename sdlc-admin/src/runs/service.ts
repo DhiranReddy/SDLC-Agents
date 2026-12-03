@@ -7,7 +7,7 @@ import { enqueueJob } from "../jobs/queue.js";
 import { hasRole, pullRequestRoles, pushRoles, type AuthenticatedUser } from "../models.js";
 import { notifyRun } from "../notifications/service.js";
 import { observeRunStarted } from "../observability/runs.js";
-import { assertProjectRole, loadProject, scmClientFor } from "../projects.js";
+import { assertProjectRole, defaultPolicy, loadProject, scmClientFor } from "../projects.js";
 import {
   createUserRequestDetails,
   ticketFingerprint,
@@ -35,6 +35,7 @@ interface StartFixBase {
   project_id: string;
   expected_ticket_fingerprint?: string;
   automation_claim?: { proposal_id: string; claim_id: string; content_hash: string };
+  incident_claim?: { proposal_id: string; claim_token: string };
   model?: string;
   chat_session_id?: string | null;
   instructions?: string | null;
@@ -113,6 +114,25 @@ export async function startFix(user: AuthenticatedUser, input: StartFixInput) {
       );
       if (!currentClaim.rowCount) throw conflict("This approval claim is no longer active; refresh and review the proposal again");
     }
+    if (input.incident_claim) {
+      if (!input.user_request) throw conflict("Incident approval requires a direct user request");
+      const current = await client.query<{ policy: Parameters<typeof defaultPolicy>[0]; role: AuthenticatedUser["role"] }>(
+        `SELECT p.policy, m.role FROM monitoring_proposals mp
+         JOIN projects p ON p.id = mp.project_id AND p.org_id = mp.org_id
+         JOIN monitoring_config c ON c.project_id = p.id AND c.org_id = p.org_id AND c.enabled
+         JOIN users u ON u.id = $4 AND u.is_active AND u.org_id = mp.org_id
+         JOIN team_memberships m ON m.user_id = u.id AND m.org_id = mp.org_id AND m.is_active
+         JOIN auth_sessions s ON s.id = $6 AND s.user_id = u.id AND s.revoked_at IS NULL AND s.expires_at > now()
+         WHERE mp.id = $1 AND mp.org_id = $2 AND mp.project_id = $3 AND mp.approved_by_id = $4
+           AND mp.status = 'approving' AND mp.approval_claim_id = $5
+         FOR UPDATE OF mp, p, c, u, m, s`,
+        [input.incident_claim.proposal_id, user.org_id, project.id, user.id, input.incident_claim.claim_token, user.session_id],
+      );
+      if (!current.rows[0]) throw conflict("This incident approval claim is no longer active");
+      if (!hasRole(current.rows[0].role, defaultPolicy(current.rows[0].policy).start_roles)) {
+        throw forbidden("Your current role is not allowed to start runs for this project");
+      }
+    }
     const run = await client.query<{ id: string }>(
       `INSERT INTO agent_runs (org_id, project_id, ticket_id, chat_session_id, requested_by_id, ticket_snapshot, instructions, base_branch, model_id, review_target)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id`,
@@ -153,6 +173,18 @@ export async function startFix(user: AuthenticatedUser, input: StartFixInput) {
         project_id: project.id,
         ticket_id: workItem.details.ticket_id,
         run_id: id,
+      }, client);
+    }
+    if (input.incident_claim) {
+      const started = await client.query(
+        `UPDATE monitoring_proposals SET status = 'started', run_id = $2, approval_claim_id = NULL
+         WHERE id = $1 AND org_id = $3 AND project_id = $4 AND approved_by_id = $5
+           AND status = 'approving' AND approval_claim_id = $6`,
+        [input.incident_claim.proposal_id, id, user.org_id, project.id, user.id, input.incident_claim.claim_token],
+      );
+      if (!started.rowCount) throw conflict("The incident claim changed before the run could be committed");
+      await audit(user.org_id, user.email, "monitoring.proposal_started", {
+        proposal_id: input.incident_claim.proposal_id, project_id: project.id, run_id: id,
       }, client);
     }
     return id;
