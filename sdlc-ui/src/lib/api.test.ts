@@ -88,6 +88,22 @@ describe("session expiry", () => {
     expect(navigate).not.toHaveBeenCalled();
   });
 
+  it("uses a refreshed token from another tab without starting another refresh", async () => {
+    const { api } = await load();
+    window.localStorage.setItem("sdlc.access_token", "old");
+    let resolve!: (response: Response) => void;
+    const fetchMock = vi.fn()
+      .mockImplementationOnce(() => new Promise<Response>((done) => { resolve = done; }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ items: [] })));
+    vi.stubGlobal("fetch", fetchMock);
+    const pending = api.runs();
+    window.localStorage.setItem("sdlc.access_token", "refreshed");
+    resolve(unauthorized());
+    await expect(pending).resolves.toEqual({ items: [] });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(new Headers(fetchMock.mock.calls[1][1].headers).get("Authorization")).toBe("Bearer refreshed");
+  });
+
   it("clears the session and redirects to login once when parallel requests 401 and refresh fails", async () => {
     const { api, navigate, toastError } = await load();
     window.history.replaceState(null, "", "/runs/abc?tab=logs");
@@ -111,5 +127,71 @@ describe("session expiry", () => {
     await expect(api.signIn({ email: "a@b.c", password: "nope" })).rejects.toThrow();
     await expect(api.logout()).rejects.toThrow();
     expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it("rejects an old account's successful response after another account signs in", async () => {
+    const { api } = await load();
+    window.localStorage.setItem("sdlc.access_token", "account-a");
+    let resolve!: (response: Response) => void;
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((done) => { resolve = done; })));
+    const pending = api.runs();
+    window.localStorage.setItem("sdlc.access_token", "account-b");
+    window.localStorage.setItem("sdlc.auth_context", "account-b");
+    resolve(new Response(JSON.stringify({ items: ["private"] })));
+    await expect(pending).rejects.toThrow("account or team changed");
+  });
+
+  it("does not overwrite a new account with a delayed refresh or retry its old request", async () => {
+    const { api, navigate } = await load();
+    window.localStorage.setItem("sdlc.access_token", "account-a");
+    let resolve!: (response: Response) => void;
+    const fetchMock = vi.fn().mockResolvedValueOnce(unauthorized())
+      .mockImplementationOnce(() => new Promise<Response>((done) => { resolve = done; }));
+    vi.stubGlobal("fetch", fetchMock);
+    const pending = api.runs();
+    await vi.waitFor(() => expect(resolve).toBeTypeOf("function"));
+    window.localStorage.setItem("sdlc.access_token", "account-b");
+    window.localStorage.setItem("sdlc.auth_context", "account-b");
+    resolve(new Response(JSON.stringify({ access_token: "refreshed-a" })));
+    await expect(pending).rejects.toThrow("account or team changed");
+    expect(window.localStorage.getItem("sdlc.access_token")).toBe("account-b");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it("invalidates only team changes for the same authentication session", async () => {
+    const { api, subscribeContextChange } = await load();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      id: "user", org: { id: "team" }, session: { id: "session-a" },
+    }))));
+    await api.me();
+    const changed = vi.fn();
+    const unsubscribe = subscribeContextChange(changed);
+    window.dispatchEvent(new StorageEvent("storage", { key: "sdlc.team_change", newValue: JSON.stringify({ sessionId: "session-b" }) }));
+    expect(changed).not.toHaveBeenCalled();
+    window.dispatchEvent(new StorageEvent("storage", { key: "sdlc.team_change", newValue: JSON.stringify({ sessionId: "session-a" }) }));
+    expect(changed).toHaveBeenCalledTimes(1);
+    unsubscribe();
+  });
+
+  it("allows parallel initial profile loads after a previous team switch", async () => {
+    const { api } = await load();
+    window.localStorage.setItem("sdlc.team_change", JSON.stringify({ sessionId: "session-a", nonce: "previous-switch" }));
+    const profile = { id: "user", org: { id: "team" }, session: { id: "session-a" } };
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(profile))));
+    await expect(Promise.all([api.me(), api.me()])).resolves.toEqual([profile, profile]);
+  });
+
+  it("stops an old stream without delivering later events when the account changes", async () => {
+    const { readEvents, publishAccountChange } = await load();
+    let controller!: ReadableStreamDefaultController<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>({ start(c) { controller = c; } });
+    const onEvent = vi.fn();
+    const pending = readEvents(new Response(body), onEvent, new AbortController().signal);
+    controller.enqueue(new TextEncoder().encode('event: progress\ndata: {"id":1}\n\n'));
+    await vi.waitFor(() => expect(onEvent).toHaveBeenCalledTimes(1));
+    publishAccountChange();
+    await expect(pending).rejects.toThrow("account or team changed");
+    expect(onEvent).toHaveBeenCalledTimes(1);
   });
 });

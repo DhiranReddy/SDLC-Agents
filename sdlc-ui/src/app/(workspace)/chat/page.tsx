@@ -113,6 +113,7 @@ export default function ChatPage() {
   const sessionRef = useRef<ChatSession | null>(null);
   const replyAbort = useRef<AbortController | null>(null);
   const sessionsRequest = useRef(0);
+  const sessionRequest = useRef(0);
   const searchRef = useRef(search);
   searchRef.current = search;
   sessionRef.current = session;
@@ -178,7 +179,9 @@ export default function ChatPage() {
   }, [search, loadSessions]);
 
   const openSession = useCallback(async (next: ChatSession) => {
+    const request = ++sessionRequest.current;
     if (sessionRef.current?.id !== next.id) resetTurnState();
+    sessionRef.current = next;
     setSession(next);
     setProjectId(next.project_id);
     projectDirty.current = false;
@@ -189,11 +192,12 @@ export default function ChatPage() {
     setLoadingSession(true);
     window.history.replaceState(null, "", `/chat?c=${next.id}`);
     try {
-      setMessages((await api.chatMessages(next.id)).items);
+      const result = await api.chatMessages(next.id);
+      if (request === sessionRequest.current) setMessages((current) => mergeMessages(current, result.items));
     } catch (reason) {
-      setError(errorText(reason));
+      if (request === sessionRequest.current) setError(errorText(reason));
     } finally {
-      setLoadingSession(false);
+      if (request === sessionRequest.current) setLoadingSession(false);
     }
   }, [resetTurnState]);
 
@@ -208,6 +212,9 @@ export default function ChatPage() {
   }, [openSession]);
 
   const newChat = useCallback(() => {
+    sessionRequest.current++;
+    sessionRef.current = null;
+    setLoadingSession(false);
     resetTurnState();
     setSession(null);
     setMessages([]);
@@ -257,6 +264,7 @@ export default function ChatPage() {
   }
 
   async function addFiles(files: File[]) {
+    if (sessionRef.current?.is_read_only) return;
     const accepted: File[] = [];
     for (const file of files) {
       const problem = attachmentProblem(file);
@@ -297,6 +305,7 @@ export default function ChatPage() {
   }
 
   function removeAttachment(key: string) {
+    if (sessionRef.current?.is_read_only) return;
     const item = attachmentsRef.current.find((current) => current.key === key);
     if (!item) return;
     if (item.preview) URL.revokeObjectURL(item.preview);
@@ -312,6 +321,7 @@ export default function ChatPage() {
   }
 
   async function submit(raw: string, { verbatim = false }: { verbatim?: boolean } = {}) {
+    if (sessionRef.current?.is_read_only) return;
     const ready = attachmentsRef.current.filter((item) => item.status === "ready" && item.id);
     if (sending || (!raw.trim() && !ready.length)) return;
     if (attachmentsRef.current.some((item) => item.status === "uploading")) return;
@@ -430,7 +440,7 @@ export default function ChatPage() {
   }
 
   async function decidePlan(message: ChatMessage, decision: "approve" | "reject", note?: string) {
-    if (!session) return;
+    if (!session || session.is_read_only) return;
     try {
       const updated = await api.decidePlan(session.id, message.id, decision, note);
       setMessages((current) => mergeMessages(current, [updated]));
@@ -444,6 +454,7 @@ export default function ChatPage() {
   }
 
   async function deleteSession(target: ChatSession) {
+    if (target.is_read_only) return;
     try {
       await api.deleteChatSession(target.id);
       setSessions((current) => current.filter((item) => item.id !== target.id));
@@ -455,6 +466,7 @@ export default function ChatPage() {
   }
 
   async function togglePin(target: ChatSession) {
+    if (target.is_read_only) return;
     setPinningId(target.id);
     try {
       const updated = await api.pinChatSession(target.id, !target.is_pinned);
@@ -484,7 +496,7 @@ export default function ChatPage() {
   const liveReply = live && live.sessionId === session?.id
     && !(live.userId !== null && messages.some((message) => message.role === "assistant" && message.kind !== "plan" && message.id > live.userId!))
     ? live : null;
-  const conversation = messages.length > 0 || events.length > 0 || sending || loadingSession;
+  const conversation = Boolean(session) || messages.length > 0 || events.length > 0 || sending || loadingSession;
   const lastUserMessage = [...messages].reverse().find((message) => message.role === "user")?.content;
   const firstName = (user.name ?? user.email).split(/[\s@]/)[0];
 
@@ -567,7 +579,7 @@ export default function ChatPage() {
                     </span>
                   </button>
                   {item.is_pinned && <Pin aria-label="Pinned" className="size-3.5 shrink-0 text-muted-foreground" />}
-                  <DropdownMenu>
+                  {!item.is_read_only && <DropdownMenu>
                     <DropdownMenuTrigger asChild>
                       <Button variant="ghost" size="icon-xs" className="mr-1.5 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100" aria-label={`Options for ${sessionTitle(item)}`}><Ellipsis /></Button>
                     </DropdownMenuTrigger>
@@ -577,7 +589,7 @@ export default function ChatPage() {
                       </DropdownMenuItem>
                       <DropdownMenuItem variant="destructive" onSelect={() => setPendingDelete(item)}><Trash2 /> Delete</DropdownMenuItem>
                     </DropdownMenuContent>
-                  </DropdownMenu>
+                  </DropdownMenu>}
                 </div>
               );
             })}
@@ -628,7 +640,7 @@ export default function ChatPage() {
                   <div key={message.id} className="flex gap-3">
                     <LogoMark size={30} className="mt-0.5 rounded-lg" />
                     <div className="min-w-0 flex-1">
-                      <PlanCard message={message} disabled={sending} onDecide={(decision, note) => decidePlan(message, decision, note)} />
+                      <PlanCard message={message} disabled={sending || session?.is_read_only} onDecide={(decision, note) => decidePlan(message, decision, note)} />
                     </div>
                   </div>
                 ) : (
@@ -661,7 +673,7 @@ export default function ChatPage() {
 
             <div className="bg-gradient-to-t from-background via-background to-background/0 px-5 pt-2 pb-4 md:px-8">
               <div className="mx-auto w-full max-w-3xl">
-                {composer("docked")}
+                {session?.is_read_only ? <p role="status" className="text-center text-sm text-muted-foreground">This conversation is read-only because it belongs to another team member.</p> : composer("docked")}
                 <p className="mt-2 text-center text-xs text-muted-foreground">AI can make mistakes. Review the changes and test the branch before raising a pull request.</p>
               </div>
             </div>
