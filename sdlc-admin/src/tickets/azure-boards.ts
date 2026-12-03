@@ -1,5 +1,5 @@
 import { AppError, badRequest, notFound } from "../errors.js";
-import { requestJson, type FetchLike } from "../http.js";
+import { requestJson, send, type FetchLike } from "../http.js";
 import {
   displayName,
   download,
@@ -31,7 +31,10 @@ function text(value: unknown): string | null {
 export class AzureBoardsClient implements TicketClient {
   private readonly projectBase: string;
 
-  constructor(private readonly connection: TicketConnection, private readonly fetchImpl?: FetchLike) {
+  constructor(
+    private readonly connection: TicketConnection,
+    private readonly fetchImpl?: FetchLike,
+  ) {
     this.projectBase = `${connection.api_base}/${encodeURIComponent(connection.project_key)}`;
   }
 
@@ -60,10 +63,7 @@ export class AzureBoardsClient implements TicketClient {
 
   async getTicket(ticketId: string): Promise<TicketDetails> {
     const id = this.workItemId(ticketId);
-    const item = await this.request<WorkItem>(
-      `${this.projectBase}/_apis/wit/workitems/${id}?$expand=all&api-version=${API_VERSION}`,
-      `read work item ${id}`,
-    );
+    const item = await this.request<WorkItem>(`${this.projectBase}/_apis/wit/workitems/${id}?$expand=all&api-version=${API_VERSION}`, `read work item ${id}`);
     const fields = item.fields ?? {};
     if (text(fields["System.TeamProject"])?.toLowerCase() !== this.connection.project_key.toLowerCase()) {
       throw notFound(`Work item ${id} is not in the connected project ${this.connection.project_key}`);
@@ -86,7 +86,12 @@ export class AzureBoardsClient implements TicketClient {
       severity: text(fields["Microsoft.VSTS.Common.Severity"]),
       assignee: text(fields["System.AssignedTo"]),
       reporter: text(fields["System.CreatedBy"]),
-      labels: tags ? tags.split(";").map((tag) => tag.trim()).filter(Boolean) : [],
+      labels: tags
+        ? tags
+            .split(";")
+            .map((tag) => tag.trim())
+            .filter(Boolean)
+        : [],
       created_at: text(fields["System.CreatedDate"]),
       updated_at: text(fields["System.ChangedDate"]),
       description: htmlToText(fields["System.Description"]),
@@ -119,13 +124,26 @@ export class AzureBoardsClient implements TicketClient {
 
   async addComment(ticketId: string, comment: string): Promise<void> {
     const id = this.workItemId(ticketId);
-    const html = comment.split(/\n{2,}/).filter((part) => part.trim())
-      .map((paragraph) => `<p>${escapeHtml(paragraph).replace(/\n/g, "<br/>")}</p>`).join("");
-    await this.request(
-      `${this.projectBase}/_apis/wit/workItems/${id}/comments?api-version=${COMMENTS_API_VERSION}`,
-      `comment on work item ${id}`,
-      { text: html },
-    );
+    const html = comment
+      .split(/\n{2,}/)
+      .filter((part) => part.trim())
+      .map((paragraph) => `<p>${escapeHtml(paragraph).replace(/\n/g, "<br/>")}</p>`)
+      .join("");
+    await this.request(`${this.projectBase}/_apis/wit/workItems/${id}/comments?api-version=${COMMENTS_API_VERSION}`, `comment on work item ${id}`, {
+      text: html,
+    });
+  }
+
+  async setStatus(ticketId: string, status: string): Promise<void> {
+    const id = this.workItemId(ticketId);
+    const url = `${this.projectBase}/_apis/wit/workitems/${id}?api-version=${API_VERSION}`;
+    await send("Azure Boards", url, {
+      method: "PATCH",
+      headers: { Authorization: `Bearer ${this.connection.token}` },
+      contentType: "application/json-patch+json",
+      json: [{ op: "add", path: "/fields/System.State", value: status.trim() }],
+      fetchImpl: this.fetchImpl,
+    });
   }
 
   async downloadAttachment(attachment: TicketAttachment, maxBytes: number) {

@@ -2,13 +2,26 @@ import type { FastifyInstance } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
 import { authenticate, currentUser, requireRole } from "../auth/middleware.js";
-import { memberRoles, pullRequestRoles, pushRoles } from "../models.js";
-import { cancelRun, closePullRequest, getRun, listRunEvents, listRuns, pushPreparedRun, raisePullRequest, startFix } from "../runs/service.js";
+import { adminRoles, memberRoles, pullRequestRoles, pushRoles } from "../models.js";
+import { cancelRun, closePullRequest, getRun, getRunDiff, listRunEvents, listRuns, pushPreparedRun, raisePullRequest, retryRun, startFix } from "../runs/service.js";
+import { runStatus } from "../runs/events.js";
+import { listRecoveryRuns, recoveryHistory, stopAbandonedRun } from "../runs/recovery.js";
+import { userRequestKinds } from "../tickets/common.js";
 import { bearer, errorResponse } from "./auth.js";
 
 const TAG = "Fix runs";
 const runStatuses = ["queued", "cloning", "preparing", "fixing", "verifying", "pushing", "needs_input", "prepared", "ready_for_test", "failed", "cancelled", "pr_raised", "merged", "closed"] as const;
 const runParams = z.object({ run_id: z.string().uuid() });
+const sseHeaders = {
+  "Content-Type": "text/event-stream; charset=utf-8",
+  "Cache-Control": "no-cache, no-transform",
+  Connection: "keep-alive",
+  "X-Accel-Buffering": "no",
+};
+
+function pendingHeaders(headers: Record<string, unknown>): Record<string, string | number | string[]> {
+  return Object.fromEntries(Object.entries(headers).filter(([, value]) => value !== undefined)) as Record<string, string | number | string[]>;
+}
 
 const checkOut = z.object({
   name: z.string(),
@@ -23,8 +36,20 @@ const runOut = z.object({
   project_id: z.string().uuid(),
   project_name: z.string(),
   status: z.enum(runStatuses),
-  ticket: z.object({ id: z.string(), title: z.string(), url: z.string().nullable(), status: z.string().nullable(), acceptance_criteria: z.string().nullable() }),
+  ticket: z.object({
+    id: z.string(),
+    title: z.string(),
+    url: z.string().nullable(),
+    status: z.string().nullable(),
+    acceptance_criteria: z.string().nullable(),
+    source: z.enum(["ticket", "user_request"]),
+    request: z.object({
+      kind: z.enum(userRequestKinds),
+      description: z.string(),
+    }).nullable(),
+  }),
   instructions: z.string().nullable(),
+  model_id: z.string().nullable(),
   base_branch: z.string(),
   branch: z.string().nullable(),
   commit_sha: z.string().nullable(),
@@ -45,13 +70,56 @@ const runOut = z.object({
   pr_raised_by_email: z.string().nullable(),
   pr_closed_by_email: z.string().nullable(),
   has_saved_fix: z.boolean(),
+  requirements_evidence: z.object({
+    truncated: z.boolean(),
+    items: z.array(z.object({
+      criterion: z.string(), status: z.enum(["unaddressed", "claimed", "evidence_recorded", "not_met"]),
+      explanation: z.string().nullable(), implementation_paths: z.array(z.string()), test_paths: z.array(z.string()),
+      test_check: z.enum(["passed", "failed", "not_run"]),
+    })),
+  }),
   created_at: z.string(),
   started_at: z.string().nullable(),
   finished_at: z.string().nullable(),
 });
 
+const recoveryRunOut = z.object({
+  id: z.string().uuid(), project_name: z.string(), title: z.string(), status: z.enum(runStatuses),
+  branch: z.string().nullable(), error: z.string().nullable(), last_error: z.string().nullable(),
+  created_at: z.string(), last_progress_at: z.string(), stale: z.boolean(), has_live_job: z.boolean(), can_stop: z.boolean(),
+  job_id: z.number().nullable(), job_status: z.enum(["queued", "running", "done", "dead"]).nullable(), attempts: z.number().nullable(),
+});
+
 export async function runRoutes(fastify: FastifyInstance): Promise<void> {
   const app = fastify.withTypeProvider<ZodTypeProvider>();
+
+  app.get("/recovery/runs", {
+    preHandler: requireRole(adminRoles),
+    schema: {
+      tags: [TAG], summary: "Team-scoped worker recovery dashboard", security: bearer,
+      querystring: z.object({ limit: z.coerce.number().int().min(1).max(100).default(50), offset: z.coerce.number().int().min(0).default(0) }),
+      response: { 200: z.object({ items: z.array(recoveryRunOut) }), 403: errorResponse },
+    },
+  }, async (request) => ({ items: await listRecoveryRuns(currentUser(request), request.query.limit, request.query.offset) }));
+
+  app.get("/runs/:run_id/recovery", {
+    preHandler: requireRole(adminRoles),
+    schema: {
+      tags: [TAG], summary: "Persisted job attempt and recovery history", security: bearer, params: runParams,
+      response: { 200: z.object({ items: z.array(z.object({
+        id: z.number(), job_id: z.number().nullable(), event: z.string(), message: z.string(), created_at: z.string(),
+      })) }), 403: errorResponse, 404: errorResponse },
+    },
+  }, async (request) => ({ items: await recoveryHistory(currentUser(request), request.params.run_id) }));
+
+  app.post("/runs/:run_id/recover", {
+    preHandler: requireRole(adminRoles),
+    schema: {
+      tags: [TAG], summary: "Stop an abandoned run without replaying work", security: bearer, params: runParams,
+      body: z.object({ approved: z.boolean(), expected_status: z.enum(runStatuses) }),
+      response: { 200: z.object({ run_id: z.string().uuid(), status: z.literal("failed") }), 403: errorResponse, 404: errorResponse, 409: errorResponse },
+    },
+  }, async (request) => stopAbandonedRun(currentUser(request), request.params.run_id, request.body));
 
   app.get("/runs", {
     preHandler: authenticate,
@@ -74,18 +142,31 @@ export async function runRoutes(fastify: FastifyInstance): Promise<void> {
     return { items: await listRuns(user.org_id, { ...filters, requested_by_id: mine === "true" ? user.id : undefined }) };
   });
 
+  const startRunBody = z.union([
+    z.object({
+      project_id: z.string().uuid(),
+      ticket_id: z.string().trim().min(1).max(50),
+      instructions: z.string().max(8000).optional(),
+    }),
+    z.object({
+      project_id: z.string().uuid(),
+      user_request: z.object({
+        title: z.string().trim().min(1).max(200),
+        description: z.string().trim().min(1).max(8000),
+        kind: z.enum(userRequestKinds),
+        acceptance_criteria: z.array(z.string().trim().min(1).max(1000)).max(20).optional(),
+      }),
+      instructions: z.string().max(8000).optional(),
+    }),
+  ]);
   app.post("/runs", {
     preHandler: requireRole(memberRoles),
     schema: {
       tags: [TAG],
-      summary: "Start a fix directly (the chat agent uses the same operation)",
-      description: "Any team member. Contributors' fixes stop at status `prepared` (checked and saved, not pushed); a Solution developer or Super admin pushes them with POST /runs/{id}/push.",
+      summary: "Start code work for a ticket or direct user request",
+      description: "Any team member. A ticket integration is optional. Contributors' changes stop at status `prepared` (checked and saved, not pushed); a Solution developer or Super admin pushes them with POST /runs/{id}/push.",
       security: bearer,
-      body: z.object({
-        project_id: z.string().uuid(),
-        ticket_id: z.string().trim().min(1).max(50),
-        instructions: z.string().max(8000).optional(),
-      }),
+      body: startRunBody,
       response: {
         202: z.object({ run_id: z.string().uuid(), project: z.string(), ticket_id: z.string(), ticket_title: z.string(), base_branch: z.string() }),
         402: errorResponse,
@@ -102,6 +183,41 @@ export async function runRoutes(fastify: FastifyInstance): Promise<void> {
     schema: { tags: [TAG], summary: "Run detail: status, branch, changes, checks, summary", security: bearer, params: runParams, response: { 200: runOut, 404: errorResponse } },
   }, async (request) => getRun(currentUser(request).org_id, request.params.run_id));
 
+  app.get("/runs/:run_id/diff", {
+    preHandler: authenticate,
+    schema: {
+      tags: [TAG], summary: "Bounded, redacted review snapshot of a run's verified or attempted changes", security: bearer, params: runParams,
+      response: { 200: z.object({
+        available: z.boolean(),
+        diff: z.object({
+          truncated: z.boolean(),
+          files: z.array(z.object({
+            path: z.string(), previous_path: z.string().nullable(), binary: z.boolean(),
+            lines: z.array(z.object({
+              kind: z.enum(["context", "added", "removed", "hunk"]), old_line: z.number().nullable(), new_line: z.number().nullable(), text: z.string(),
+            })),
+          })),
+        }).nullable(),
+      }), 404: errorResponse },
+    },
+  }, async (request) => getRunDiff(currentUser(request).org_id, request.params.run_id));
+
+  app.post("/runs/:run_id/retry", {
+    preHandler: requireRole(memberRoles),
+    schema: {
+      tags: [TAG],
+      summary: "Retry failed, cancelled or awaiting-input work with its original model and requirements",
+      description: "Requires explicit approval. Starts a separate branch, never updates an existing PR. Ticket work is re-read. Omitting instructions preserves previous guidance; an empty string clears it. Awaiting-input runs require an answer.",
+      security: bearer,
+      params: runParams,
+      body: z.object({ approved: z.boolean(), instructions: z.string().max(8000).optional() }),
+      response: {
+        202: z.object({ run_id: z.string().uuid(), source_run_id: z.string().uuid(), project: z.string(), ticket_id: z.string(), ticket_title: z.string(), base_branch: z.string() }),
+        400: errorResponse, 402: errorResponse, 403: errorResponse, 404: errorResponse, 409: errorResponse, 412: errorResponse, 429: errorResponse,
+      },
+    },
+  }, async (request, reply) => reply.code(202).send(await retryRun(currentUser(request), request.params.run_id, request.body)));
+
   app.get("/runs/:run_id/events", {
     preHandler: authenticate,
     schema: {
@@ -116,6 +232,53 @@ export async function runRoutes(fastify: FastifyInstance): Promise<void> {
       },
     },
   }, async (request) => ({ items: await listRunEvents(currentUser(request).org_id, request.params.run_id, request.query.after_id) }));
+
+  app.get("/runs/:run_id/events/stream", {
+    preHandler: authenticate,
+    schema: {
+      tags: [TAG],
+      summary: "Stream run activity as resumable Server-Sent Events",
+      description: "Use a fetch-based EventSource with a bearer token. Resume with after_id; progress events carry the numeric event id.",
+      security: bearer,
+      params: runParams,
+      querystring: z.object({ after_id: z.coerce.number().int().min(0).default(0) }),
+    },
+  }, async (request, reply) => {
+    const user = currentUser(request);
+    const { run_id: runId } = request.params;
+    let afterId = request.query.after_id;
+    await getRun(user.org_id, runId);
+    reply.hijack();
+    reply.raw.writeHead(200, { ...pendingHeaders(reply.getHeaders()), ...sseHeaders });
+    let closed = false;
+    reply.raw.on("close", () => { closed = true; });
+    let idle = 0;
+    while (!closed && !reply.raw.destroyed) {
+      try {
+        const events = await listRunEvents(user.org_id, runId, afterId);
+        for (const event of events) {
+          afterId = event.id;
+          reply.raw.write(`event: progress\nid: ${event.id}\ndata: ${JSON.stringify(event)}\n\n`);
+        }
+        idle = events.length ? 0 : idle + 1;
+        if (idle >= 15) {
+          idle = 0;
+          reply.raw.write(": keepalive\n\n");
+        }
+        const status = await runStatus(runId);
+        if (status && !["queued", "cloning", "preparing", "fixing", "verifying", "pushing"].includes(status)) {
+          if (events.length) continue;
+          reply.raw.write(`event: complete\ndata: ${JSON.stringify({ status })}\n\n`);
+          break;
+        }
+        if (events.length === 500) continue;
+      } catch (error) {
+        request.log.warn({ err: error, run_id: runId }, "run event stream poll failed");
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+    if (!reply.raw.destroyed) reply.raw.end();
+  });
 
   app.post("/runs/:run_id/cancel", {
     preHandler: requireRole(memberRoles),

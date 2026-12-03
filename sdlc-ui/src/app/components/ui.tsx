@@ -35,11 +35,12 @@ export function LogoMark({ size = 28, className }: { size?: number; className?: 
 
 export function Logo({ href = "/", className, hideWord = false }: { href?: string; className?: string; hideWord?: boolean }) {
   return (
-    <Link href={href} aria-label="SDLC Agent home" className={cn("inline-flex items-center gap-2.5 text-foreground", className)}>
+    <Link href={href} className={cn("inline-flex items-center gap-2.5 text-foreground", className)}>
       <LogoMark />
+      <span className="sr-only">SDLC Agent home</span>
       {!hideWord && (
-        <span className="text-[17px] font-bold tracking-[-0.045em] whitespace-nowrap">
-          SDLC<span className="font-normal text-muted-foreground">Agent</span>
+        <span aria-hidden="true" className="text-[17px] font-bold tracking-[-0.045em] whitespace-nowrap">
+          SDLC{" "}<span className="font-normal text-muted-foreground">Agent</span>
         </span>
       )}
     </Link>

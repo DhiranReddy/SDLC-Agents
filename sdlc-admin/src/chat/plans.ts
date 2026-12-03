@@ -1,10 +1,12 @@
 import { conflict } from "../errors.js";
+import type { UserRequest } from "../tickets/common.js";
 
 export type PlanStatus = "pending" | "approved" | "rejected" | "superseded";
 export type PlanDecision = "approve" | "reject";
 
 export interface PlanInput {
-  ticket_id: string;
+  ticket_id?: string;
+  user_request?: UserRequest;
   project_name: string;
   summary: string;
   steps: string[];
@@ -31,7 +33,9 @@ export function nextPlanStatus(current: PlanStatus, decision: PlanDecision): Pla
 export function planMarkdown(plan: PlanInput): string {
   const list = (title: string, items: string[], numbered = false, code = false) =>
     items.length ? `\n\n**${title}**\n${items.map((item, index) => `${numbered ? `${index + 1}.` : "-"} ${code ? `\`${item}\`` : item}`).join("\n")}` : "";
-  return `**Proposed plan for ${plan.ticket_id}** (${plan.project_name})\n\n${plan.summary}`
+  const workTitle = plan.user_request?.title ?? plan.ticket_id ?? "user request";
+  return `**Proposed plan for ${workTitle}** (${plan.project_name})\n\n${plan.summary}`
+    + (plan.user_request ? `\n\n**Request**\n${plan.user_request.description}` : "")
     + list("Steps", plan.steps, true)
     + list("Files", plan.files, false, true)
     + list("Tests", plan.tests)

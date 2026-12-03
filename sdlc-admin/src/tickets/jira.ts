@@ -1,15 +1,6 @@
 import { AppError, badRequest, notFound } from "../errors.js";
 import { requestJson, type FetchLike } from "../http.js";
-import {
-  adfToText,
-  displayName,
-  download,
-  htmlToText,
-  type TicketAttachment,
-  type TicketClient,
-  type TicketConnection,
-  type TicketDetails,
-} from "./common.js";
+import { adfToText, displayName, download, htmlToText, type TicketAttachment, type TicketClient, type TicketConnection, type TicketDetails } from "./common.js";
 
 type Fields = Record<string, unknown>;
 
@@ -33,7 +24,10 @@ function scalarText(value: unknown): string | null {
 
 /** Jira Cloud through the Atlassian OAuth 2.0 (3LO) gateway: https://api.atlassian.com/ex/jira/<cloudId>. */
 export class JiraClient implements TicketClient {
-  constructor(private readonly connection: TicketConnection, private readonly fetchImpl?: FetchLike) {}
+  constructor(
+    private readonly connection: TicketConnection,
+    private readonly fetchImpl?: FetchLike,
+  ) {}
 
   private request<T>(path: string, action: string, json?: unknown): Promise<T> {
     return requestJson<T>("Jira", action, `${this.connection.api_base}${path}`, {
@@ -70,18 +64,20 @@ export class JiraClient implements TicketClient {
     const rendered = issue.renderedFields ?? {};
     const names = issue.names ?? {};
     const fieldNamed = (pattern: RegExp) => Object.keys(names).find((id) => pattern.test(names[id] ?? ""));
-    const richText = (id: string | null | undefined) =>
-      id ? htmlToText(rendered[id]) ?? adfToText(fields[id]) ?? scalarText(fields[id]) : null;
+    const richText = (id: string | null | undefined) => (id ? (htmlToText(rendered[id]) ?? adfToText(fields[id]) ?? scalarText(fields[id])) : null);
     const browse = (issueKey: string) => `${this.connection.site_url}/browse/${issueKey}`;
 
     const commentField = fields.comment as { comments?: Array<{ author?: unknown; created?: string; body?: unknown }> } | undefined;
     const renderedComments = (rendered.comment as { comments?: Array<{ body?: unknown }> } | undefined)?.comments ?? [];
     const attachments = (fields.attachment as Array<{ id?: string; filename?: string; content?: string; size?: number; mimeType?: string }> | undefined) ?? [];
-    const links = (fields.issuelinks as Array<{
-      type?: { inward?: string; outward?: string };
-      inwardIssue?: { key?: string };
-      outwardIssue?: { key?: string };
-    }> | undefined) ?? [];
+    const links =
+      (fields.issuelinks as
+        | Array<{
+            type?: { inward?: string; outward?: string };
+            inwardIssue?: { key?: string };
+            outwardIssue?: { key?: string };
+          }>
+        | undefined) ?? [];
     const parent = (fields.parent as { key?: string } | undefined)?.key;
     const subtasks = (fields.subtasks as Array<{ key?: string }> | undefined) ?? [];
 
@@ -135,15 +131,30 @@ export class JiraClient implements TicketClient {
     const body = {
       type: "doc",
       version: 1,
-      content: text.split(/\n{2,}/).filter((part) => part.trim()).map((paragraph) => ({
-        type: "paragraph",
-        content: paragraph.split("\n").flatMap((line, index) => [
-          ...(index ? [{ type: "hardBreak" }] : []),
-          ...(line ? [{ type: "text", text: line }] : []),
-        ]),
-      })),
+      content: text
+        .split(/\n{2,}/)
+        .filter((part) => part.trim())
+        .map((paragraph) => ({
+          type: "paragraph",
+          content: paragraph.split("\n").flatMap((line, index) => [...(index ? [{ type: "hardBreak" }] : []), ...(line ? [{ type: "text", text: line }] : [])]),
+        })),
     };
     await this.request(`/rest/api/3/issue/${encodeURIComponent(key)}/comment`, `comment on ${key}`, { body });
+  }
+
+  async setStatus(ticketId: string, status: string): Promise<void> {
+    const key = this.issueKey(ticketId);
+    const transitions = await this.request<{ transitions?: Array<{ id?: string; name?: string }> }>(
+      `/rest/api/3/issue/${encodeURIComponent(key)}/transitions`,
+      `read available transitions for ${key}`,
+    );
+    const match = transitions.transitions?.find((item) => item.id && item.name?.trim().toLowerCase() === status.trim().toLowerCase());
+    if (!match?.id) {
+      throw new AppError(409, `Jira issue ${key} has no available transition named "${status}"`);
+    }
+    await this.request(`/rest/api/3/issue/${encodeURIComponent(key)}/transitions`, `transition ${key} to ${match.name}`, {
+      transition: { id: match.id },
+    });
   }
 
   async downloadAttachment(attachment: TicketAttachment, maxBytes: number) {

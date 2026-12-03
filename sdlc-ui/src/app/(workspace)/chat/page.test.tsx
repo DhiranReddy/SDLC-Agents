@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import ChatPage from "./page";
@@ -6,6 +6,7 @@ import ChatPage from "./page";
 const calls = vi.hoisted(() => ({
   chatSessions: vi.fn(),
   chatOptions: vi.fn(),
+  pinChatSession: vi.fn(),
 }));
 
 vi.mock("@/lib/api", () => ({ api: calls }));
@@ -18,10 +19,28 @@ vi.mock("../../components/workspace-shell", () => ({
 }));
 
 beforeEach(() => {
-  vi.clearAllMocks();
+  vi.resetAllMocks();
   window.history.replaceState(null, "", "/chat");
   Element.prototype.scrollIntoView = vi.fn();
   calls.chatOptions.mockResolvedValue({ models: [], mcp_servers: [] });
+});
+
+it("pins a conversation and refreshes the ordered list", async () => {
+  const old = { id: "old", title: "Older chat", project_id: null, ticket_id: null, is_pinned: false, created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z" };
+  const recent = { ...old, id: "new", title: "Newer chat", updated_at: "2026-02-01T00:00:00Z" };
+  calls.chatSessions.mockResolvedValueOnce({ items: [recent, old] })
+    .mockResolvedValueOnce({ items: [{ ...old, is_pinned: true }, recent] });
+  calls.pinChatSession.mockResolvedValue({ ...old, is_pinned: true });
+  render(<TooltipProvider><ChatPage /></TooltipProvider>);
+
+  const menu = await screen.findByRole("button", { name: "Options for Older chat" });
+  fireEvent.pointerDown(menu, { button: 0, ctrlKey: false });
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Pin conversation" }));
+  await waitFor(() => expect(calls.pinChatSession).toHaveBeenCalledWith("old", true));
+  await waitFor(() => expect(screen.getByLabelText("Pinned")).toBeInTheDocument());
+  const navigation = screen.getByRole("navigation", { name: "Conversations" });
+  const titles = within(navigation).getAllByRole("button").filter((button) => /chat/.test(button.textContent ?? ""));
+  expect(titles[0]).toHaveTextContent("Older chat");
 });
 
 it("shows conversation loading failures and retries without showing an empty state", async () => {

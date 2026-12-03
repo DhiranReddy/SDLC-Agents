@@ -6,7 +6,7 @@ import { RetryRunDialog } from "./retry-run-dialog";
 it("requires confirmation and sends edited guidance only when started", async () => {
   const user = userEvent.setup();
   const onRetry = vi.fn().mockResolvedValue(undefined);
-  render(<RetryRunDialog ticketId="BUG-42" instructions="Keep the existing API" onRetry={onRetry} />);
+  render(<RetryRunDialog workTitle="BUG-42" isUserRequest={false} instructions="Keep the existing API" onRetry={onRetry} />);
 
   await user.click(screen.getByRole("button", { name: "Retry with guidance" }));
   expect(onRetry).not.toHaveBeenCalled();
@@ -23,10 +23,18 @@ it("requires confirmation and sends edited guidance only when started", async ()
 it("keeps the guidance and displays an error if starting the run fails", async () => {
   const user = userEvent.setup();
   const onRetry = vi.fn().mockRejectedValue(new Error("An active run already exists"));
-  render(<RetryRunDialog ticketId="42" instructions={null} onRetry={onRetry} />);
+  render(<RetryRunDialog workTitle="42" isUserRequest={false} instructions={null} onRetry={onRetry} />);
   await user.click(screen.getByRole("button", { name: "Retry with guidance" }));
   await user.type(screen.getByRole("textbox", { name: "Guidance for the agent" }), "Check the tests");
   await user.click(screen.getByRole("button", { name: "Start new run" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("An active run already exists");
   expect(screen.getByRole("textbox", { name: "Guidance for the agent" })).toHaveValue("Check the tests");
+});
+
+it("describes retrying a direct request without implying a ticket is required", async () => {
+  const user = userEvent.setup();
+  render(<RetryRunDialog workTitle="Add dark mode" isUserRequest instructions={null} onRetry={vi.fn().mockResolvedValue(undefined)} />);
+  await user.click(screen.getByRole("button", { name: "Retry with guidance" }));
+  expect(screen.getByRole("heading", { name: "Start a new run for Add dark mode?" })).toBeInTheDocument();
+  expect(screen.getByText(/original request/)).toBeInTheDocument();
 });

@@ -171,7 +171,7 @@ export async function teamRoutes(fastify: FastifyInstance): Promise<void> {
             actor_name: z.string().nullable(),
             actor_picture_url: z.string().nullable(),
             action: z.string(),
-            detail: z.record(z.unknown()),
+            detail: z.record(z.string(), z.unknown()),
             created_at: z.string(),
           })),
           next_before: z.string().nullable(),

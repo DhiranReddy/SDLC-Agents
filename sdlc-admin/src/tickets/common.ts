@@ -1,8 +1,18 @@
+import { createHash } from "node:crypto";
 import { AppError } from "../errors.js";
 import { send, type FetchLike } from "../http.js";
 
 export const ticketProviders = ["jira", "azure_boards"] as const;
 export type TicketProvider = (typeof ticketProviders)[number];
+export const userRequestKinds = ["bug", "feature", "enhancement", "task"] as const;
+export type UserRequestKind = (typeof userRequestKinds)[number];
+
+export interface UserRequest {
+  title: string;
+  description: string;
+  kind: UserRequestKind;
+  acceptance_criteria?: string[];
+}
 
 export interface TicketConnection {
   provider: TicketProvider;
@@ -49,11 +59,65 @@ export interface TicketDetails {
   raw: Record<string, unknown>;
 }
 
+export interface UserRequestDetails extends Omit<TicketDetails, "provider"> {
+  provider: "user_request";
+}
+
+export type WorkItemDetails = TicketDetails | UserRequestDetails;
+
+function stable(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stable).join(",")}]`;
+  if (value && typeof value === "object") {
+    return `{${Object.entries(value as Record<string, unknown>)
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([key, item]) => `${JSON.stringify(key)}:${stable(item)}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+export function ticketFingerprint(ticket: TicketDetails): string {
+  return createHash("sha256").update(stable(ticket)).digest("hex");
+}
+
+export class TicketSnapshotChangedError extends AppError {
+  constructor(readonly ticket: TicketDetails) {
+    super(409, "Ticket content changed after approval review; the proposal is stale and must be reviewed again");
+  }
+}
+
+export function createUserRequestDetails(request: UserRequest, id: string): UserRequestDetails {
+  return {
+    provider: "user_request",
+    ticket_id: id,
+    url: null,
+    title: request.title,
+    type: request.kind,
+    status: null,
+    priority: null,
+    severity: null,
+    assignee: null,
+    reporter: null,
+    labels: [],
+    created_at: null,
+    updated_at: null,
+    description: request.description,
+    acceptance_criteria: request.acceptance_criteria?.join("\n") ?? null,
+    steps_to_reproduce: null,
+    comments: [],
+    attachments: [],
+    related: [],
+    raw: {},
+  };
+}
+
 export interface TicketClient {
   verify(): Promise<{ project_name: string }>;
   getTicket(ticketId: string): Promise<TicketDetails>;
   /** Plain-text comment; rendered as paragraphs on the ticket. */
   addComment(ticketId: string, text: string): Promise<void>;
+  /** Moves the ticket/work item to an existing provider state. */
+  setStatus(ticketId: string, status: string): Promise<void>;
   downloadAttachment(attachment: TicketAttachment, maxBytes: number): Promise<{ data: Buffer; mime_type: string }>;
 }
 
@@ -94,10 +158,13 @@ export async function download(service: string, url: string, token: string, maxB
   };
 }
 
-const entities: Record<string, string> = { nbsp: " ", lt: "<", gt: ">", quot: "\"", apos: "'", amp: "&" };
+const entities: Record<string, string> = { nbsp: " ", lt: "<", gt: ">", quot: '"', apos: "'", amp: "&" };
 
 function tidy(text: string): string | null {
-  const result = text.replace(/[ \t]+\n/g, "\n").replace(/\n{2,}/g, "\n").trim();
+  const result = text
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{2,}/g, "\n")
+    .trim();
   return result || null;
 }
 

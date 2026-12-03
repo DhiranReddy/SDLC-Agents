@@ -1,0 +1,56 @@
+name: SDLC approved delivery
+run-name: SDLC ${{ inputs.sdlc_action_id }}
+on:
+  workflow_dispatch:
+    inputs:
+      sdlc_action_id:
+        description: SDLC delivery request UUID
+        required: true
+        type: string
+      sdlc_operation:
+        description: Approved operation
+        required: true
+        type: choice
+        options: [deploy, rollback, health_check]
+      sdlc_environment:
+        description: Protected GitHub environment
+        required: true
+        type: environment
+      sdlc_commit_sha:
+        description: Approved immutable target commit
+        required: true
+        type: string
+      sdlc_version:
+        description: Release or artifact version
+        required: true
+        type: string
+      sdlc_workflow_sha:
+        description: Approved workflow branch commit
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: sdlc-delivery-${{ inputs.sdlc_environment }}
+  cancel-in-progress: false
+jobs:
+  delivery:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.sdlc_environment }}
+    steps:
+      - name: Verify the approved workflow revision
+        env:
+          EXPECTED_SHA: ${{ inputs.sdlc_workflow_sha }}
+          ACTUAL_SHA: ${{ github.sha }}
+        run: test "$EXPECTED_SHA" = "$ACTUAL_SHA"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sdlc_commit_sha }}
+          persist-credentials: false
+      - name: Execute the repository-owned delivery adapter
+        env:
+          SDLC_OPERATION: ${{ inputs.sdlc_operation }}
+          SDLC_ENVIRONMENT: ${{ inputs.sdlc_environment }}
+          SDLC_VERSION: ${{ inputs.sdlc_version }}
+          SDLC_COMMIT_SHA: ${{ inputs.sdlc_commit_sha }}
+        run: bash .sdlc/delivery.sh "$SDLC_OPERATION" "$SDLC_ENVIRONMENT" "$SDLC_VERSION" "$SDLC_COMMIT_SHA"

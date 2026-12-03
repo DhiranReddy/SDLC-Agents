@@ -1,6 +1,11 @@
 import { settings } from "../config.js";
 import { badRequest } from "../errors.js";
-import { AZURE_PREFIX, azureDeployments, OPENAI_COMPATIBLE_PREFIX, openAICompatibleModels, parseModelId, type ProviderId } from "../agent/providers/index.js";
+import {
+  AZURE_PREFIX, azureDeployments, COPILOT_PREFIX, copilotModels, OPENAI_COMPATIBLE_PREFIX,
+  openAICompatibleModels, parseModelId, type ProviderId,
+} from "../agent/providers/index.js";
+import { getAccessToken, listConnections } from "../connections/service.js";
+import { anthropicModelConnection } from "../model-connections.js";
 
 export interface ToolGroup {
   id: string;
@@ -13,7 +18,7 @@ export interface ToolGroup {
 /** Capabilities of the built-in sdlc-platform MCP server, grouped so users can switch them on and off per chat. */
 export const TOOL_GROUPS: ToolGroup[] = [
   { id: "tickets", label: "Tickets", description: "Read Jira and Azure Boards tickets", tools: ["get_ticket"] },
-  { id: "fixes", label: "Fix runs", description: "Start, track and cancel fixes; push prepared fixes; prepare pull request approval; close pull requests", tools: ["propose_plan", "start_fix", "get_run_status", "list_my_runs", "push_prepared_fix", "raise_pull_request", "close_pull_request", "cancel_fix"] },
+  { id: "fixes", label: "Fix runs", description: "Start, retry, track and cancel fixes; push prepared fixes; prepare pull request approval; close pull requests", tools: ["propose_plan", "start_fix", "retry_fix", "get_run_status", "list_my_runs", "push_prepared_fix", "raise_pull_request", "close_pull_request", "cancel_fix"] },
   { id: "projects", label: "Projects", description: "List projects, browse repositories and onboard new ones", tools: ["list_projects", "get_project", "list_repositories", "onboard_project", "connect_ticket_system"] },
   { id: "accounts", label: "Accounts", description: "Check and connect GitHub, Azure DevOps and Atlassian", tools: ["list_connections", "connect_account"] },
   { id: "notifications", label: "Notifications", description: "Manage Slack, Teams and email updates", tools: ["list_notification_channels", "add_notification_channel", "test_notification_channel"] },
@@ -30,6 +35,11 @@ export interface ChatModel {
   label: string;
   is_default: boolean;
   provider: ProviderId;
+}
+
+export interface ChatModelConnections {
+  anthropic: { connected: boolean; model_count: number };
+  github_copilot: { connected: boolean; account_name: string | null; model_count: number; error: string | null };
 }
 
 function anthropicLabel(id: string): string {
@@ -71,6 +81,7 @@ function catalogLabel(model: string): string {
 export function modelLabel(id: string, compatibleName = settings.OPENAI_COMPATIBLE_NAME): string {
   const { provider, model } = parseModelId(id);
   if (provider === "openai_compatible") return `${catalogLabel(model)} (${compatibleName})`;
+  if (provider === "copilot") return `${model} (GitHub Copilot)`;
   return provider === "azure_openai" ? `${deploymentLabel(model)} (Azure)` : anthropicLabel(model);
 }
 
@@ -84,14 +95,58 @@ export function chatModels(
   extra: string[] = settings.ANTHROPIC_CHAT_MODELS,
   deployments: string[] = azureDeployments(),
   compatible: string[] = openAICompatibleModels(),
+  copilot: Array<{ id: string; label: string }> = [],
 ): ChatModel[] {
   const ids = [
     defaultModel,
-    ...extra.map((item) => item.trim()).filter((item) => item && !item.startsWith(AZURE_PREFIX) && !item.startsWith(OPENAI_COMPATIBLE_PREFIX)),
+    ...extra.map((item) => item.trim()).filter((item) => item && !item.startsWith(AZURE_PREFIX) && !item.startsWith(OPENAI_COMPATIBLE_PREFIX) && !item.startsWith(COPILOT_PREFIX)),
     ...deployments.map((item) => item.trim()).filter(Boolean).map((item) => `${AZURE_PREFIX}${item}`),
     ...compatible.map((item) => item.trim()).filter(Boolean).map((item) => `${OPENAI_COMPATIBLE_PREFIX}${item}`),
   ];
-  return [...new Set(ids)].map((id) => ({ id, label: modelLabel(id), is_default: id === defaultModel, provider: parseModelId(id).provider }));
+  const models = [...new Set(ids)].map((id) => ({ id, label: modelLabel(id), is_default: id === defaultModel, provider: parseModelId(id).provider }));
+  for (const item of copilot) {
+    const id = `${COPILOT_PREFIX}${item.id}`;
+    if (!models.some((model) => model.id === id)) models.push({ id, label: `${item.label} (GitHub Copilot)`, is_default: id === defaultModel, provider: "copilot" });
+  }
+  return models;
+}
+
+export async function chatModelsForUser(userId: string): Promise<{ models: ChatModel[]; connections: ChatModelConnections }> {
+  const [anthropic, connections] = await Promise.all([
+    anthropicModelConnection(userId),
+    listConnections(userId),
+  ]);
+  const github = connections.find((connection) => connection.provider === "github");
+  let copilot: Array<{ id: string; label: string }> = [];
+  let copilotError: string | null = null;
+  if (github) {
+    try {
+      const { token } = await getAccessToken(github.id);
+      copilot = (await copilotModels(token))
+        .filter((model) => model.id.trim())
+        .map((model) => ({ id: model.id, label: model.name || model.id }));
+      if (!copilot.length) copilotError = "No Copilot models are available for this account.";
+    } catch {
+      copilotError = "Could not load Copilot models. Reconnect GitHub or check your Copilot subscription.";
+    }
+  }
+  const configuredDefault = settings.AGENT_CHAT_MODEL ?? settings.ANTHROPIC_MODEL;
+  const anthropicModels = anthropic?.models ?? settings.ANTHROPIC_CHAT_MODELS;
+  const defaultModel = anthropic && parseModelId(configuredDefault).provider === "anthropic" && !anthropic.models.includes(configuredDefault)
+    ? anthropic.models[0]
+    : configuredDefault;
+  return {
+    models: chatModels(defaultModel, anthropicModels, undefined, undefined, copilot),
+    connections: {
+      anthropic: { connected: Boolean(anthropic), model_count: anthropic?.models.length ?? 0 },
+      github_copilot: {
+        connected: Boolean(github),
+        account_name: github?.account_name ?? null,
+        model_count: copilot.length,
+        error: copilotError,
+      },
+    },
+  };
 }
 
 export interface ResolvedChatOptions {

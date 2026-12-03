@@ -8,9 +8,11 @@ import {
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 
-export function RetryRunDialog({ ticketId, instructions, onRetry }: {
-  ticketId: string;
+export function RetryRunDialog({ workTitle, isUserRequest, instructions, clarification, onRetry }: {
+  workTitle: string;
+  isUserRequest: boolean;
   instructions: string | null;
+  clarification?: string;
   onRetry: (instructions: string) => Promise<void>;
 }) {
   const id = useId();
@@ -39,18 +41,20 @@ export function RetryRunDialog({ ticketId, instructions, onRetry }: {
 
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!pending) { setOpen(next); if (next) setError(""); } }}>
-      <DialogTrigger asChild><Button variant="outline">Retry with guidance</Button></DialogTrigger>
+      <DialogTrigger asChild><Button variant="outline">{clarification ? "Answer and retry" : "Retry with guidance"}</Button></DialogTrigger>
       <DialogContent showCloseButton={!pending} onEscapeKeyDown={(event) => { if (pending) event.preventDefault(); }} onInteractOutside={(event) => { if (pending) event.preventDefault(); }}>
         <form onSubmit={submit} className="space-y-4">
           <DialogHeader>
-            <DialogTitle>Start a new fix for {ticketId}?</DialogTitle>
+            <DialogTitle>Start a new run for {workTitle}?</DialogTitle>
             <DialogDescription>
-              The agent will re-read the ticket, use your guidance, and may push a branch. A pull request requires a separate action.
+              {isUserRequest ? "The agent will use the original request" : "The agent will re-read the ticket"} with your guidance, and may push a branch. A pull request requires a separate action.
+              {" "}The original model is retained. This starts a separate branch and never updates an existing PR. Check whether the previous run already pushed a branch.
             </DialogDescription>
           </DialogHeader>
+          {clarification && <p className="text-sm whitespace-pre-wrap"><strong>Question:</strong> {clarification}</p>}
           <div className="space-y-2">
             <label htmlFor={id} className="text-sm font-medium">Guidance for the agent</label>
-            <Textarea id={id} value={guidance} onChange={(event) => setGuidance(event.target.value)} maxLength={8000} disabled={pending} placeholder="What should the agent try differently?" />
+            <Textarea id={id} value={guidance} onChange={(event) => setGuidance(event.target.value)} maxLength={8000} required={Boolean(clarification)} disabled={pending} placeholder={clarification ? "Answer the question and include any guidance to retain." : "What should the agent try differently?"} />
             <p className="text-xs text-muted-foreground">Previous instructions are included. Edit or add details before starting.</p>
           </div>
           {error && <p role="alert" className="text-sm text-destructive">{error}</p>}

@@ -17,6 +17,7 @@ config/
 !docker-compose.*.yml
 !.github/**/*.yml
 !.github/**/*.yaml
+!infra/sdlc-delivery.example.yml
 
 # Keys, certificates and keystores
 *.pem

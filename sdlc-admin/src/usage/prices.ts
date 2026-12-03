@@ -7,7 +7,7 @@ export interface ModelPrice {
 }
 export type PriceTable = Record<string, ModelPrice>;
 
-const priceTable = z.record(z.object({ input: z.number().nonnegative(), output: z.number().nonnegative() }));
+const priceTable = z.record(z.string(), z.object({ input: z.number().nonnegative(), output: z.number().nonnegative() }));
 
 /**
  * Optional per-model prices from the USAGE_PRICES environment variable, e.g.

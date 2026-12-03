@@ -9,16 +9,25 @@ export interface OpenAICompatibleConfig {
   apiKey: string;
   temperature?: number;
   topP?: number;
+  chatTemplateKwargs?: {
+    enable_thinking?: boolean;
+    force_nonempty_content?: boolean;
+  };
 }
 
 export function openAICompatibleConfig(source: Settings = settings): OpenAICompatibleConfig | null {
   if (!source.OPENAI_COMPATIBLE_BASE_URL || !source.OPENAI_COMPATIBLE_API_KEY) return null;
+  const chatTemplateKwargs = {
+    ...(source.OPENAI_COMPATIBLE_ENABLE_THINKING === undefined ? {} : { enable_thinking: source.OPENAI_COMPATIBLE_ENABLE_THINKING }),
+    ...(source.OPENAI_COMPATIBLE_FORCE_NONEMPTY_CONTENT === undefined ? {} : { force_nonempty_content: source.OPENAI_COMPATIBLE_FORCE_NONEMPTY_CONTENT }),
+  };
   return {
     name: source.OPENAI_COMPATIBLE_NAME,
     baseUrl: source.OPENAI_COMPATIBLE_BASE_URL,
     apiKey: source.OPENAI_COMPATIBLE_API_KEY,
     temperature: source.OPENAI_COMPATIBLE_TEMPERATURE,
     topP: source.OPENAI_COMPATIBLE_TOP_P,
+    ...(Object.keys(chatTemplateKwargs).length ? { chatTemplateKwargs } : {}),
   };
 }
 
@@ -71,12 +80,13 @@ export class OpenAICompatibleProvider implements ModelProvider {
 
   async stream(turn: ModelTurn): Promise<ModelResponse> {
     if (!this.config) throw notConfigured("openai_compatible.base_url / openai_compatible.api_key");
-    const { name, baseUrl, apiKey, temperature, topP } = this.config;
+    const { name, baseUrl, apiKey, temperature, topP, chatTemplateKwargs } = this.config;
     const tools = toChatTools(turn.tools);
     const body = JSON.stringify({
       model: turn.model,
       messages: toChatMessages(turn.system, turn.messages),
       ...(tools.length ? { tools } : {}),
+      ...(tools.length && chatTemplateKwargs ? { chat_template_kwargs: chatTemplateKwargs } : {}),
       ...(temperature !== undefined ? { temperature } : {}),
       ...(topP !== undefined ? { top_p: topP } : {}),
       max_tokens: turn.maxTokens,

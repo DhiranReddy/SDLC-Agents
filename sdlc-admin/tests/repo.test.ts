@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import test from "node:test";
-import { applyPatch, cloneRepository, createBranch, diffStats, discardChanges, exportPatch, pushBranch, PushRefused, stageAndCommit, workingTreeChanges } from "../src/repo.js";
+import { applyPatch, cloneRepository, createBranch, diffStats, discardChanges, exportPatch, pushBranch, PushRefused, stageAndCommit, updateReviewBranch, workingTreeChanges } from "../src/repo.js";
 
 const execFile = promisify(execFileCallback);
 const root = (origin: string) => path.dirname(origin);
@@ -75,4 +75,27 @@ test("a saved fix patch re-applies edits, new files and deletions to a fresh che
   assert.equal(await applyPatch(checkout, patch, scratch), false);
   assert.equal(await readFile(path.join(checkout, "app.py"), "utf8"), "something else entirely\n");
   await rm(scratch, { force: true });
+});
+
+test("review branch updates reject a stale remote head and never rewrite existing history", async () => {
+  const { origin, checkout } = await fixture();
+  try {
+    await createBranch(checkout, "feature/review");
+    const initial = (await git(checkout, "rev-parse", "HEAD")).trim();
+    await git(checkout, "push", "-q", origin, "feature/review");
+    await writeFile(path.join(checkout, "app.py"), "def add(a, b):\n    return a + b\n");
+    const first = await stageAndCommit(checkout, "review fix");
+    assert.ok(first);
+    await updateReviewBranch(checkout, origin, "feature/review", { base: "dev", expectedHead: initial });
+    await writeFile(path.join(checkout, "extra.py"), "value = 1\n");
+    await stageAndCommit(checkout, "second review fix");
+    await assert.rejects(updateReviewBranch(checkout, origin, "feature/review", { base: "dev", expectedHead: initial }), /stale info|rejected/);
+    assert.equal((await git(root(origin), `--git-dir=${origin}`, "rev-parse", "refs/heads/feature/review")).trim(), first);
+    await assert.rejects(updateReviewBranch(checkout, origin, "dev", { base: "dev", expectedHead: first }), /protected/);
+    await git(checkout, "checkout", "-q", "--detach", initial);
+    await assert.rejects(updateReviewBranch(checkout, origin, "feature/review", { base: "dev", expectedHead: first }), /merge-base/);
+    assert.equal((await git(root(origin), `--git-dir=${origin}`, "rev-parse", "refs/heads/feature/review")).trim(), first);
+  } finally {
+    await rm(root(origin), { recursive: true, force: true });
+  }
 });
