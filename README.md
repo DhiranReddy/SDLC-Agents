@@ -122,11 +122,16 @@ Local regression tests exercise bugs, features and enhancements through real tem
 | Chat, read tickets, start work runs | ✅ | ✅ | ✅ (changes are prepared, not pushed) |
 | Push feature branches (incl. a contributor's prepared fix by run ID) | ✅ | ✅ | ❌ |
 | Raise pull requests; close PRs raised by SDLC Agent | ✅ | ❌ | ❌ |
-| Create, rename, delete teams; invite, re-role, remove members | ✅ | ❌ | ❌ |
+| Create a new team (become its Super admin) | ✅ | ✅ | ✅ |
+| Rename/delete current team; invite, re-role, remove members | ✅ | ❌ | ❌ |
 | Onboard projects, connect ticket systems, notification channels, MCP servers, budget | ✅ | ❌ | ❌ |
 | Activity: sessions, prompts, actions, team health | ✅ | ❌ | ❌ |
 
 Roles are enforced on the server (REST routes and inside every MCP tool); the UI only hides what a role cannot do.
+
+Every account starts as **Admin user** in a private personal workspace, independent of its team roles. Google Workspace domains do not enroll users into shared teams: joining requires an invitation. The selected team belongs to the sign-in session, not the whole account. Chats are limited to that team: members see their own conversations, and that team's Super admins can read other members' conversations and sent attachments without modifying them. Audit/activity access requires Super admin in the selected team. Session activity reports include only activity actually attributed to that team.
+
+Migration `0026_personal_workspaces_and_session_teams.sql` gives existing accounts a new private workspace while preserving existing teams, memberships, conversations and signed-in sessions' selected teams. Existing data remains available by selecting its original team; historical account-wide sessions are not copied into team activity. Review any previously automatic domain memberships manually; this migration does not guess which existing memberships were intentional.
 
 ## Local setup from scratch
 
@@ -492,7 +497,7 @@ Shared-key and managed-identity auth for Azure Blob are future work.
 1. **Sign up or sign in** with any of:
    - **GitHub** (`GET /auth/github/login`) — also stores a GitHub connection with the `repo` scope, so onboarding can
      list the user's public and private repositories immediately.
-   - **Google** (`GET /auth/google/login`) — users of the same Google Workspace domain share an organisation.
+   - **Google** (`GET /auth/google/login`) — each account gets a private workspace; shared teams require invitations.
    - **Email and password** (`POST /auth/signup`, `POST /auth/login`) — scrypt-hashed, rate-limited, personal workspace.
 
    `GET /auth/providers` reports which methods are configured so the sign-in page can disable the rest. Google and

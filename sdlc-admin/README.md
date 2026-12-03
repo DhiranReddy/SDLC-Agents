@@ -147,7 +147,7 @@ The run detail page streams sandbox stdout/stderr over the existing run-event st
 
 ## Roles and permissions
 
-A user can belong to several teams (`team_memberships`); `users.org_id` is the team they currently work in. Every request resolves the user's role in that team, and routes and MCP tools check it.
+A user can belong to several teams (`team_memberships`). `auth_sessions.active_org_id` selects the current team per sign-in session; `users.org_id` is the account's home reference, not its authorization context. Every request resolves active membership in the session's team, and routes and MCP tools check that role. Every account also has `account_role: admin_user` and may create a team, regardless of its role elsewhere. Its private personal workspace displays **Admin user**, not a global Super admin role.
 
 | Permission set (`src/models.ts`) | Roles                           | Used for                                                                                          |
 | -------------------------------- | ------------------------------- | ------------------------------------------------------------------------------------------------- |
@@ -156,7 +156,11 @@ A user can belong to several teams (`team_memberships`); `users.org_id` is the t
 | `pushRoles`                      | Super admin, Solution developer | Pushing feature branches, including `POST /runs/:id/push`                                         |
 | `pullRequestRoles`               | Super admin                     | Raising and closing pull requests                                                                 |
 
-Rules: the team always keeps one active Super admin; nobody changes their own role or removes themselves; only Super admins create teams; deleting a team first moves every member (with their GitHub/Jira connections) to another of their teams.
+Rules: the team always keeps one active Super admin; nobody changes their own role or removes themselves. Any account may create a new team and becomes its Super admin, without changing its roles or other sessions elsewhere. Personal workspaces cannot be joined by invitation or deleted as teams. Google Workspace domains never grant membership. Deleting a team first moves affected members (with their GitHub/Jira connections) to another team or their personal workspace.
+
+Chat reads require active membership in the selected team: members read their own conversations; Super admins can also read teammates' conversations and sent attachments. Only the owner may send, pin, delete, upload/remove attachments or decide plans. Audit and activity are restricted to the selected team's Super admins. Team session reports start at first authenticated use in that team, with bounded approximate active time; account-wide session history is never substituted.
+
+Migration `0026_personal_workspaces_and_session_teams.sql` adds a new private home for existing accounts without moving/deleting existing team data or memberships. Existing sessions keep their selected team; new sign-ins start in the personal workspace. Review legacy automatic domain memberships explicitly. Historical sessions without team-attributed activity are omitted from team session reports.
 
 ## APIs overview
 
@@ -180,7 +184,7 @@ All routes except sign-in, invite lookup, webhooks and health need `Authorizatio
 | Method & path                                             | Who           | Purpose                                                                              |
 | --------------------------------------------------------- | ------------- | ------------------------------------------------------------------------------------ |
 | `GET /teams`                                              | User          | Teams you belong to, with your role in each                                          |
-| `POST /teams`                                             | Super admin   | Create a team (you become its Super admin)                                           |
+| `POST /teams`                                             | User          | Create a team (you become its Super admin; this session selects it)                 |
 | `POST /teams/switch`                                      | User          | Switch your current team                                                             |
 | `PATCH /team` · `DELETE /team`                            | Super admin   | Rename / delete the current team (`confirm_name` required)                           |
 | `GET /team/members`                                       | User          | Members of the current team                                                          |
@@ -189,7 +193,7 @@ All routes except sign-in, invite lookup, webhooks and health need `Authorizatio
 | `GET /team/invites/lookup` · `POST /team/invites/accept`  | Public / user | Accept page: joining adds the team and makes it current                              |
 | `GET /team/audit`                                         | Super admin   | Audit log, filter by action category and actor                                       |
 | `GET /team/activity`                                      | Super admin   | Team health (runs, success rate, run time, tokens, failures) and per-member activity |
-| `GET /team/activity/sessions` · `/prompts`                | Super admin   | Sign-in sessions with durations; prompts sent to the agent                           |
+| `GET /team/activity/sessions` · `/prompts`                | Super admin   | Team-attributed session activity and prompts sent in this team                       |
 
 ### Connections, projects and optional tickets
 

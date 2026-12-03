@@ -30,7 +30,7 @@ import {
   Workflow,
 } from "lucide-react";
 import { toast } from "sonner";
-import { api, type CurrentUser, type Project, type Run } from "@/lib/api";
+import { api, publishTeamChange, subscribeContextChange, type CurrentUser, type Project, type Run } from "@/lib/api";
 import { roleLabel, teamApi } from "@/lib/team-api";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
@@ -93,6 +93,7 @@ export function useWorkspace(): WorkspaceData {
 
 /** Opens chat in the newly current team; a full load resets every page's team-scoped data. */
 export function openCurrentTeam(path = "/chat"): void {
+  publishTeamChange();
   window.location.assign(path);
 }
 
@@ -137,6 +138,14 @@ export function WorkspaceShell({ children, defaultOpen = true }: { children: Rea
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [createTeamOpen, setCreateTeamOpen] = useState(false);
   const [switching, setSwitching] = useState("");
+
+  useEffect(() => subscribeContextChange(() => {
+    setUser(null);
+    setProjects([]);
+    setRuns([]);
+    setWorkspaceReady(false);
+    window.location.assign("/chat");
+  }), []);
 
   const refresh = useCallback(async () => {
     const [projectResult, runResult] = await Promise.all([api.projects(), api.runs()]);
@@ -215,7 +224,7 @@ export function WorkspaceShell({ children, defaultOpen = true }: { children: Rea
   const isDark = resolvedTheme === "dark";
   const permissions = user.permissions;
   const organisationItems = organisation.filter((item) => !item.adminOnly || permissions.view_activity);
-  const teams = user.teams.length ? user.teams : [{ id: user.org.id, name: user.org.name, role: user.role, is_current: true, member_count: 0, project_count: 0, created_at: "" }];
+  const teams = user.teams.length ? user.teams : [{ id: user.org.id, name: user.org.name, role: user.role, is_personal: user.org.is_personal, is_current: true, member_count: 0, project_count: 0, created_at: "" }];
   const currentLabel = pathname.startsWith("/settings")
     ? "Settings"
     : [...navigation, ...organisation].find((item) => pathname === item.href || pathname.startsWith(`${item.href}/`))?.label ?? "Overview";
@@ -261,7 +270,7 @@ export function WorkspaceShell({ children, defaultOpen = true }: { children: Rea
                           <span className="grid size-6 shrink-0 place-items-center rounded-sm border bg-background text-xs font-semibold">{(team.name[0] ?? "T").toUpperCase()}</span>
                           <span className="grid min-w-0 flex-1 leading-tight">
                             <span className="truncate">{team.name}</span>
-                            <span className="truncate text-xs text-muted-foreground">{roleLabel(team.role)}</span>
+                            <span className="truncate text-xs text-muted-foreground">{team.is_personal ? "Admin user" : roleLabel(team.role)}</span>
                           </span>
                           {switching === team.id ? <Spinner className="ml-auto" /> : team.is_current ? <Check className="ml-auto" aria-label="Current team" /> : null}
                         </DropdownMenuItem>
@@ -271,7 +280,7 @@ export function WorkspaceShell({ children, defaultOpen = true }: { children: Rea
                     <DropdownMenuItem asChild><Link href="/projects"><FolderKanban /> Projects<DropdownMenuShortcut>{projects.length}</DropdownMenuShortcut></Link></DropdownMenuItem>
                     <DropdownMenuItem asChild><Link href="/team"><Users /> Team settings</Link></DropdownMenuItem>
                     {permissions.onboard_projects && <DropdownMenuItem asChild><Link href="/onboarding?step=1"><FolderPlus /> Onboard projects</Link></DropdownMenuItem>}
-                    {permissions.manage_team && (
+                    {permissions.create_team && (
                       <>
                         <DropdownMenuSeparator />
                         <DropdownMenuItem onSelect={() => setCreateTeamOpen(true)}><Plus /> Create team</DropdownMenuItem>
@@ -413,13 +422,13 @@ export function WorkspaceShell({ children, defaultOpen = true }: { children: Rea
           <main id="main-content" tabIndex={-1} className="flex min-w-0 flex-1 flex-col outline-none">{children}</main>
         </SidebarInset>
         <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} projects={projects} runs={runs} onSignOut={signOut} canOnboard={permissions.onboard_projects} canViewActivity={permissions.view_activity} />
-        {permissions.manage_team && <CreateTeamDialog open={createTeamOpen} onOpenChange={setCreateTeamOpen} />}
+        {permissions.create_team && <CreateTeamDialog open={createTeamOpen} onOpenChange={setCreateTeamOpen} />}
       </SidebarProvider>
     </WorkspaceContext.Provider>
   );
 }
 
-function CreateTeamDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+export function CreateTeamDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");

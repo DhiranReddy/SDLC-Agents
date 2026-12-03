@@ -52,7 +52,7 @@ In one line: **sign in → choose team → onboard a repo → describe a bug, fe
 | UI element                                                                         | Super admin | Solution developer |        Contributor        |
 | ---------------------------------------------------------------------------------- | :---------: | :----------------: | :-----------------------: |
 | Team switcher (switch between own teams)                                           |     ✅      |         ✅         |            ✅             |
-| "Create team" in the switcher                                                      |     ✅      |         —          |             —             |
+| "Create team" on the Team page and in the switcher                                 |     ✅      |         ✅         |            ✅             |
 | Team page: invite, change role, deactivate, remove, rename, delete                 |     ✅      |     read-only      |         read-only         |
 | Onboarding wizard, "Onboard projects…" in the projects dropdown                    |     ✅      |         —          |             —             |
 | Start work runs from chat                                                          |     ✅      |         ✅         | ✅ (changes are prepared) |
@@ -64,7 +64,7 @@ In one line: **sign in → choose team → onboard a repo → describe a bug, fe
 
 ## The flow in the UI
 
-1. **Sign in** at `/login`. The sidebar header shows the current team and your role; the switcher lists your other teams.
+1. **Sign in** at `/login`. Your private workspace displays **Admin user**. The sidebar header shows the current workspace/team and your role; the switcher lists your other teams. Any account can open **Team** and click **Create team** at the top-right (also available in the switcher). Enter a name to create and switch into a team as its Super admin, then use **Team → Invite member** to add people.
 2. **Onboard** (Super admin): `/onboarding` connects GitHub or Azure DevOps, lists the repositories you can access, and onboards only the ones you tick, each with its own base branch and result. Already-onboarded repositories are marked.
 3. **Chat**: describe a bug, feature or enhancement and choose a project; no ticket is required. The agent may show a plan card for approval before starting work. If you provide a ticket ID, the agent can import its details and acceptance criteria. Progress streams into the conversation.
 4. **Run**: `/runs/[id]` shows each step live: cloning, fixing (every tool call, with the reason when one fails), verification checks, push. Edit-only runs are labelled _not verified_. Failed/cancelled runs offer a confirmed retry retaining the original model and requirements. Awaiting-input runs show **Answer and retry** with the clarification question. The editable dialog includes prior guidance, warns that a separate branch may be pushed and never carries over approval to update an existing PR. The full timeline is refreshed when polling or SSE reports completion.

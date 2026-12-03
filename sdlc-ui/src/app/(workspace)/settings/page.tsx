@@ -125,7 +125,7 @@ export default function SettingsPage() {
             </div>
             <div className="space-y-1">
               <dt className="flex items-center gap-1.5 text-muted-foreground"><ShieldCheck className="size-3.5" aria-hidden="true" /> Role</dt>
-              <dd><RoleBadge role={user.role} /></dd>
+              <dd>{user.org.is_personal ? "Admin user" : <RoleBadge role={user.role} />}</dd>
             </div>
           </dl>
         </CardContent>

@@ -75,7 +75,7 @@ export const teamApi = {
     return request<AuditPage>(`/team/audit?${query}`);
   },
   teams: () => request<{ items: TeamSummary[] }>("/teams"),
-  /** Super admin only; the new team becomes the current one. */
+  /** Any account may create a team; it becomes the current one. */
   createTeam: (name: string) => request<TeamSummary>("/teams", json({ name })),
   switchTeam: (teamId: string) => request<{ team_id: string; role: Role }>("/teams/switch", json({ team_id: teamId })),
   renameTeam: (name: string) => request<{ id: string; name: string }>("/team", { ...json({ name }), method: "PATCH" }),

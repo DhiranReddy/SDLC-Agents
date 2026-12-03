@@ -7,6 +7,7 @@ import {
   Mail,
   MoreHorizontal,
   Pencil,
+  Plus,
   Trash2,
   TriangleAlert,
   UserCheck,
@@ -58,7 +59,7 @@ import { InviteForm, InviteLink } from "../../components/invite-form";
 import { RoleSelect } from "../../components/role-select";
 import { TimeAgo } from "../../components/time-ago";
 import { IconTile, Page, PageHeader, RoleBadge, StatusBadge } from "../../components/ui";
-import { openCurrentTeam, UserAvatar, useWorkspace } from "../../components/workspace-shell";
+import { CreateTeamDialog, openCurrentTeam, UserAvatar, useWorkspace } from "../../components/workspace-shell";
 
 const errorText = (reason: unknown) => (reason instanceof Error ? reason.message : String(reason));
 
@@ -71,13 +72,14 @@ type Confirming = { kind: "toggle" | "remove"; member: Member } | null;
 
 export default function TeamPage() {
   const { user, reloadUser } = useWorkspace();
-  const isAdmin = user.permissions.manage_team;
+  const isAdmin = user.permissions.manage_team && !user.org.is_personal;
   const [members, setMembers] = useState<Member[] | null>(null);
   const [invites, setInvites] = useState<Invite[]>([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState("");
   const [confirming, setConfirming] = useState<Confirming>(null);
   const [inviteOpen, setInviteOpen] = useState(false);
+  const [createTeamOpen, setCreateTeamOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [tab, setTab] = useState("members");
 
@@ -142,10 +144,19 @@ export default function TeamPage() {
       <PageHeader
         eyebrow="Team"
         title={isAdmin ? <TeamName name={user.org.name} onRenamed={reloadUser} /> : user.org.name}
-        description={isAdmin
+        description={user.org.is_personal
+          ? "Your personal workspace is private. Create a team to invite others."
+          : isAdmin
           ? "Invite teammates, manage their roles and review what happened in this team."
           : <>The people in this team. You&apos;re a <span className="font-medium text-foreground">{user.role_label}</span> — ask a Super admin to change roles or invite someone.</>}
-        actions={isAdmin && <Button onClick={() => setInviteOpen(true)}><UserPlus data-icon="inline-start" /> Invite member</Button>}
+        actions={
+          <div className="flex flex-wrap gap-2">
+            {user.permissions.create_team && (
+              <Button variant={isAdmin ? "outline" : "default"} onClick={() => setCreateTeamOpen(true)}><Plus data-icon="inline-start" /> Create team</Button>
+            )}
+            {isAdmin && <Button onClick={() => setInviteOpen(true)}><UserPlus data-icon="inline-start" /> Invite member</Button>}
+          </div>
+        }
       />
       {error && (
         <Alert variant="destructive">
@@ -212,7 +223,7 @@ export default function TeamPage() {
                               label={`Role for ${display(member)}`}
                             />
                           ) : (
-                            <RoleBadge role={member.role} />
+                            user.org.is_personal ? <span>Admin user</span> : <RoleBadge role={member.role} />
                           )}
                         </TableCell>
                         <TableCell className="hidden sm:table-cell">
@@ -354,6 +365,7 @@ export default function TeamPage() {
         </AlertDialogContent>
       </AlertDialog>
 
+      {user.permissions.create_team && <CreateTeamDialog open={createTeamOpen} onOpenChange={setCreateTeamOpen} />}
       {isAdmin && <InviteDialog open={inviteOpen} onOpenChange={setInviteOpen} onInvited={load} />}
       {isAdmin && <DeleteTeamDialog open={deleteOpen} onOpenChange={setDeleteOpen} teamName={user.org.name} />}
     </Page>

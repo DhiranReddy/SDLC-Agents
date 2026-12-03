@@ -87,7 +87,7 @@ export default function ActivityPage() {
       <Page>
         <PageHeader eyebrow="Team" title="Activity" />
         <EmptyBlock icon={ShieldCheck} title="Only Super admins can view activity" className="py-16" action={<Button asChild variant="outline"><Link href="/team">See your team</Link></Button>}>
-          Team health, sign-in sessions and prompts are visible to the team&apos;s Super admins. You&apos;re a {user.role_label} in {user.org.name}.
+          Team health, team-scoped sessions and prompts are visible to the team&apos;s Super admins. You&apos;re a {user.role_label} in {user.org.name}.
         </EmptyBlock>
       </Page>
     );
@@ -154,7 +154,7 @@ export default function ActivityPage() {
           </div>
 
           <FailuresCard failures={health.failures} />
-          <MembersTable summary={summary} currentUserId={user.id} />
+          <MembersTable summary={summary} currentUserId={user.id} isPersonal={user.org.is_personal} />
 
           <Tabs value={tab} onValueChange={setTab} className="gap-4">
             <TabsList aria-label="Activity details" className="h-9">
@@ -203,7 +203,7 @@ function FailuresCard({ failures }: { failures: ActivitySummary["health"]["failu
   );
 }
 
-function MembersTable({ summary, currentUserId }: { summary: ActivitySummary; currentUserId: string }) {
+function MembersTable({ summary, currentUserId, isPersonal }: { summary: ActivitySummary; currentUserId: string; isPersonal: boolean }) {
   const members = [...summary.members].sort((a, b) => (b.last_active_at ?? "").localeCompare(a.last_active_at ?? ""));
   const num = (value: number) => <span className={cn("tabular-nums", value === 0 && "text-muted-foreground")}>{value.toLocaleString()}</span>;
   return (
@@ -243,7 +243,7 @@ function MembersTable({ summary, currentUserId }: { summary: ActivitySummary; cu
                         {member.user_id === currentUserId && <span className="ml-1.5 text-xs font-normal text-muted-foreground">(you)</span>}
                       </p>
                       <div className="flex items-center gap-1.5">
-                        <RoleBadge role={member.role} className="h-5 px-2 text-[11px]" />
+                        {isPersonal ? <span className="text-xs">Admin user</span> : <RoleBadge role={member.role} className="h-5 px-2 text-[11px]" />}
                         {!member.is_active && <StatusBadge className="h-5 px-2 text-[11px]">Deactivated</StatusBadge>}
                       </div>
                     </div>
@@ -333,7 +333,7 @@ function SessionsTab({ active, members }: { active: boolean; members: MemberOpti
     <Card className="gap-0 py-0">
       <CardHeader className="flex flex-wrap items-center justify-between gap-3 border-b py-4">
         <div className="space-y-1">
-          <CardTitle className="flex items-center gap-2"><LogIn className="size-4 text-muted-foreground" aria-hidden="true" /> Sign-in sessions</CardTitle>
+          <CardTitle className="flex items-center gap-2"><LogIn className="size-4 text-muted-foreground" aria-hidden="true" /> Team session activity</CardTitle>
           <CardDescription>When members signed in, how long they stayed and from where, newest first.</CardDescription>
         </div>
         <MemberFilter members={members} value={member} onChange={setMember} />
@@ -344,16 +344,16 @@ function SessionsTab({ active, members }: { active: boolean; members: MemberOpti
         ) : items === null ? (
           <div className="flex flex-col gap-3 p-4">{[0, 1, 2, 3].map((key) => <Skeleton key={key} className="h-10 w-full" />)}</div>
         ) : items.length === 0 ? (
-          <EmptyBlock icon={LogIn} title="No sessions" className="m-4">Sign-ins appear here once members use SDLC Agent.</EmptyBlock>
+          <EmptyBlock icon={LogIn} title="No sessions" className="m-4">Sessions appear after members use this team. Account-wide sign-in history is not included.</EmptyBlock>
         ) : (
           <>
             <Table>
               <TableHeader>
                 <TableRow>
                   <TableHead className="pl-4">Member</TableHead>
-                  <TableHead>Signed in</TableHead>
+                  <TableHead>First active in team</TableHead>
                   <TableHead className="hidden md:table-cell">Last active</TableHead>
-                  <TableHead className="text-right">Duration</TableHead>
+                  <TableHead className="text-right">Approx. active time</TableHead>
                   <TableHead>Status</TableHead>
                   <TableHead className="hidden lg:table-cell">IP address</TableHead>
                   <TableHead className="hidden pr-4 lg:table-cell">Browser</TableHead>
