@@ -23,17 +23,16 @@ jobs:
         env:
           POSTGRES_USER: sdlc
           POSTGRES_PASSWORD: sdlc
-          POSTGRES_DB: sdlc_test
+          POSTGRES_DB: postgres
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U sdlc -d sdlc_test"
+          --health-cmd "pg_isready -U sdlc -d postgres"
           --health-interval 5s
           --health-timeout 3s
           --health-retries 20
     env:
       # No config/config.yaml in CI: settings come from the environment (see sdlc-admin/src/config.ts).
-      DATABASE_URL: postgresql://sdlc:sdlc@localhost:5432/sdlc_test
       NEXT_TELEMETRY_DISABLED: "1"
     steps:
       - uses: actions/checkout@v4
@@ -53,6 +52,12 @@ jobs:
           echo "SECURITY_JWT_SECRET=$jwt_secret" >> "$GITHUB_ENV"
 
       - run: npm ci
+
+      - name: Create isolated test database
+        run: |
+          test_db="sdlc_ci_$(openssl rand -hex 4)"
+          docker exec "${{ job.services.postgres.id }}" psql -U sdlc -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE \"$test_db\";"
+          echo "DATABASE_URL=postgresql://sdlc:sdlc@localhost:5432/$test_db" >> "$GITHUB_ENV"
 
       - name: Typecheck
         run: npm run typecheck

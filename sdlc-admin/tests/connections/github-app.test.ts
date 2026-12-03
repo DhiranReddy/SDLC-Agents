@@ -147,6 +147,7 @@ test("installation management routes require a team super admin", async () => {
   )).rows[0].id;
   const developer = await createSession(id, {});
   const adminSession = await createSession(admin.id, {});
+  await pool.query("UPDATE auth_sessions SET active_org_id = $1 WHERE user_id = ANY($2::uuid[])", [admin.org_id, [id, admin.id]]);
   const app = Fastify({ logger: false });
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);

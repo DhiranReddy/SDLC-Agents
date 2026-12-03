@@ -26,8 +26,8 @@ async function login(orgId: string): Promise<string> {
   const suffix = randomUUID();
   const user = (await pool.query<{ id: string }>("INSERT INTO users(org_id,google_sub,email,role) VALUES($1,$2,$3,'developer') RETURNING id",
     [orgId, suffix, `${suffix}@example.test`])).rows[0].id;
-  const session = (await pool.query<{ id: string }>(`INSERT INTO auth_sessions(user_id,refresh_token_hash,expires_at,absolute_expires_at)
-    VALUES($1,$2,now()+interval '1 day',now()+interval '1 day') RETURNING id`, [user, suffix.replace(/-/g, "").padEnd(64, "0")])).rows[0].id;
+  const session = (await pool.query<{ id: string }>(`INSERT INTO auth_sessions(user_id,refresh_token_hash,expires_at,absolute_expires_at,active_org_id)
+    VALUES($1,$2,now()+interval '1 day',now()+interval '1 day',$3) RETURNING id`, [user, suffix.replace(/-/g, "").padEnd(64, "0"), orgId])).rows[0].id;
   return (await signAccessToken({ user_id: user, session_id: session })).token;
 }
 
