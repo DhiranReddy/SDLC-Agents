@@ -59,6 +59,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { RunDetailSkeleton } from "../../../components/page-skeletons";
 import { RetryRunDialog } from "../../../components/retry-run-dialog";
 import { RequirementsReview, RunDiffReview } from "../../../components/run-review";
+import { PrReadiness } from "../../../components/pr-readiness";
 import { Eyebrow, IconTile, isActiveRun, Page, RunBadge, runStatusLabel } from "../../../components/ui";
 import { useWorkspace } from "../../../components/workspace-shell";
 
@@ -692,6 +693,7 @@ function RunDetail({ id }: { id: string }) {
 
           <RequirementsReview run={run} />
           <RunDiffReview key={`${run.id}:${run.status}`} runId={run.id} />
+          {run.pr_number && <PrReadiness key={run.id} runId={run.id} projectId={run.project_id} />}
 
           <SectionCard
             title="Verification checks"
