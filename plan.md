@@ -50,12 +50,16 @@ Status: `[ ]` not started · `[~]` in progress · `[x]` done · `[!]` blocked
 ### Usability
 - [~] **Chat** — conversation search, pinned chats, share a chat with a teammate, `@ticket` / `@file` mentions in the composer. _(Search and private pinned chats exist; sharing and mentions remain.)_
 - [~] **Live run page** — streamed log with collapsible steps and estimated time left. _(Resumable SSE activity, reconnects, status polling, activity filtering, bounded sandbox stdout/stderr, and live file-operation paths are implemented; collapsible steps and estimated time remain.)_
+- [x] **Live Workspace** — unified Activity/Terminal/Files/Diff/Preview/Evidence/Intelligence tabs with real events and recorded command outcomes, never fabricated progress.
+- [~] **Private app previews** — explicitly approved, exact-published-commit Docker previews, per-preview subdomains, session-bound private grants, expiry and cleanup. Initial support needs Node-enabled images; active working trees, WebSockets, application sessions and multi-service previews remain.
+- [~] **Visual verification** — actual isolated Playwright desktop/mobile HTTP, console, overflow and axe checks with separately consented screenshots. Arbitrary business-flow automation and the real Docker trial remain outstanding.
+- [x] **Execution replay/evidence** — bounded chronological replay/export, source/check/diff provenance and authenticated, size-limited, expiring artifacts. Screenshot contents cannot be guaranteed secret-redacted.
 - [x] **Onboarding checklist** — connect repo → connect tracker → first fix, shown on the chat home.
 
 ## Phase 3 — differentiators
 
 - [x] **Repo memory** — editable, curated per-project notes (build quirks and conventions) supplied as bounded reference context to fix runs; automatic learning remains out of scope.
-- [ ] **Codebase index** — search/embeddings over the repo so planning is faster and cheaper.
+- [~] **Codebase index** — bounded commit-aware lexical search and advisory component/test suggestions, supplied to planning and the run UI. Embeddings, semantic call graphs and complete dependency-impact analysis are not implemented.
 - [~] **Policies** — protected paths, change limits, base branch and per-project start/push/PR role restrictions are configurable and enforced; required reviewers and ticket filters (e.g. priority ≥ P2) remain.
 - [~] **Value dashboard** — project Insights includes merge rate, observed workflow frequency/failure, reported recovery and per-model estimated spend per merged outcome. Definitions distinguish request-to-observed-merge from DORA lead time; missing prices/timestamps remain unavailable. Time-saved and independently measured production outcomes are not invented.
 - [ ] **Model routing** — cheaper model for planning, stronger for fixing, automatic fallback on provider errors.

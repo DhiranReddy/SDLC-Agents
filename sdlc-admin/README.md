@@ -251,6 +251,31 @@ Configure `github_app.id`, `github_app.slug` and a PEM `github_app.private_key` 
 
 App-backed onboarding issues fresh installation tokens scoped to one repository and validates the provider response. Contents and Pull requests permissions are needed for repository work; delivery workflows additionally require Actions access. The pipeline refreshes host Git authentication before publication rather than reusing a potentially expired clone token. Existing OAuth-backed projects stay OAuth-backed. Disconnecting local App association blocks future use by App-backed projects, but does not revoke tokens already issued by GitHub; remove/revoke the installation in GitHub when immediate revocation is required. No App credentials are exposed to the UI or sandbox.
 
+### Live Workspace APIs and private preview gateway
+
+| Method and path | Behavior |
+|---|---|
+| `GET /runs/:id/preview` | Member; infrastructure availability and latest preview status, no execution |
+| `POST /runs/:id/preview` | Project push roles; `{approved:true,commit_sha,command,port,ttl_minutes}`; exact published commit, port 1024-65535, lifetime 5-30 minutes |
+| `POST /runs/:id/preview/:preview_id/stop` | Project push roles; `{approved:true}` destroys the owned container and revokes grants |
+| `POST /runs/:id/preview/:preview_id/link` | Member; `{}` returns a one-use, session-bound link, valid at most five minutes |
+| `POST /runs/:id/preview/:preview_id/verify` | Project push roles; `{approved:true,path:"/"}` runs actual desktop/mobile browser checks and stores private artifacts |
+| `GET /runs/:id/evidence` | Member; bounded chronological replay, check/diff provenance, artifact metadata and explicit expiry/truncation |
+| `GET /runs/:id/evidence/artifacts/:artifact_id` | Member; authenticated download, bound to the run/SHA and retention |
+| `GET /runs/:id/intelligence?query=profile` | Member; bounded lexical results and advisory component/test suggestions at a recorded commit; optional `commit_sha` |
+
+Previews are disabled unless `WORKSPACE_PREVIEW_ORIGIN` is configured, for example `https://{id}.preview.example.net`. Use wildcard DNS/TLS for that dedicated domain, preserve Host through the reverse proxy and route to `WORKSPACE_PREVIEW_PORT` (default 8101, separate from the API port). Do not expose the API's authenticated origin as the preview origin. Development alone permits `http://{id}.localhost:8101`. The gateway starts with the API, uses no request URL/cookie logging, and forwards neither user credentials nor upstream Set-Cookie headers. A ticket is consumed once and redeemed into a host-only HttpOnly cookie; every subsequent request checks the live session, active membership, matching run SHA and expiration.
+
+The server clones/checks out the exact published source with SCM credentials outside the sandbox. Only filtered tracked regular files enter the disposable container. Runtime images must include Node.js for the bounded loopback HTTP bridge; no repository code runs on the API host. Dependency installation follows `SANDBOX_NETWORK`; `open` is broad outbound access, not an egress allowlist. Use dedicated Docker workers and network controls, or `none` with prebuilt dependencies, for stronger install-time isolation. Runtime network attachments are removed before readiness. Containers publish no host ports, run non-root with read-only rootfs and resource limits, and auto-remove at their bounded lifetime. A 30-second sweep expires database grants; stopping and late-start fences prevent abandoned requests from resurrecting a stopped preview. Two active previews per team are allowed.
+
+The first gateway supports GET/HEAD, uncompressed responses up to 1 MiB, same-preview redirects and isolated per-preview subdomains. It blocks other methods/external redirects and does not provide WebSockets, application login cookies, multi-service startup or active-working-tree previews. Configure an explicit start command suitable for the project's runtime; it is not guessed or executed automatically.
+
+Browser verification uses a separate `mcr.microsoft.com/playwright:v<VERSION>-noble` worker matching the pinned production `playwright-core` package. Trusted host tooling and axe are copied to that worker, not installed from repository-controlled code. It shares the preview's disconnected loopback network, blocks external browser requests, records 1280x800 and 390x844 viewports, HTTP status, console/page errors, horizontal overflow, accessibility violations and screenshots. The audit context bypasses page CSP to inject axe; CSP enforcement is not being tested. This is a bounded smoke check, not arbitrary business-flow automation or semantic requirement proof. Image pulls and a working Docker daemon are prerequisites. Browser verification has separate consent because screenshots can contain sensitive content; textual redaction cannot guarantee screenshot sanitization.
+
+Artifacts are limited to 2 MiB each, 10 MiB/100 per run. Replay is capped at 5,000 events with explicit truncation. Evidence and repository indexes expire under `RETENTION_RUN_EVENTS_DAYS` and are removed by maintenance. Repository intelligence is a bounded lexical index, not embeddings/call-graph analysis; its planning context is untrusted reference and suggestions never replace independent full project checks.
+
+`npm run test:browser --workspace sdlc-admin` exercises the actual browser runner against trusted local fixtures; install Chromium through the existing UI Playwright tooling first. This separate test does not execute customer repository code on the host and does not claim Docker validation. Database tests must still use an explicitly isolated database.
+
 ### Production feedback APIs
 
 | Method and path | Access and behavior |
