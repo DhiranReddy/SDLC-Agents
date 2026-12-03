@@ -144,6 +144,26 @@ async function throttle(keys: string[], message = "Too many attempts."): Promise
 export async function authRoutes(fastify: FastifyInstance): Promise<void> {
   const app = fastify.withTypeProvider<ZodTypeProvider>();
 
+  const onboardingStep = z.enum(["source", "jira", "team", "complete"]);
+  app.get("/auth/onboarding", {
+    preHandler: authenticate,
+    schema: { tags: [TAG], security: bearer, response: { 200: z.object({ step: onboardingStep }) } },
+  }, async (request) => {
+    const result = await pool.query<{ onboarding_step: z.infer<typeof onboardingStep> }>(
+      "SELECT onboarding_step FROM users WHERE id = $1", [currentUser(request).id],
+    );
+    return { step: result.rows[0].onboarding_step };
+  });
+  app.patch("/auth/onboarding", {
+    preHandler: authenticate,
+    schema: { tags: [TAG], security: bearer, body: z.object({ step: onboardingStep }), response: { 200: z.object({ step: onboardingStep }) } },
+  }, async (request) => {
+    const result = await pool.query<{ onboarding_step: z.infer<typeof onboardingStep> }>(
+      "UPDATE users SET onboarding_step = $2 WHERE id = $1 RETURNING onboarding_step", [currentUser(request).id, request.body.step],
+    );
+    return { step: result.rows[0].onboarding_step };
+  });
+
   app.get("/auth/providers", {
     schema: {
       tags: [TAG],

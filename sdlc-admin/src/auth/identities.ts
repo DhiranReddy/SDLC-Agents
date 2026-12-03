@@ -67,8 +67,8 @@ export async function upsertOAuthUser(identity: OAuthIdentity): Promise<{ id: st
 
     const { orgId, role } = await createOrg(client, `${identity.name ?? identity.email}'s workspace`);
     const created = await client.query<{ id: string }>(
-      `INSERT INTO users (org_id, ${idColumn}, email, name, picture_url, role, email_verified)
-       VALUES ($1, $2, $3, $4, $5, $6, true) RETURNING id`,
+      `INSERT INTO users (org_id, ${idColumn}, email, name, picture_url, role, email_verified, onboarding_step)
+       VALUES ($1, $2, $3, $4, $5, $6, true, 'source') RETURNING id`,
       [orgId, identity.subject, identity.email, identity.name, identity.picture, role],
     );
     await client.query("UPDATE orgs SET personal_owner_id = $2, created_by_id = $2 WHERE id = $1", [orgId, created.rows[0].id]);
@@ -117,8 +117,8 @@ export async function createPasswordUser(input: { email: string; password: strin
     if (taken.rowCount) throw conflict("An account with this email already exists. Sign in instead.");
     const { orgId, role } = await createOrg(client, `${input.name}'s workspace`);
     const created = await client.query<{ id: string }>(
-      `INSERT INTO users (org_id, email, name, role, password_hash, email_verified)
-       VALUES ($1, $2, $3, $4, $5, false) RETURNING id`,
+      `INSERT INTO users (org_id, email, name, role, password_hash, email_verified, onboarding_step)
+       VALUES ($1, $2, $3, $4, $5, false, 'source') RETURNING id`,
       [orgId, input.email, input.name, role, passwordHash],
     );
     await client.query("UPDATE orgs SET personal_owner_id = $2, created_by_id = $2 WHERE id = $1", [orgId, created.rows[0].id]);
