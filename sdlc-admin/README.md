@@ -32,7 +32,7 @@ In one line: **REST + SSE API → chat agent with platform tools → background 
 | `src/projects.ts`, `src/scm/`, `src/tickets/`         | Project onboarding, GitHub / Azure Repos REST clients, Jira / Azure Boards clients                                    |
 | `src/lifecycle/`, `src/routes/lifecycle.ts`           | Approval-gated PR follow-ups and ticket sync; audited release and health evidence                                     |
 | `src/chat/`                                           | Chat sessions, system prompt, streaming, plans, attachments, model and tool options                                   |
-| `src/agent/`                                          | Agent loop, model providers, MCP toolbox, `servers/platform.ts` (19 tools) and `servers/fix.ts` (14 tools)            |
+| `src/agent/`                                          | Agent loop, model providers, MCP toolbox, `servers/platform.ts` (20 tools) and `servers/fix.ts` (14 tools)            |
 | `src/runs/`                                           | Fix run service, pipeline, workspace (host clone + sandbox), events, guardrails                                       |
 | `src/sandbox/`                                        | `SandboxDriver` interface, Docker driver, Fly Machines stub                                                           |
 | `src/notifications/`, `src/mail/`                     | Slack / Teams / Outlook / Gmail senders and transactional mail                                                        |
@@ -91,13 +91,14 @@ Settings come from `config/config.yaml` at the repository root (git-ignored); `<
 | ------------------------------- | ------------------------------------------------------------------- | -------------------------------------------------------------------- |
 | `google`                        | `client_id`, `client_secret`                                        | "Continue with Google"                                               |
 | `github_oauth`                  | `client_id`, `client_secret`                                        | "Continue with GitHub", repository listing, clone and push           |
+| `github_app`                    | `id`, `slug`, `private_key`                                         | Team installation access with short-lived repository-scoped tokens; OAuth sign-in remains available |
 | `azure_devops_oauth`            | `client_id`, `client_secret`, `tenant_id` (default `organizations`) | Azure Repos and Azure Boards                                         |
 | `atlassian_oauth`               | `client_id`, `client_secret`                                        | Jira Cloud tickets and comments                                      |
 | `gmail`                         | `client_id`, `client_secret`, `refresh_token`, `sender`             | Email via the Gmail API (scope `gmail.send`)                         |
 | `outlook`                       | `tenant_id`, `client_id`, `client_secret`, `sender`                 | Email via Microsoft Graph `Mail.Send`                                |
 | `mail.provider`                 | `outlook` / `gmail` / `log`                                         | Unset picks the first configured sender, else emails are only logged |
 | `notifications.email_requester` | default `true`                                                      | Email the person who started a fix at every stage                    |
-| `webhooks`                      | `github_secret`, `azure_devops_secret`                              | PR merged / closed events                                            |
+| `webhooks`                      | `github_secret`, `azure_devops_secret`, `jira_secret`                | PR lifecycle and authenticated ticket-trigger proposals               |
 
 ### AI models
 
@@ -197,6 +198,7 @@ All routes except sign-in, invite lookup, webhooks and health need `Authorizatio
 | `GET /connections` · `DELETE /connections/:provider`             | User               | Your GitHub / Azure DevOps / Atlassian connections               |
 | `GET /connections/:provider/authorize` · `/callback`             | User               | OAuth connect (tokens stored encrypted, refreshed automatically) |
 | `GET /connections/:provider/repositories` · `/branches`          | Super admin        | Repositories and branches for the onboarding picker              |
+| `GET/PUT/DELETE /connections/github-app`                        | Super admin        | Inspect, associate or disconnect the team's GitHub App installation |
 | `POST /user-project-onboarding` · `GET /list-onboarded-projects` | Super admin / user | Onboard a repository; list the team's projects                   |
 | `POST /project-ticket-integration`                               | Super admin        | Link a project to Jira or Azure Boards                           |
 | `GET /ticket-details`                                            | User               | Fetch and store a ticket's full details                          |
@@ -220,6 +222,9 @@ All routes except sign-in, invite lookup, webhooks and health need `Authorizatio
 | ------------------------------------------------------ | ------------------------------- | ----------------------------------------------------------------------------------------------------------- |
 | `GET /runs` · `GET /runs/:id` · `GET /runs/:id/events` | Member                          | Dashboard, detail (who requested / pushed / raised / closed) and timeline                                   |
 | `GET /runs/:id/events/stream`                          | Member                          | Authenticated, resumable SSE stream of run activity                                                         |
+| `GET /runs/:id/diff`                                   | Member                          | Bounded redacted file/line review snapshot; no remote reads                                                  |
+| `GET /recovery/runs` · `GET /runs/:id/recovery`          | Super admin                     | Team-scoped queue diagnostics and retained job/recovery history                                              |
+| `POST /runs/:id/recover`                               | Super admin                     | Explicitly stop abandoned work with expired leases, without replay or remote writes                         |
 | `POST /runs`                                           | Member                          | Start a fix (the chat agent uses the same operation)                                                        |
 | `POST /runs/:id/cancel`                                | Member (contributors: own runs) | Cancel a run in progress                                                                                    |
 | `POST /runs/:id/push`                                  | Super admin, Solution developer | Push a contributor's **prepared** fix without running the AI again                                          |
@@ -230,6 +235,21 @@ All routes except sign-in, invite lookup, webhooks and health need `Authorizatio
 | `POST /runs/:id/ticket-sync`                           | Super admin, Solution developer | Post an approved ticket comment and/or status transition (requires `{ "approved": true }`)                  |
 
 Review feedback is read-only until a member explicitly starts a follow-up. By default this prepares a separate branch. With `update_existing: true`, users with push permission approve appending verified commits to the original same-repository PR branch; a working sandbox, current permission and unchanged PR head are required, and history is never rewritten. No replies are posted to reviewers. Ticket comment/status synchronization performs external writes only when explicitly requested with `approved: true`; Jira status names must match an available transition, while Azure Boards updates `System.State`. These operations are audited.
+
+### Approval-gated ticket automation
+
+Super admins configure `GET/PUT /projects/:project_id/ticket-automation` after connecting the project's tracker.
+Supported incoming events are Azure Boards `workitem.updated` at `POST /webhooks/azure-boards`, and Jira `jira:issue_created` / `jira:issue_updated` at `POST /webhooks/jira`.
+Azure uses the configured `webhooks.azure_devops_secret` through Basic authentication. Jira uses `webhooks.jira_secret` in `X-SDLC-Webhook-Secret` and a webhook delivery identifier.
+Keep these endpoints behind HTTPS outside local development.
+
+Matching labels create proposals, not jobs. `GET /ticket-automation/proposals` supplies the approval inbox; `POST /ticket-automation/proposals/:id/approve` or `/reject` requires an explicit decision. Delivery replay and unchanged ticket-content duplicates do not create duplicate proposals. Approval re-fetches the ticket and uses normal start permissions, budget, daily limits and project concurrency controls; changed content requires re-review. The approval claim, run, queue records and notifications commit together, preventing duplicate starts. Reconciling an abandoned claim does not start work: recovered proposals require another explicit approval, and recovery or rejection prevents an old approval handler from queueing work later. No ticket comments, status changes or code publication are authorized by an inbound webhook alone.
+
+### GitHub App repository access
+
+Configure `github_app.id`, `github_app.slug` and a PEM `github_app.private_key` on the server, register/install the App on selected repositories, then associate its installation ID in Integrations. Management requires a Super admin whose connected GitHub identity owns the personal account or has active organization-admin membership; organization checks may need reconnecting OAuth with `read:org`. One installation cannot be associated with two teams simultaneously.
+
+App-backed onboarding issues fresh installation tokens scoped to one repository and validates the provider response. Contents and Pull requests permissions are needed for repository work; delivery workflows additionally require Actions access. The pipeline refreshes host Git authentication before publication rather than reusing a potentially expired clone token. Existing OAuth-backed projects stay OAuth-backed. Disconnecting local App association blocks future use by App-backed projects, but does not revoke tokens already issued by GitHub; remove/revoke the installation in GitHub when immediate revocation is required. No App credentials are exposed to the UI or sandbox.
 
 ### Approved GitHub Actions delivery
 
@@ -275,7 +295,7 @@ Evidence writes are scoped to a project in the current team and follow the proje
 | Projects      | `list_projects`, `get_project`                                  | Member                          | List and describe the team's projects                                                                      |
 | Tickets       | `get_ticket`                                                    | Member                          | Fetch a ticket with acceptance criteria and attachments                                                    |
 | Fix runs      | `propose_plan`                                                  | Member                          | Show a plan card and wait for approval                                                                     |
-| Fix runs      | `start_fix`, `get_run_status`, `list_my_runs`, `cancel_fix`     | Member                          | Start, follow and cancel fixes                                                                             |
+| Fix runs      | `start_fix`, `retry_fix`, `get_run_status`, `list_my_runs`, `cancel_fix` | Member                    | Start, explicitly retry, follow and cancel fixes                                                            |
 | Fix runs      | `push_prepared_fix`                                             | Super admin, Solution developer | "push run &lt;id&gt;": push a contributor's prepared fix                                                   |
 | Fix runs      | `raise_pull_request`, `close_pull_request`                      | Super admin                     | Link to the run page to confirm and raise the PR (the tool never creates it); close a PR SDLC Agent raised |
 | Notifications | `list_notification_channels`                                    | Member                          | List channels                                                                                              |
@@ -338,7 +358,7 @@ Create `.vscode/mcp.json` in any workspace:
 }
 ```
 
-Click **Start** above the server entry, paste the token when asked, then in Copilot Chat (Agent mode) open the tools list: the 19 `sdlc-platform` tools appear. Try _"list my projects"_ or _"get ticket SCRUM-2"_.
+Click **Start** above the server entry, paste the token when asked, then in Copilot Chat (Agent mode) open the tools list: the 20 `sdlc-platform` tools appear. Try _"list my projects"_ or _"get ticket SCRUM-2"_.
 
 ### 3b. MCP Inspector (testing the tools by hand)
 
@@ -406,7 +426,7 @@ Rules: the URL must be **https** (plain `http` only for `localhost` in developme
 | `preparing`                       | Toolchain detected; branch `bugfix/<ticket>` or `feature/<ticket>` created; Docker checked (else edit-only); dependencies installed in the sandbox                                      |
 | `fixing`                          | The fix agent works through the MCP tools until it calls `submit_fix` or `request_clarification` (→ `needs_input`)                                                                      |
 | `verifying`                       | Independent checks: change limits, protected paths, secret scan, fresh-sandbox install / build / lint / test, regression test. Failures go back to the agent (up to `run.max_attempts`) |
-| `prepared`                        | Contributors only: the checked fix is saved (patch + summary) and nothing is pushed; push it with `POST /runs/:id/push`                                                                 |
+| `prepared`                        | Current team/project permissions allow preparation only: the checked fix is saved (patch + summary) and nothing is pushed; an authorized user can push it with `POST /runs/:id/push`                 |
 | `pushing`                         | The patch is saved first (so a failed push can be retried without the AI), then committed as `<TICKET>: <short title>` and pushed                                                       |
 | `ready_for_test`                  | Chat message with test steps, emails / channels notified (ticket comments are not posted automatically)                                                                                 |
 | `pr_raised` → `merged` / `closed` | After a Super admin raises the PR; merge and close come back through webhooks, or `close-pull-request`                                                                                  |
@@ -414,13 +434,25 @@ Rules: the URL must be **https** (plain `http` only for `localhost` in developme
 
 Notifications (`fix_started`, `input_needed`, `fix_prepared`, `fix_ready`, `fix_failed`, `pr_raised`, `pr_merged`, `pr_closed`) are written to the requester's in-app inbox unless that event is disabled, and go to subscribed channels and, by email, to the person who started the run.
 
+`POST /runs/:id/retry` accepts `{ "approved": true, "instructions": "..." }` for failed, cancelled or awaiting-input runs. It creates a new run with the original model and request requirements; ticket work is fetched again. Omit instructions to retain prior guidance, or pass an empty string to clear it. Awaiting-input runs require a nonempty answer. Retries enforce current project permissions, budget, daily limits and one-active-run rules, and are audited with the source run ID. They never inherit an existing-PR write approval or another user's private chat. The `retry_fix` MCP tool appends its extra instructions to the original guidance and retains the current chat.
+
+Before any branch publication, the worker rechecks active user/team membership, current push role and current project push policy. A revoked prepared-push approver fails before cloning. A role allowed to start work but not push receives a prepared fix instead of bypassing project policy. These checks cannot recall a remote push once it has begun.
+
+Run SSE streams drain all committed event pages before emitting `complete`; clients can resume with `after_id` even for a finished run.
+
+Run details include an advisory `requirements_evidence` checklist against the original criteria. The model may supply `implementation_paths`, `test_paths` and explicit `not_met` claims in `submit_fix`; references must match changed files, and test references must also be declared regression-test paths. Claims are retained with a successfully checked submission. Passing the independent test command corroborates a reference, not the semantic correctness of an individual criterion.
+
+`GET /runs/:id/diff` returns `{ available, diff }`. The stored display snapshot is capped at 512 KiB input, 100 files and 5,000 content lines, with explicit truncation, binary-content omission and recognizable-credential redaction. Snapshots can include failed verification attempts and do not track later remote changes. Published runs discard executable patches but retain bounded review snapshots until run-event retention expires. Legacy prepared patches can still supply a display snapshot.
+
+Recovery actions require `{ "approved": true, "expected_status": "..." }`. A queued job or live lease blocks reconciliation; only stale active work can be marked failed. It does not enqueue a replacement, delete a branch or undo an in-flight remote push. Inspect the repository, then use the existing confirmed new-run retry flow. The operator dead-job retry endpoint refuses `fix_run` jobs.
+
 ## Data model
 
 | Area                         | Tables                                                                                                                                              |
 | ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Identity and teams           | `orgs` (teams), `users`, `team_memberships`, `org_invites`, `auth_sessions`, `oauth_states`, `email_tokens`, `rate_limits`                          |
 | Integrations                 | `oauth_connections`, `projects`, `repositories`, `ticket_integrations`, `tickets`, `workspace_mcp_servers`                                          |
-| Work                         | `chat_sessions`, `chat_messages`, `chat_attachments`, `agent_runs`, `run_events`, `jobs`                                                            |
+| Work                         | `chat_sessions`, `chat_messages`, `chat_attachments`, `agent_runs`, `run_events`, `jobs`, `job_events`                                              |
 | Notifications and compliance | `notification_channels`, `notifications`, `user_notifications`, `user_notification_preferences`, `webhook_events`, `audit_log`, `storage_deletions` |
 
 To change the schema add a new `migrations/NNNN_name.sql`; never edit one that has been applied.
@@ -432,16 +464,18 @@ To change the schema add a new `migrations/NNNN_name.sql`; never edit one that h
 - **Guardrails:** per-run token, time and tool-call caps; daily runs per user; a monthly token budget per team (HTTP 402 when used up).
 - **Security headers:** `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, strict CSP, HSTS outside development, request body limits, strict CORS in production.
 - **Observability:** request ids end to end (`X-Request-Id`, logs, jobs); Prometheus metrics for HTTP, runs, model tokens, chat turns, queue depth and jobs; a `withSpan()` hook for OpenTelemetry.
-- **Resilience:** job heartbeats and leases, stale-job requeue, recovery of runs whose worker died, dead-letter jobs with `/ops/jobs` retry, resumable fix runs.
-- **Retention:** expired tokens, sessions, OAuth states, unsent attachments, old run events and finished jobs are purged by the maintenance pass.
+- **Resilience:** job heartbeats and leases, retained attempt history, stale-job recovery, guarded team recovery UI, and confirmed contextual retries. `/ops/jobs` retry never replays a fix job.
+- **Retention:** expired tokens, sessions, OAuth states, unsent attachments, old run events/review snapshots and finished jobs are purged by the maintenance pass. Job history cascades when its job is removed.
 
 ## Testing
 
 ```powershell
 npm run typecheck --workspace sdlc-admin
-npm test --workspace sdlc-admin                      # node:test; database tests use config.yaml's database
+npm test --workspace sdlc-admin                      # node:test; explicitly set DATABASE_URL to an isolated test database first
 npx --workspace sdlc-admin tsx --test tests/team/team.test.ts   # one file
 ```
+
+Test seeding refuses an implicit database target or a `DATABASE_URL` changed after configuration was imported. Set the isolated database URL in the child process environment before Node starts; importing settings and only then changing `process.env` is unsafe. Never run fixture resets against the application database.
 
 The fake model provider (`AGENT_PROVIDER=fake` or a `fake:<name>` model) streams `Echo: …` and can call tools, so chat and fix runs can be tested without an AI key; it refuses to run in production.
 

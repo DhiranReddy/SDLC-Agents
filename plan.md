@@ -8,14 +8,14 @@ Status: `[ ]` not started · `[~]` in progress · `[x]` done · `[!]` blocked
 
 ### Prove the core flow
 - [!] **1. Real end-to-end fix run** — request/ticket → plan → branch → checks → pull request against a real repo. Local integration tests now cover successful bug/feature/enhancement branch publication and refusal to publish failed checks, using real temporary Git remotes but a synthetic model and simulated sandbox. The configured provider rejected a bounded synthetic tool-call probe with HTTP 403, and Docker is unavailable. Correct provider authorization, start Docker and validate repository OAuth access before an approved live trial.
-- [ ] **2. GitHub App** — per-repo install permissions, short-lived installation tokens, bot identity. GitHub OAuth sign-in already saves a repository connection; retain that seamless sign-in experience.
+- [x] **2. GitHub App** — team installation association with GitHub ownership/admin checks, repository-scoped short-lived installation tokens, bot repository access and admin integration/onboarding UI. OAuth sign-in and existing OAuth projects remain unchanged. Real App registration, installation and live validation require operator-supplied credentials.
 
 ### Backend
 - [~] **3. Observability** — request IDs, Prometheus `/metrics` (run duration, failure rate, tokens, queue depth), optional OpenTelemetry traces across API → worker → model calls. _(Request IDs and metrics exist; OpenTelemetry exporter is a hook only.)_
 - [x] **4. Security hardening** — security headers (CSP, HSTS, frame-ancestors, referrer policy) on API and UI, per-route body limits, strict CORS allowlist in production.
 - [x] **5. Data retention** — scheduled cleanup of old run logs, expired email tokens, sessions and `rate_limits` rows; attachments moved out of Postgres into blob storage (local disk / Azure Blob).
 - [~] **6. Run guardrails** — per-run caps on tokens, wall time and tool calls; stop starting new work once the org monthly budget is exhausted and let in-flight work finish; one active run per project. _(Model/MCP calls receive the remaining wall deadline; sandbox commands are capped by it. SDK-managed tool calls honor stop tools and limits. Git operations retain separate timeouts, and an in-flight remote push cannot be recalled. Staging/production reject edit-only or commandless verification.)_
-- [~] **7. Worker resilience** — retries with backoff, failed jobs kept in a dead-letter state, recovery of runs left `running` by a crashed worker. _(Queue completion and run status updates are fenced by claim tokens, and workers check their lease before pushing. An already-started remote push cannot be fenced by the database; reconciliation and real crash/push tests remain.)_
+- [~] **7. Worker resilience** — retries/backoff, dead letters, durable job attempt history and a tenant-scoped Super admin recovery dashboard. Confirmed reconciliation invalidates expired leases and stops abandoned runs without replay; fix jobs cannot be requeued through the operator retry API. Queue completion/run updates are fenced by claim tokens. An already-started remote push cannot be recalled; real crash/push validation remains.
 - [x] **8. Secrets** — key ring so the encryption key can be rotated without losing data; optional Azure Key Vault source for the key.
 
 ### Frontend
@@ -31,9 +31,10 @@ Status: `[ ]` not started · `[~]` in progress · `[x]` done · `[!]` blocked
 
 ### Workflow
 - [x] **PR review loop** — GitHub/Azure review feedback starts an explicitly approved follow-up with the original request/model. Separate branches remain the default. Users with push permission can opt into updating the original same-repository PR branch after sandbox verification, live permission/head checks and an ancestry-verified lease-protected push. Long original guidance cannot truncate away the review feedback.
-- [~] **Re-run with a hint** — retry a failed run from chat or the run page with extra guidance; line-level diff viewer on the run page. _(Run-page retry is available with explicit confirmation; chat retry and the diff viewer remain.)_
+- [x] **Re-run with a hint and reviewable diff** — contextual retries retain model/requirements and require explicit approval; clarification answers are supported. A bounded, redacted, line-numbered diff viewer supports review before publication approval. Snapshots are attempted changes, not live remote diffs; older published runs may lack snapshots.
+- [x] **Requirements traceability** — original criteria map to model claims, changed implementation/test references and independent test-command results. Missing/unmet criteria are visible. This advisory checklist does not claim semantic proof or enforce a new publication gate.
 - [x] **Ticket sync back** — explicitly confirmed Jira/Azure Boards comments and supported status transitions, with scoped permissions and audit records. No automatic ticket writes.
-- [ ] **Auto-trigger** — start a run when a ticket gets a label such as `agent-fix`, with an approval step.
+- [x] **Approval-gated ticket triggers** — project-configured labels on supported Jira/Azure Boards webhooks create durable, deduplicated proposals in an approval inbox. Work starts only after explicit, role-checked approval with refreshed ticket content and normal budget/concurrency restrictions. External webhook setup remains required.
 - [~] **Release and operations integration** — manual evidence plus configured GitHub Actions deploy/rollback/health-check requests, explicit Super admin approval, durable dispatch state, correlation-checked status refresh, and uncertain-dispatch recovery without blind retries. Actual operations run through the repository-owned adapter and GitHub environment protections. Azure Pipelines delivery, scheduled monitoring and autonomous rollback remain external.
 
 ### Admin
