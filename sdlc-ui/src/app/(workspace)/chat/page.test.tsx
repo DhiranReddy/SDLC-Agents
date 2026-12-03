@@ -10,23 +10,55 @@ const calls = vi.hoisted(() => ({
   chatMessages: vi.fn(),
   streamChat: vi.fn(),
   decidePlan: vi.fn(),
+  raisePullRequest: vi.fn(),
+  role: "developer",
 }));
 
 vi.mock("@/lib/api", () => ({ api: calls }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn() }) }));
 vi.mock("../../components/workspace-shell", () => ({
   useWorkspace: () => ({
-    user: { name: "Alex", role: "developer", permissions: { start_fix: true, push_branch: true, onboard_projects: false } },
+    user: { name: "Alex", role: calls.role, permissions: { start_fix: true, push_branch: true, onboard_projects: false, raise_pr: calls.role === "super_admin" } },
     projects: [], runs: [], workspaceReady: false, refresh: vi.fn(),
   }),
 }));
 
 beforeEach(() => {
   vi.resetAllMocks();
+  calls.role = "developer";
   window.history.replaceState(null, "", "/chat");
   Element.prototype.scrollIntoView = vi.fn();
   calls.chatOptions.mockResolvedValue({ models: [], mcp_servers: [] });
   calls.streamChat.mockResolvedValue(undefined);
+});
+
+it.each(["super_admin", "developer", "contributor"])("renders stored PR choices with automatic creation restricted for %s", async (role) => {
+  calls.role = role;
+  const approval = { run_id: "343c003a-3d42-4dbd-9346-67827686acfe", branch: "bugfix/BUG-1", base_branch: "main" };
+  const path = `/runs/${approval.run_id}`;
+  const session = { id: "pr-chat", user_id: "me", is_read_only: false, title: "PR review", project_id: null, ticket_id: null, is_pinned: false, created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z" };
+  calls.chatSessions.mockResolvedValue({ items: [session] });
+  calls.chatMessages.mockResolvedValue({ items: [{
+    id: 1, role: "assistant", kind: "text", content: `${window.location.origin}${path}`,
+    run_id: approval.run_id, data: { pull_request: approval }, created_at: "2026-01-01T00:00:00Z",
+  }] });
+  calls.raisePullRequest.mockResolvedValue({ pr_url: "https://github.com/example/project/pull/42" });
+  render(<TooltipProvider><ChatPage /></TooltipProvider>);
+  fireEvent.click(await screen.findByRole("button", { name: /^PR review/ }));
+  expect(await screen.findByRole("link", { name: "Review manually" })).toHaveAttribute("href", path);
+  expect(screen.getByRole("link", { name: "View fix run" })).toHaveAttribute("href", path);
+  expect(screen.queryByText(`${window.location.origin}${path}`)).not.toBeInTheDocument();
+  expect(calls.raisePullRequest).not.toHaveBeenCalled();
+  if (role === "super_admin") {
+    fireEvent.click(screen.getByRole("button", { name: "Create PR for me" }));
+    expect(await screen.findByRole("alertdialog")).toBeVisible();
+    expect(calls.raisePullRequest).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm and raise PR" }));
+    expect(await screen.findByRole("link", { name: "View pull request" })).toBeVisible();
+    expect(calls.raisePullRequest).toHaveBeenCalledExactlyOnceWith(approval.run_id);
+  } else {
+    expect(screen.queryByRole("button", { name: "Create PR for me" })).not.toBeInTheDocument();
+  }
 });
 
 it("shows another member's conversation and plan without mutation controls", async () => {

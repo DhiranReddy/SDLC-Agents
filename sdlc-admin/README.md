@@ -238,7 +238,7 @@ Team roles are independent: a Contributor in one team can create another as its 
 | `POST /runs`                                           | Member                          | Start a fix (the chat agent uses the same operation)                                                        |
 | `POST /runs/:id/cancel`                                | Member (contributors: own runs) | Cancel a run in progress                                                                                    |
 | `POST /runs/:id/push`                                  | Super admin, Solution developer | Push a **prepared** team fix after revision-specific approval, without running the AI again                 |
-| `POST /runs/:id/pull-request`                          | Super admin                     | Raise the PR into the base branch (the run page calls this after the user confirms)                         |
+| `POST /runs/:id/pull-request`                          | Super admin                     | Raise the PR into the base branch after explicit confirmation on the run page or chat approval card         |
 | `POST /runs/:id/close-pull-request`                    | Super admin                     | Close / abandon a PR SDLC Agent raised, without merging (branch kept)                                       |
 | `GET /runs/:id/review-feedback`                        | Member                          | Read current GitHub review summaries/inline comments or Azure Repos PR threads                              |
 | `POST /runs/:id/follow-up`                             | Member                          | Start a new fix using current PR review feedback and the original request (requires `{ "approved": true }`) |
@@ -364,7 +364,7 @@ Evidence writes are scoped to a project in the current team and follow the proje
 | Fix runs      | `propose_plan`                                                  | Member                          | Show a plan card and wait for approval                                                                     |
 | Fix runs      | `start_fix`, `retry_fix`, `get_run_status`, `list_my_runs`, `cancel_fix` | Member                    | Start, explicitly retry, follow and cancel fixes                                                            |
 | Fix runs      | `push_prepared_fix`                                             | Super admin, Solution developer | "push run &lt;id&gt;": push a contributor's prepared fix                                                   |
-| Fix runs      | `raise_pull_request`, `close_pull_request`                      | Super admin                     | Link to the run page to confirm and raise the PR (the tool never creates it); close a PR SDLC Agent raised |
+| Fix runs      | `raise_pull_request`, `close_pull_request`                      | Super admin                     | Offer manual run-page review or explicit chat confirmation before PR creation (the tool itself never creates it); close a PR SDLC Agent raised |
 | Notifications | `list_notification_channels`                                    | Member                          | List channels                                                                                              |
 | Notifications | `add_notification_channel`, `test_notification_channel`         | Super admin                     | Add and test channels                                                                                      |
 

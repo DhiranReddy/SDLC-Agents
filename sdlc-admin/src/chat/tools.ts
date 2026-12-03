@@ -1,3 +1,13 @@
+import { z } from "zod";
+
+export const pullRequestApprovalSchema = z.object({
+  run_id: z.string().uuid(),
+  branch: z.string().min(1),
+  base_branch: z.string().min(1),
+});
+
+export type PullRequestApproval = z.infer<typeof pullRequestApprovalSchema>;
+
 /** Human-readable names for the platform tools, shown as steps under an agent reply. */
 export const TOOL_LABELS: Record<string, string> = {
   list_connections: "Checked connected accounts",

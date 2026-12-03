@@ -67,7 +67,7 @@ flowchart LR
 5. **Verify independently —** The platform re-checks the change itself, never trusting the agent: change-size limits, protected paths, a secret scan, and a fresh-sandbox install, build, lint and test, plus a regression-test check. Failures go back to the agent for another attempt.
    The run detail page streams sandbox stdout/stderr and records file create/update/delete activity; output is bounded and common credential patterns are redacted.
 6. **Push and notify —** If every check passes the change is committed and pushed to the feature branch. The team gets a summary with clear test steps in chat, by email and on any configured channel.
-7. **Review and PR —** The developer tests the branch. When asked to *raise PR*, the agent links to the run page, where a **Super admin** confirms and the pull request into the base branch is created. Ticket comments are not posted automatically. Merges and closes come back through webhooks.
+7. **Review and PR —** The developer tests the branch. When asked to *raise PR*, the agent offers **Review manually** on the run page or **Create PR for me** in chat. Only a **Super admin** can create it, and chat creation requires **Confirm and raise PR** before any external write. Existing team review and publishing checks still apply. Run links appear as named navigation buttons, not full URLs. Ticket comments are not posted automatically. Merges and closes come back through webhooks.
 8. **Review feedback and tracker updates —** On the run page, refresh GitHub/Azure PR feedback and explicitly approve a follow-up run. It retains the original request and model. By default it prepares a separate branch; users with push permission can instead approve updating the existing PR branch. Existing-PR updates require a working sandbox, fresh verification, current push access and an unchanged PR head. A lease and ancestry check prevent overwriting concurrent work or rewriting history. Confirm ticket comments and Jira/Azure Boards state changes separately; external writes are audited.
 9. **Release and operations —** A project's lifecycle page supports both manual release/health evidence and approved GitHub Actions delivery requests. A Super admin configures a trusted workflow and allowed environments; developers request deploy, rollback or health-check execution, then a Super admin explicitly approves dispatch. Status refresh correlates the exact provider run without dispatching again. The repository-owned workflow performs the actual operation; its outcome is not independent proof of production health.
 
@@ -159,8 +159,8 @@ Reviewers receive team-scoped in-app notifications and queued email notification
 ### 1. Clone and install
 
 ```powershell
-git clone https://github.com/DhiranReddy/SDLC-Agent.git
-cd SDLC-Agent
+git clone https://github.com/DhiranReddy/SDLC-Agents.git
+cd SDLC-Agents
 npm install
 ```
 
@@ -222,7 +222,7 @@ Open **http://localhost:3000**, sign in, and follow the onboarding wizard. In de
 1. Sign in → **Onboarding**: connect GitHub, select a repository and choose its base branch. Connecting Jira or Azure Boards is optional.
 2. In **Chat**, describe a bug, feature or enhancement and select the project. For example: `Add a password reset flow with expiring links`.
 3. Follow the run as the agent investigates, edits in isolation and runs the project's checks. You can also provide a Jira or Azure Boards ticket ID when you want to use an existing ticket.
-4. Review and test the pushed branch, then (as Super admin) ask to `raise PR` and confirm on the run page.
+4. Review and test the pushed branch, then (as Super admin) ask to `raise PR`. Review manually on the run page or choose **Create PR for me** and explicitly confirm in chat.
 
 ## Everyday commands
 
@@ -556,7 +556,7 @@ Shared-key and managed-identity auth for Azure Blob are future work.
    regression test), push a dedicated branch from the base branch and
    notify configured Slack / Teams / Outlook / Gmail channels. The clone is deleted afterwards.
    Ticket comments are not posted automatically when the work came from a ticket.
-7. **Raise the PR** after testing by confirming on the run page (chat provides a link, or a client can call `POST /runs/{id}/pull-request`). PR merged/closed
+7. **Raise the PR** after testing by confirming on the run page or in the chat approval card (a client can also call `POST /runs/{id}/pull-request`). PR merged/closed
    events arrive through `/webhooks/github` and `/webhooks/azure-devops`.
 
 Swagger is served at `http://localhost:8000/docs` outside production. In development,

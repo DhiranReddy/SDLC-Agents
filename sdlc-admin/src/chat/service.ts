@@ -16,7 +16,7 @@ import { chatTurns } from "../observability/metrics.js";
 import { tryLockChatSession } from "./lock.js";
 import { chatModelsForUser, resolveChatOptions } from "./options.js";
 import { nextPlanStatus, type PlanData, type PlanDecision } from "./plans.js";
-import { toolLabel, toolSummary } from "./tools.js";
+import { pullRequestApprovalSchema, toolLabel, toolSummary, type PullRequestApproval } from "./tools.js";
 
 const HISTORY_MESSAGES = 40;
 /** Uploaded files waiting to be sent, per conversation. */
@@ -32,7 +32,7 @@ Conversation flow:
 2. For a clear, scoped bug, feature or enhancement, start work with start_fix. For direct requests, pass user_request with a concise title, kind (bug, feature, enhancement or task), the user's full description, and any acceptance criteria. For ticket work, pass the ticket_id. Include relevant clarifications in instructions.
 3. If the user explicitly asks for a plan (for example /plan), or the change is risky or large (many files, schema or data changes, security-sensitive code, unclear requirements), call propose_plan with the approach, steps, files, tests and risks, then stop and wait. Do NOT call start_fix until the user approves the plan. If they request changes, revise and call propose_plan again; once approved, start work using the request or ticket details and the approved plan.
 4. While work runs, progress is streamed to the user automatically; use get_run_status when asked.
-5. After the change is pushed the user tests the feature branch themselves. When they ask to raise a PR, call raise_pull_request and give them its link to review and approve it on the run page; the tool does not create a PR.
+5. After the change is pushed the user tests the feature branch themselves. When a Super admin asks to raise a PR, call raise_pull_request and offer both choices: Review manually on the run page, or Create PR for me with explicit confirmation in the chat approval card. The tool only prepares these choices; the PR is created only after the user clicks Confirm and raise PR. Do not claim it was created until creation succeeds. Existing team review and publishing checks still apply; never bypass them. Use a named View fix run link with the returned run_path, never print a full run-page URL.
 6. If a run asks a clarifying question, collect the answer and call retry_fix with approved true and the answer in instructions; the tool appends it to the original guidance. Also use retry_fix when the user explicitly asks to retry failed or cancelled work; it retains the original model and requirements. Do not retry automatically.
 7. A Contributor's run stops as "prepared" (saved, not pushed). When a Solution developer or Super admin says "push run <id>", call push_prepared_fix with that id. When a Super admin explicitly asks to close or delete a PR SDLC Agent raised, call close_pull_request (the PR is closed without merging; GitHub and Azure DevOps cannot delete PRs).
 
@@ -354,6 +354,7 @@ async function runTurn(
 
   const usage = { input_tokens: 0, output_tokens: 0 };
   const toolCalls: ToolCallRecord[] = [];
+  let pullRequestApproval: PullRequestApproval | undefined;
   const texts: string[] = [];
   let error: string | null = null;
   let stopped = false;
@@ -389,6 +390,9 @@ async function runTurn(
         const summary = toolSummary(input, result);
         toolCalls.push({ name, label: toolLabel(name), ok: !result.is_error, summary });
         hooks.onTool?.({ id, name, label: toolLabel(name), status: result.is_error ? "error" : "done", summary });
+        if (name === "raise_pull_request" && !result.is_error) {
+          pullRequestApproval = pullRequestApprovalSchema.parse(JSON.parse(result.text));
+        }
         if (name === "propose_plan" && !result.is_error && hooks.onPlan) {
           const plan = await pool.query<{ id: string }>(
             "SELECT id FROM chat_messages WHERE session_id = $1 AND kind = 'plan' AND id > $2 ORDER BY id DESC LIMIT 1",
@@ -411,10 +415,11 @@ async function runTurn(
   else if (error) reply = `${said ? `${said}\n\n` : ""}Sorry, I couldn't complete that: ${error}`;
   else reply = said || "Done.";
   chatTurns.inc({ outcome: stopped ? "stopped" : error ? "error" : "ok" });
+  const approval = stopped || error ? undefined : pullRequestApproval;
   const assistant = await pool.query<{ id: string }>(
-    `INSERT INTO chat_messages (session_id, role, content, model, data, input_tokens, output_tokens)
-     VALUES ($1, 'assistant', $2, $3, $4, $5, $6) RETURNING id`,
-    [sessionId, reply, chosen.model, toolCalls.length ? JSON.stringify({ tool_calls: toolCalls }) : null, usage.input_tokens, usage.output_tokens],
+    `INSERT INTO chat_messages (session_id, role, content, model, data, input_tokens, output_tokens, run_id)
+     VALUES ($1, 'assistant', $2, $3, $4, $5, $6, $7) RETURNING id`,
+    [sessionId, reply, chosen.model, toolCalls.length ? JSON.stringify({ tool_calls: toolCalls, pull_request: approval }) : null, usage.input_tokens, usage.output_tokens, approval?.run_id ?? null],
   );
   await pool.query("UPDATE chat_sessions SET updated_at = now() WHERE id = $1", [sessionId]);
   return { user_message: userMessage, assistant_message: await messageById(sessionId, assistant.rows[0].id), error };

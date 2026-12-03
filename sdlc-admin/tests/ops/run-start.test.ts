@@ -11,6 +11,7 @@ import { getProjectSummary, updateProjectSettings } from "../../src/projects.js"
 import { listInbox, markInboxRead, notificationPreferences, unreadInboxCount, updateNotificationPreferences } from "../../src/notifications/service.js";
 import { encryptSecret } from "../../src/secrets.js";
 import { createSession } from "../../src/auth/sessions.js";
+import { createChatSession, listMessages, startTurn } from "../../src/chat/service.js";
 
 const tag = randomUUID().replaceAll("-", "");
 const functionName = `test_enqueue_failure_${tag}`;
@@ -119,9 +120,42 @@ test("raising a pull request does not automatically write a ticket comment", asy
     assert.equal(approval.is_error, false, approval.text);
     assert.match(approval.text, /No pull request has been created/);
     assert.ok(approval.text.includes(`/runs/${runId}`));
+    const proposal = JSON.parse(approval.text);
+    assert.equal(proposal.run_id, runId);
+    assert.equal(proposal.branch, "ai-fix/test");
+    assert.equal(proposal.base_branch, "main");
+    assert.equal(new URL(proposal.run_url).pathname, `/runs/${runId}`);
+    assert.match(proposal.note, /Review manually/);
+    assert.match(proposal.note, /Create PR for me/);
     assert.deepEqual(writes, []);
   } finally {
     await toolbox.close();
+  }
+  for (const role of ["developer", "contributor"] as const) {
+    const restricted = await McpToolbox.connect([platformServer({ user: { ...user, role }, session_id: null })]);
+    try {
+      const denied = await restricted.call("raise_pull_request", { run_id: runId });
+      assert.equal(denied.is_error, true);
+      assert.match(denied.text, /Only Super admin/);
+    } finally {
+      await restricted.close();
+    }
+  }
+  const previousProvider = process.env.AGENT_PROVIDER;
+  try {
+    process.env.AGENT_PROVIDER = "fake";
+    const chat = await createChatSession(user);
+    const turn = await startTurn(user, chat.session.id, `[[tool:raise_pull_request {"run_id":"${runId}"}]]`, { mcp_servers: [] });
+    const result = await turn.run();
+    assert.equal(result.error, null);
+    assert.equal(result.assistant_message.run_id, runId);
+    assert.deepEqual(result.assistant_message.data?.pull_request, { run_id: runId, branch: "ai-fix/test", base_branch: "main" });
+    const messages = await listMessages(user, chat.session.id);
+    assert.deepEqual(messages.at(-1)?.data?.pull_request, result.assistant_message.data?.pull_request);
+    assert.deepEqual(writes, [], "preparing chat choices must not create a PR");
+  } finally {
+    if (previousProvider === undefined) delete process.env.AGENT_PROVIDER;
+    else process.env.AGENT_PROVIDER = previousProvider;
   }
   const result = await raisePullRequest(user, runId);
   assert.equal(result.pr_number, 42);

@@ -305,7 +305,7 @@ export function platformServer(context: ChatContext): McpServer {
   }));
 
   server.registerTool("raise_pull_request", {
-    description: "Returns a link to the run page where a Super admin reviews and explicitly approves raising the pull request; this tool does not create one. Super admin only.",
+    description: "Offers a Super admin two choices: review and approve manually on the run page, or have SDLC Agent create the PR after explicit confirmation in the chat approval card. Only prepares the choices; never creates a PR itself.",
     inputSchema: { run_id: z.string().uuid().optional() },
   }, guarded(async ({ run_id }: { run_id?: string }) => {
     requireRole(user, pullRequestRoles);
@@ -313,7 +313,14 @@ export function platformServer(context: ChatContext): McpServer {
     if (!id) return fail("No fix has been started yet");
     const run = await getRun(user.org_id, id);
     if (run.status !== "ready_for_test" || !run.branch) return fail(`A pull request can only be raised for a fix that is ready for test (this run is ${run.status})`);
-    return ok(`Review the run and approve the pull request at ${new URL(`/runs/${run.id}`, settings.APP_FRONTEND_URL).toString()}. No pull request has been created.`);
+    return okJson({
+      run_id: run.id,
+      branch: run.branch,
+      base_branch: run.base_branch,
+      run_path: `/runs/${run.id}`,
+      run_url: context.session_id ? undefined : new URL(`/runs/${run.id}`, settings.APP_FRONTEND_URL).toString(),
+      note: "Choose Review manually to approve on the run page, or Create PR for me and explicitly confirm in the chat approval card. Only a Super admin can create the PR, and existing review and publishing checks still apply. No pull request has been created.",
+    });
   }));
 
   server.registerTool("push_prepared_fix", {

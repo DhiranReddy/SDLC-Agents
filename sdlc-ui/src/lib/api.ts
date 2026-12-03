@@ -338,6 +338,12 @@ export interface ChatPlan {
   decided_at?: string;
 }
 
+export interface ChatPullRequestApproval {
+  run_id: string;
+  branch: string;
+  base_branch: string;
+}
+
 export interface ChatMessage {
   id: number;
   role: "user" | "assistant";
@@ -345,8 +351,8 @@ export interface ChatMessage {
   run_id: string | null;
   model?: string | null;
   kind?: "text" | "plan";
-  /** Plan details for kind "plan"; { tool_calls } for assistant replies that used tools. */
-  data?: (Partial<ChatPlan> & { tool_calls?: ChatToolCall[] }) | null;
+  /** Plan details, tool steps, or a pull request action awaiting explicit confirmation. */
+  data?: (Partial<ChatPlan> & { tool_calls?: ChatToolCall[]; pull_request?: ChatPullRequestApproval }) | null;
   input_tokens?: number;
   output_tokens?: number;
   attachments?: ChatAttachment[];

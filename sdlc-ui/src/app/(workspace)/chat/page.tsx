@@ -45,6 +45,7 @@ import { Composer, ComposerHint, type ComposerMenu } from "../../components/chat
 import { Markdown } from "../../components/chat/markdown";
 import { OnboardingChecklist } from "../../components/chat/onboarding-checklist";
 import { PlanCard } from "../../components/chat/plan-card";
+import { PullRequestCard } from "../../components/chat/pull-request-card";
 import { parseInput, SLASH_COMMANDS, type SlashAction } from "../../components/chat/slash-commands";
 import { stepsFromCalls, ToolSteps, type ToolStep } from "../../components/chat/tool-steps";
 import { Eyebrow, LogoMark } from "../../components/ui";
@@ -644,7 +645,8 @@ export default function ChatPage() {
                     </div>
                   </div>
                 ) : (
-                  <AssistantMessage key={message.id} message={message} modelLabel={message.model ? modelLabels.get(message.model) ?? message.model : null} />
+                  <AssistantMessage key={message.id} message={message} modelLabel={message.model ? modelLabels.get(message.model) ?? message.model : null}
+                    canRaisePr={user.role === "super_admin" && user.permissions.raise_pr} disabled={sending || session?.is_read_only} />
                 ))}
 
                 {liveReply && <LiveAssistantMessage reply={liveReply} />}
@@ -740,7 +742,7 @@ export default function ChatPage() {
   );
 }
 
-function AssistantMessage({ message, modelLabel }: { message: ChatMessage; modelLabel: string | null }) {
+function AssistantMessage({ message, modelLabel, canRaisePr, disabled }: { message: ChatMessage; modelLabel: string | null; canRaisePr: boolean; disabled?: boolean }) {
   const [copied, setCopied] = useState(false);
   const tokens = (message.input_tokens ?? 0) + (message.output_tokens ?? 0);
   return (
@@ -762,8 +764,9 @@ function AssistantMessage({ message, modelLabel }: { message: ChatMessage; model
         </div>
         <ToolSteps steps={stepsFromCalls(message.data?.tool_calls)} />
         <Markdown className="mt-1">{message.content}</Markdown>
+        {message.data?.pull_request && <PullRequestCard approval={message.data.pull_request} canCreate={canRaisePr} disabled={disabled} />}
         <div className="mt-2 flex items-center gap-1">
-          {message.run_id && <Button variant="outline" size="sm" asChild><Link href={`/runs/${message.run_id}`}>View fix run <ArrowUpRight /></Link></Button>}
+          {message.run_id && !message.data?.pull_request && <Button variant="outline" size="sm" asChild><Link href={`/runs/${message.run_id}`}>View fix run <ArrowUpRight /></Link></Button>}
           <Tooltip>
             <TooltipTrigger asChild>
               <Button

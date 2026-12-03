@@ -1,10 +1,28 @@
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import Link from "next/link";
+import { ArrowUpRight } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+
+const runPath = /^\/runs\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/?$/i;
+
+function localRunPath(href: string | undefined): string | null {
+  if (!href) return null;
+  if (runPath.test(href)) return href;
+  if (typeof window === "undefined" || !URL.canParse(href)) return null;
+  const url = new URL(href);
+  return url.origin === window.location.origin && runPath.test(url.pathname) && !url.search && !url.hash ? url.pathname : null;
+}
 
 const components: Components = {
   p: ({ className, ...props }) => <p className={cn("leading-relaxed [&:not(:first-child)]:mt-3", className)} {...props} />,
-  a: ({ className, ...props }) => <a className={cn("font-medium underline decoration-muted-foreground/40 underline-offset-4 hover:decoration-foreground", className)} target="_blank" rel="noreferrer" {...props} />,
+  a: ({ className, href, ...props }) => {
+    const path = localRunPath(href);
+    return path
+      ? <Button asChild variant="outline" size="sm"><Link href={path}>View fix run <ArrowUpRight /></Link></Button>
+      : <a href={href} className={cn("font-medium underline decoration-muted-foreground/40 underline-offset-4 hover:decoration-foreground", className)} target="_blank" rel="noreferrer" {...props} />;
+  },
   strong: ({ className, ...props }) => <strong className={cn("font-semibold text-foreground", className)} {...props} />,
   ul: ({ className, ...props }) => <ul className={cn("mt-3 ml-5 list-disc space-y-1 marker:text-muted-foreground", className)} {...props} />,
   ol: ({ className, ...props }) => <ol className={cn("mt-3 ml-5 list-decimal space-y-1 marker:text-muted-foreground", className)} {...props} />,

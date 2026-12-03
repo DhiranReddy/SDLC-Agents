@@ -36,7 +36,7 @@ const messageOut = z.object({
   run_id: z.string().uuid().nullable(),
   model: z.string().nullable().describe("Model that wrote an assistant reply"),
   kind: z.enum(["text", "plan"]).describe("plan: a fix plan awaiting approval; see data"),
-  data: z.record(z.string(), z.unknown()).nullable().describe("Plan details ({ticket_id, project_name, summary, steps, files, tests, risks, status}) or the reply's tool calls ({tool_calls: [{name, label, ok, summary}]})"),
+  data: z.record(z.string(), z.unknown()).nullable().describe("Plan details, tool_calls, or pull_request ({run_id, branch, base_branch}) offering manual review or explicit confirmation in chat"),
   input_tokens: z.number(),
   output_tokens: z.number(),
   attachments: z.array(attachmentOut),
