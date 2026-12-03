@@ -4,6 +4,7 @@ import type { AuthenticatedUser } from "../models.js";
 import { parseRepositoryUrl } from "../scm/repository-url.js";
 import { githubManageAccessUrl } from "./providers.js";
 import { getAccessToken, getUserConnection } from "./service.js";
+import { getInstallation, installationRepositories, repositoryAppToken } from "./github-app.js";
 
 export interface RepositoryOption {
   full_name: string;
@@ -51,6 +52,21 @@ async function tokenFor(user: AuthenticatedUser, provider: "github" | "azure_dev
 
 /** Repositories (public and private) the user's connected account can access, for the onboarding picker. */
 export async function listAccessibleRepositories(user: AuthenticatedUser, provider: "github" | "azure_devops", fetchImpl?: FetchLike): Promise<RepositoryListing> {
+  if (provider === "github" && await getInstallation(user.org_id)) {
+    const result = await installationRepositories(user.org_id, fetchImpl);
+    return {
+      items: result.items.map((repo) => ({
+        full_name: repo.full_name, url: repo.html_url, default_branch: repo.default_branch ?? null,
+        private: repo.private, organization: repo.owner?.login ?? null, description: repo.description ?? null,
+        language: repo.language ?? null, updated_at: repo.pushed_at ?? repo.updated_at ?? null,
+        can_push: repo.permissions?.push ?? null, archived: repo.archived ?? false,
+      })),
+      truncated: result.truncated,
+      manage_access_url: result.installation.account_type === "Organization"
+        ? `https://github.com/organizations/${encodeURIComponent(result.installation.account_login)}/settings/installations/${encodeURIComponent(result.installation.installation_id)}`
+        : `https://github.com/settings/installations/${encodeURIComponent(result.installation.installation_id)}`,
+    };
+  }
   const { connection, headers } = await tokenFor(user, provider, fetchImpl);
 
   if (provider === "github") {
@@ -113,7 +129,9 @@ export async function listRepositoryBranches(
   fetchImpl?: FetchLike,
 ): Promise<{ items: string[]; default_branch: string | null }> {
   const ref = parseRepositoryUrl(provider, repositoryUrl);
-  const { headers } = await tokenFor(user, provider, fetchImpl);
+  const headers = provider === "github" && await getInstallation(user.org_id)
+    ? { Authorization: `Bearer ${await repositoryAppToken(user.org_id, ref, fetchImpl)}` }
+    : (await tokenFor(user, provider, fetchImpl)).headers;
   let names: string[] = [];
   let defaultBranch: string | null = null;
 

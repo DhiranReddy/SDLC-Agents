@@ -145,6 +145,9 @@ const settingsSchema = z.object({
   GOOGLE_CLIENT_SECRET: z.string().optional(),
   GITHUB_OAUTH_CLIENT_ID: z.string().optional(),
   GITHUB_OAUTH_CLIENT_SECRET: z.string().optional(),
+  GITHUB_APP_ID: z.string().regex(/^[1-9]\d*$/).optional(),
+  GITHUB_APP_SLUG: z.string().regex(/^[a-zA-Z0-9-]+$/).optional(),
+  GITHUB_APP_PRIVATE_KEY: z.string().optional(),
   // Microsoft Entra ID app with the Azure DevOps delegated permission (covers Repos and Boards).
   AZURE_DEVOPS_OAUTH_TENANT_ID: z.string().default("organizations"),
   AZURE_DEVOPS_OAUTH_CLIENT_ID: z.string().optional(),
@@ -203,6 +206,8 @@ const settingsSchema = z.object({
   // Shared secrets configured on repository webhooks (GitHub) and service hooks (Azure DevOps).
   WEBHOOKS_GITHUB_SECRET: z.string().optional(),
   WEBHOOKS_AZURE_DEVOPS_SECRET: z.string().optional(),
+  // Jira Cloud webhooks send this value in X-SDLC-Webhook-Secret.
+  WEBHOOKS_JIRA_SECRET: z.string().optional(),
 
   SANDBOX_DRIVER: z.enum(["docker", "fly"]).default("docker"),
   // When the sandbox (Docker) is unreachable: "edit_only" still fixes and pushes the branch, marked as not verified
