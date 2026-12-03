@@ -28,6 +28,9 @@ import { assertWithinBudget } from "../usage/service.js";
 import { EDIT_ONLY_OUTPUT, RunWorkspace, type CheckResult } from "./workspace.js";
 import { captureReviewDiff, testFilePattern } from "./review.js";
 import { captureRepositoryIndex, repositoryPlanningContext } from "../intelligence/service.js";
+import { traceContext } from "../observability/context.js";
+import { failureDetails } from "../observability/failures.js";
+import { safeLogText } from "../observability/redact.js";
 
 const MAX_TICKET_IMAGES = 4;
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
@@ -194,6 +197,9 @@ export async function executeRun(runId: string, context: JobContext, dependencie
   );
   const run = loaded.rows[0];
   if (!run || run.status !== "queued") return;
+  const scope = traceContext.getStore();
+  if (scope) Object.assign(scope, { run_id: runId, project_id: run.project_id, team_id: run.org_id, user_id: run.requested_by_id });
+  context.log?.info({ event: "run.started", run_id: runId, project_id: run.project_id, team_id: run.org_id }, "Run execution started");
   const ticket = run.ticket_snapshot;
   const guard = new RunGuard();
   const checkpoint = async () => {
@@ -639,10 +645,11 @@ export async function executeRun(runId: string, context: JobContext, dependencie
       return;
     }
     if (!status || !activeStatuses.includes(status)) {
-      context.log?.error({ err: error, run_id: runId, status }, "fix stopped after reaching a terminal state");
+      context.log?.warn({ event: "run.terminal_result_ignored", err: error, run_id: runId, status, ...failureDetails(error) }, "Fix stopped after reaching a terminal state");
       return;
     }
-    const message = error instanceof Error ? error.message : String(error);
+    context.log?.error({ event: "run.failed", err: error, run_id: runId, ...failureDetails(error) }, "Run execution failed");
+    const message = safeLogText(error instanceof Error ? error.message : String(error), 4000);
     await setWorkerStatus("failed", { error: message.slice(0, 4000), input_tokens: usage.input_tokens, output_tokens: usage.output_tokens });
     await emitRunEvent(runId, "failed", message, { level: "error" });
     await postAssistantMessage(run.chat_session_id, `❌ I couldn't complete the fix for ${ticket.ticket_id}.\n\n${message}\n\nCheck the repository for a branch before retrying; changes may already have been pushed.`, runId);

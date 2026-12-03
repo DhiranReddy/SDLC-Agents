@@ -1,4 +1,7 @@
 import { AppError } from "./errors.js";
+import { currentLogger } from "./observability/logger.js";
+import { safeUrl } from "./observability/redact.js";
+import { withSpan } from "./observability/tracing.js";
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -30,6 +33,11 @@ export async function requestJson<T>(service: string, action: string, url: strin
 }
 
 export async function send(service: string, url: string, options: RequestOptions = {}): Promise<Response> {
+  return withSpan(`provider ${service}`, { "server.address": URL.canParse(url) ? new URL(url).hostname : undefined }, () => sendRequest(service, url, options));
+}
+
+async function sendRequest(service: string, url: string, options: RequestOptions): Promise<Response> {
+  const started = Date.now();
   const headers: Record<string, string> = { Accept: "application/json", "User-Agent": "sdlc-agent", ...options.headers };
   let body: string | undefined;
   if (options.json !== undefined) {
@@ -49,9 +57,18 @@ export async function send(service: string, url: string, options: RequestOptions
       signal: AbortSignal.timeout(options.timeoutMs ?? 30_000),
     });
   } catch (error) {
-    throw new AppError(502, `Could not reach ${service}: ${error instanceof Error ? error.message : String(error)}`);
+    const failure = new AppError(502, `Could not reach ${service}: ${error instanceof Error ? error.message : String(error)}`, {
+      code: "UPSTREAM_UNREACHABLE", retryable: true, cause: error,
+    });
+    currentLogger().warn({ event: "provider.request.failed", provider: service, url: safeUrl(url), duration_ms: Date.now() - started, error_code: failure.code, retryable: true, err: failure }, "Provider could not be reached");
+    throw failure;
   }
-  if (response.ok && response.status !== 203) return response;
+  const fields = { event: "provider.response", provider: service, url: safeUrl(url), upstream_status: response.status, duration_ms: Date.now() - started };
+  if (response.ok && response.status !== 203) {
+    currentLogger().info(fields, "Provider returned a successful HTTP response");
+    return response;
+  }
+  currentLogger().warn({ ...fields, error_code: response.status === 401 || response.status === 203 ? "UPSTREAM_AUTH_FAILED" : "UPSTREAM_REQUEST_FAILED", retryable: response.status === 429 || response.status >= 500 }, "Provider rejected the HTTP request");
   const detail = await errorDetail(response);
   if (response.status === 401 || response.status === 203) {
     throw new AppError(401, `${service} rejected the credentials (HTTP ${response.status}); reconnect the account${detail}`);

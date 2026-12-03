@@ -2,6 +2,7 @@ import { pool, type Queryable } from "../db.js";
 import { settings } from "../config.js";
 import type { JobContext } from "../jobs/queue.js";
 import { observeRunStatus } from "../observability/runs.js";
+import { currentLogger } from "../observability/logger.js";
 
 export type RunStatus =
   | "queued" | "cloning" | "preparing" | "fixing" | "verifying" | "pushing" | "needs_input" | "prepared"
@@ -49,6 +50,10 @@ export async function setRunStatus(
   }
   const updated = await db.query(`UPDATE agent_runs SET ${sets.join(", ")} WHERE ${conditions.join(" AND ")}`, values);
   if (updated.rowCount) observeRunStatus(runId, status);
+  if (updated.rowCount && db === pool) currentLogger().info({
+    event: finishedStatuses.includes(status) ? "run.finished" : "run.status_changed",
+    run_id: runId, outcome: status,
+  }, `Run ${status}`);
   return Boolean(updated.rowCount);
 }
 

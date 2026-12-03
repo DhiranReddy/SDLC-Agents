@@ -6,6 +6,11 @@ import { jobsProcessed } from "../observability/metrics.js";
 import { withSpan } from "../observability/tracing.js";
 import { runMaintenance } from "../maintenance/retention.js";
 import { recoverStuckRuns } from "./recovery.js";
+import { randomUUID } from "node:crypto";
+import { context } from "@opentelemetry/api";
+import { currentTraceParent, restoredTraceParent } from "../observability/tracing.js";
+import { failureDetails } from "../observability/failures.js";
+import { safeLogText } from "../observability/redact.js";
 
 export interface Logger {
   info: (object: object, message?: string) => void;
@@ -40,6 +45,7 @@ interface ClaimedJob {
   max_attempts: number;
   request_id: string | null;
   lease_token: string;
+  trace_parent: string | null;
 }
 
 export class JobLeaseLost extends Error {
@@ -80,12 +86,12 @@ export async function enqueueJob(
 ): Promise<number> {
   const result = await db.query<{ id: string }>(
     `WITH created AS (
-       INSERT INTO jobs (kind, payload, max_attempts, run_after, request_id)
-       VALUES ($1, $2, $3, now() + make_interval(secs => $4), $5) RETURNING id
+       INSERT INTO jobs (kind, payload, max_attempts, run_after, request_id, trace_parent)
+       VALUES ($1, $2, $3, now() + make_interval(secs => $4), $5, $6) RETURNING id
      ), logged AS (
        INSERT INTO job_events (job_id, event, message) SELECT id, 'queued', 'Job queued' FROM created
      ) SELECT id FROM created`,
-    [kind, JSON.stringify(payload), options.maxAttempts ?? settings.JOB_MAX_ATTEMPTS, options.delaySeconds ?? 0, currentRequestId() ?? null],
+    [kind, JSON.stringify(payload), options.maxAttempts ?? settings.JOB_MAX_ATTEMPTS, options.delaySeconds ?? 0, currentRequestId() ?? null, currentTraceParent()],
   );
   return Number(result.rows[0].id);
 }
@@ -99,7 +105,7 @@ async function claim(kinds: string[]): Promise<ClaimedJob | null> {
        SELECT id FROM jobs WHERE status = 'queued' AND run_after <= now() AND kind = ANY($1)
        ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 1
      )
-     RETURNING id, kind, payload, attempts, max_attempts, request_id, lease_token),
+     RETURNING id, kind, payload, attempts, max_attempts, request_id, lease_token, trace_parent),
      logged AS (INSERT INTO job_events (job_id, event, message)
        SELECT id, 'claimed', 'Worker claimed attempt ' || attempts FROM claimed)
      SELECT * FROM claimed`,
@@ -139,7 +145,10 @@ async function assertJobLease(job: ClaimedJob): Promise<void> {
 
 async function execute(job: ClaimedJob, log: Logger): Promise<void> {
   const handler = handlers.get(job.kind);
-  const jobLog = childLogger(log, { job_id: job.id, kind: job.kind, attempt: job.attempts, ...(job.request_id ? { request_id: job.request_id } : {}) });
+  const runId = runIdOf(job.payload);
+  const requestId = job.request_id ?? randomUUID();
+  const jobLog = childLogger(log, { job_id: job.id, kind: job.kind, attempt: job.attempts, request_id: requestId, ...(runId ? { run_id: runId } : {}) });
+  const started = Date.now();
   let timer: ReturnType<typeof setInterval> | undefined;
   try {
     await heartbeat(job);
@@ -147,9 +156,11 @@ async function execute(job: ClaimedJob, log: Logger): Promise<void> {
       void heartbeat(job).catch((error: unknown) => jobLog.warn({ err: error }, "job heartbeat failed"));
     }, Math.min(HEARTBEAT_MS, settings.WORKER_LEASE_SECONDS * 1000 / 3));
     if (!handler) throw new Error(`no handler for job kind ${job.kind}`);
-    await traceContext.run({ request_id: job.request_id ?? undefined, job_id: job.id }, () =>
+    jobLog.info({ event: "job.started" }, "Worker started a job attempt");
+    await traceContext.run({ request_id: requestId, job_id: job.id, run_id: runId ?? undefined, log: jobLog }, () =>
+      context.with(restoredTraceParent(job.trace_parent), () =>
       withSpan(`job ${job.kind}`, { "job.id": job.id, "job.attempt": job.attempts, "request.id": job.request_id ?? undefined }, () =>
-        handler.run(job.payload, { job_id: job.id, attempt: job.attempts, lease_token: job.lease_token, assertLease: () => assertJobLease(job), request_id: job.request_id ?? undefined, log: jobLog })));
+        handler.run(job.payload, { job_id: job.id, attempt: job.attempts, lease_token: job.lease_token, assertLease: () => assertJobLease(job), request_id: requestId, log: jobLog }))));
     const finished = await pool.query(
       `WITH finished AS (UPDATE jobs SET status = 'done', locked_at = NULL, lease_token = NULL, finished_at = now()
        WHERE id = $1 AND status = 'running' AND lease_token = $2 AND locked_at > now() - make_interval(secs => $3) RETURNING id),
@@ -159,12 +170,13 @@ async function execute(job: ClaimedJob, log: Logger): Promise<void> {
     );
     if (!finished.rowCount) throw new JobLeaseLost();
     jobsProcessed.inc({ kind: job.kind, outcome: "done" });
+    jobLog.info({ event: "job.finished", outcome: "done", duration_ms: Date.now() - started }, "Worker finished the job; check the run outcome separately");
   } catch (error) {
     if (error instanceof JobLeaseLost) {
-      jobLog.warn({ err: error }, "job result ignored after lease loss");
+      jobLog.warn({ event: "job.lease_lost", error_code: "JOB_LEASE_LOST", action: "Check worker restarts and lease/heartbeat settings.", err: error }, "Job result ignored after lease loss");
       return;
     }
-    const message = error instanceof Error ? error.message : String(error);
+    const message = safeLogText(error instanceof Error ? error.message : String(error), 4000);
     const retry = job.attempts < job.max_attempts;
     const delay = backoffSeconds(job.attempts);
     const failed = await pool.query(
@@ -182,9 +194,9 @@ async function execute(job: ClaimedJob, log: Logger): Promise<void> {
       return;
     }
     jobsProcessed.inc({ kind: job.kind, outcome: retry ? "retry" : "dead" });
-    if (retry) jobLog.warn({ err: error, retry_in_seconds: delay }, "job failed; will retry");
+    if (retry) jobLog.warn({ event: "job.retry_scheduled", err: error, ...failureDetails(error), retry_in_seconds: delay, duration_ms: Date.now() - started }, "Job failed; retry scheduled");
     else {
-      jobLog.error({ err: error, attempts: job.attempts }, "job failed on its last attempt; moved to dead letters");
+      jobLog.error({ event: "job.dead_lettered", err: error, ...failureDetails(error), attempts: job.attempts, duration_ms: Date.now() - started }, "Job failed on its last attempt; moved to dead letters");
       await handler?.onAbandoned?.(job.payload, message).catch((abandonError: unknown) => jobLog.error({ err: abandonError }, "job abandon hook failed"));
     }
   } finally {
@@ -313,7 +325,7 @@ export function startWorker(log: Logger, options: WorkerOptions = {}): { stop: (
         if (!maintenance && Date.now() - lastMaintenance > housekeeping.intervalMs) {
           lastMaintenance = Date.now();
           maintenance = housekeeping.run(log)
-            .catch((error: unknown) => log.error({ err: error }, "maintenance failed"))
+            .catch((error: unknown) => log.error({ event: "maintenance.retention_sweep.failed", durationMs: Date.now() - lastMaintenance, err: error, ...failureDetails(error) }, "Retention sweep failed"))
             .finally(() => {
               maintenance = null;
             });
@@ -333,7 +345,7 @@ export function startWorker(log: Logger, options: WorkerOptions = {}): { stop: (
     }
   };
   const main = loop();
-  log.info({ concurrency, kinds: [...handlers.keys()] }, "job worker started");
+  log.info({ event: "worker.started", concurrency, kinds: [...handlers.keys()] }, "Job worker started");
   return {
     stop: async () => {
       stopping = true;

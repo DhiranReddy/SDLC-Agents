@@ -2,7 +2,7 @@ import { pool } from "../db.js";
 import { runDuration, runsFinished, runsStarted } from "./metrics.js";
 
 /** Outcomes that end a run's execution; later lifecycle states (pr_raised, merged, closed) are not counted again. */
-const EXECUTION_OUTCOMES = new Set(["needs_input", "ready_for_test", "failed", "cancelled"]);
+const EXECUTION_OUTCOMES = new Set(["needs_input", "prepared", "ready_for_test", "failed", "cancelled"]);
 
 export function observeRunStarted(): void {
   runsStarted.inc();
