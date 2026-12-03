@@ -2,6 +2,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { pool } from "./db.js";
 import { decryptSecret, encryptSecret, needsReencryption } from "./secrets.js";
+import { createLogger, currentLogger } from "./observability/logger.js";
 
 /** Every column holding a value from encryptSecret. */
 export const ENCRYPTED_COLUMNS = [
@@ -24,7 +25,7 @@ export interface RotationReport {
  * security.previous_encryption_keys; once it reports nothing left to re-encrypt, the old key can be removed.
  */
 export async function rotateKeys(options: { dryRun?: boolean; log?: (message: string) => void } = {}): Promise<RotationReport[]> {
-  const log = options.log ?? ((message: string) => console.info(message));
+  const log = options.log ?? ((message: string) => currentLogger().info({ event: "secrets.rotation.progress" }, message));
   const reports: RotationReport[] = [];
   for (const { table, columns } of ENCRYPTED_COLUMNS) {
     for (const column of columns) {
@@ -58,10 +59,11 @@ export async function rotateKeys(options: { dryRun?: boolean; log?: (message: st
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
+  const log = createLogger("maintenance").child({ component: "key-rotation" });
   try {
-    await rotateKeys({ dryRun: process.argv.includes("--dry-run") });
+    await rotateKeys({ dryRun: process.argv.includes("--dry-run"), log: (message) => log.info({ event: "secrets.rotation.progress" }, message) });
   } catch (error) {
-    console.error(error instanceof Error ? error.message : error);
+    log.error({ event: "secrets.rotation.failed", err: error }, "Key rotation failed");
     process.exitCode = 1;
   } finally {
     await pool.end();

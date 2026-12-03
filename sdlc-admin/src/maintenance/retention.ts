@@ -82,13 +82,14 @@ interface Logger {
 
 /** One maintenance pass; skipped when another worker holds the maintenance lock. */
 export async function runMaintenance(log: Logger, policy: RetentionPolicy = retentionFromSettings()): Promise<Record<string, number> | null> {
+  const started = Date.now();
   const client = await pool.connect();
   try {
     const locked = await client.query<{ ok: boolean }>("SELECT pg_try_advisory_lock(hashtext($1)) AS ok", [LOCK_KEY]);
     if (!locked.rows[0].ok) return null;
     try {
       const purged = await purgeExpiredData(policy);
-      log.info({ purged }, "maintenance: retention sweep finished");
+      log.info({ event: "maintenance.retention_sweep.finished", durationMs: Date.now() - started, purged }, "Retention sweep finished");
       return purged;
     } finally {
       await client.query("SELECT pg_advisory_unlock(hashtext($1))", [LOCK_KEY]);
