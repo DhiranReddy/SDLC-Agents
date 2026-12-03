@@ -48,7 +48,8 @@ export class DockerDriver implements SandboxDriver {
       Labels: { app: "agentic-sdlc", ...value.labels },
       User: "1000:1000",
       HostConfig: {
-        NetworkMode: value.network === "open" ? "bridge" : "none",
+        AutoRemove: spec.auto_remove ?? false,
+        NetworkMode: spec.network_container_id ? `container:${spec.network_container_id}` : value.network === "open" ? "bridge" : "none",
         ReadonlyRootfs: true,
         Privileged: false,
         CapDrop: ["ALL"],
@@ -254,6 +255,17 @@ export class DockerDriver implements SandboxDriver {
     } finally {
       this.containers.delete(handle.id);
     }
+
+  }
+
+  async attach(handle: SandboxHandle, labels: Record<string, string>, timeoutSeconds: number): Promise<void> {
+    if (!/^[0-9a-f]{64}$/.test(handle.id) || handle.driver !== this.name) throw new SandboxError("Invalid persisted sandbox handle");
+    const container = this.docker.getContainer(handle.id);
+    const info = await container.inspect();
+    if (info.Config.Labels?.app !== "agentic-sdlc" || Object.entries(labels).some(([key, value]) => info.Config.Labels?.[key] !== value)) {
+      throw new SandboxError("Sandbox ownership labels do not match");
+    }
+    this.containers.set(handle.id, { container, timeoutSeconds });
   }
 
   async close(): Promise<void> {

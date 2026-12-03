@@ -116,6 +116,8 @@ const settingsSchema = z.object({
   LOG_LEVEL: z.string().default("info"),
   API_HOST: z.string().default("0.0.0.0"),
   API_PORT: z.coerce.number().int().positive().default(8000),
+  WORKSPACE_PREVIEW_ORIGIN: z.string().optional(),
+  WORKSPACE_PREVIEW_PORT: z.coerce.number().int().min(1024).max(65535).default(8101),
   // Largest request body accepted by most routes; attachment uploads and webhooks have their own larger limits.
   API_BODY_LIMIT_KB: z.coerce.number().int().positive().default(1024),
   CORS_ORIGINS: csv(["http://localhost:3000"]),

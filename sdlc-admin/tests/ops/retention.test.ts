@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import path from "node:path";
 import { after, before, test } from "node:test";
+import { settings } from "../../src/config.js";
 import { pool } from "../../src/db.js";
 import { purgeExpiredData } from "../../src/maintenance/retention.js";
 import { LocalDiskStorage, setStorage } from "../../src/storage/index.js";
@@ -63,6 +64,13 @@ before(async () => {
     [org, project],
   );
   await pool.query("UPDATE agent_runs SET review_diff = '{\"files\":[],\"truncated\":false}', finished_at = now() - interval '100 days' WHERE id = $1", [ids.run]);
+  const artifact = (name: string, age: number) => one(
+    `INSERT INTO execution_artifacts (run_id, org_id, commit_sha, kind, name, mime_type, content, content_hash, created_at)
+     VALUES ($1, $2, $3, 'browser_report', $4, 'application/json', $5, $6, now() - make_interval(days => $7)) RETURNING id`,
+    [ids.run, org, "a".repeat(40), name, Buffer.from("{}"), "b".repeat(64), age],
+  );
+  ids.oldArtifact = await artifact("old", settings.RETENTION_RUN_EVENTS_DAYS + 1);
+  ids.newArtifact = await artifact("new", 0);
   const event = (age: string) => one("INSERT INTO run_events (run_id, step, message, created_at) VALUES ($1, 'x', 'm', now() - $2::interval) RETURNING id", [ids.run, age]);
   ids.oldEvent = await event("100 days");
   ids.newEvent = await event("10 days");
@@ -109,6 +117,9 @@ test("retention purges only expired or used data and keeps run summaries and dea
   assert.equal(await exists("agent_runs", "id", ids.run), true);
   assert.equal((await pool.query("SELECT review_diff FROM agent_runs WHERE id = $1", [ids.run])).rows[0].review_diff, null);
   assert.ok(purged.review_diffs >= 1);
+  assert.ok(purged.execution_artifacts >= 1);
+  assert.equal(await exists("execution_artifacts", "id", ids.oldArtifact), false);
+  assert.equal(await exists("execution_artifacts", "id", ids.newArtifact), true);
 
   assert.equal(await exists("jobs", "id", ids.oldDone), false);
   assert.equal(await exists("jobs", "id", ids.newDone), true);
