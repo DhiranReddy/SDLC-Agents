@@ -120,7 +120,7 @@ export async function startFix(user: AuthenticatedUser, input: StartFixInput) {
         `SELECT p.policy, m.role FROM monitoring_proposals mp
          JOIN projects p ON p.id = mp.project_id AND p.org_id = mp.org_id
          JOIN monitoring_config c ON c.project_id = p.id AND c.org_id = p.org_id AND c.enabled
-         JOIN users u ON u.id = $4 AND u.is_active AND u.org_id = mp.org_id
+         JOIN users u ON u.id = $4 AND u.is_active
          JOIN team_memberships m ON m.user_id = u.id AND m.org_id = mp.org_id AND m.is_active
          JOIN auth_sessions s ON s.id = $6 AND s.user_id = u.id AND s.revoked_at IS NULL AND s.expires_at > now()
          WHERE mp.id = $1 AND mp.org_id = $2 AND mp.project_id = $3 AND mp.approved_by_id = $4
