@@ -78,6 +78,10 @@ details and non-built-asset frames are unavailable to production diagnostics.
 
 ## What each role sees
 
+Notification setup does not require a separate name. Slack opens authorization in a new tab when the host Slack app is configured; Telegram opens private-chat bot pairing and still requires explicit confirmation back in the browser. Blocked tabs have a reusable continuation link. Teams offers an Open Microsoft Teams button and guided Workflows setup, followed by pasting the generated HTTP POST URL. Slack also retains a guided manual webhook fallback.
+
+Quick connections default to all projects and events, stated on the cards. Optional preferences let manual connections narrow that scope, and Manage can change any connection's scope, events and optional display label afterward. A display label only names the destination in SDLC Agent; it does not rename a provider workspace, channel or chat.
+
 | UI element                                                                         | Super admin | Solution developer |        Contributor        |
 | ---------------------------------------------------------------------------------- | :---------: | :----------------: | :-----------------------: |
 | Team switcher (switch between own teams)                                           |     ✅      |         ✅         |            ✅             |

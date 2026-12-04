@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Bell, CircleAlert, ExternalLink, Mail, MessageSquare, Send, Users } from "lucide-react";
 import { toast } from "sonner";
 import {
-  api, type ChannelKind, type NotificationChannel, type NotificationConnectionStatus,
+  api, type ChannelKind, type NotificationChannel, type NotificationConnectionOptions, type NotificationConnectionStatus,
   type NotificationEvent, type TelegramPairing,
 } from "@/lib/api";
 import { relativeTime } from "@/lib/format";
@@ -39,7 +39,22 @@ const eventLabels: Record<NotificationEvent, string> = {
 const allEvents = Object.keys(eventLabels) as NotificationEvent[];
 const allProjects = "__all__";
 const messageOf = (error: unknown) => error instanceof Error ? error.message : String(error);
-type Editor = { kind: ChannelKind; channel?: NotificationChannel };
+type StartedConnection = { id: string; authorize_url: string; expires_at: string; opened: boolean };
+type Editor = { kind: ChannelKind; channel?: NotificationChannel; started?: StartedConnection; method?: "webhook" };
+
+async function startInNewTab(kind: "slack" | "telegram", options: NotificationConnectionOptions): Promise<StartedConnection> {
+  const tab = window.open("about:blank", "_blank");
+  try {
+    if (tab) tab.opener = null;
+    const started = await api.startNotificationConnection(kind, options);
+    const opened = Boolean(tab && !tab.closed);
+    if (opened && tab) tab.location.replace(started.authorize_url);
+    return { ...started, opened };
+  } catch (reason) {
+    tab?.close();
+    throw reason;
+  }
+}
 
 export function NotificationConnections() {
   const { user, projects } = useWorkspace();
@@ -60,6 +75,13 @@ export function NotificationConnections() {
     setLoaded(true);
   }, [isAdmin]);
   useEffect(() => { void load().catch((reason: unknown) => setError(messageOf(reason))); }, [load]);
+  useEffect(() => {
+    if (editor?.kind !== "slack" || !editor.started) return;
+    let active = true;
+    const refresh = () => { void load().catch((reason: unknown) => { if (active) setError(messageOf(reason)); }); };
+    window.addEventListener("focus", refresh);
+    return () => { active = false; window.removeEventListener("focus", refresh); };
+  }, [editor, load]);
 
   async function run(key: string, work: () => Promise<void>) {
     setBusy(key);
@@ -72,6 +94,7 @@ export function NotificationConnections() {
       <div>
         <h2 id="notification-connections-title" className="flex items-center gap-2 text-base font-semibold"><Bell className="size-4" /> Notification connections</h2>
         <p className="mt-1 text-sm text-muted-foreground">Choose where run updates go. These connections send notifications only, not agent commands.</p>
+        {isAdmin && <p className="mt-1 text-xs text-muted-foreground">Quick connections use all projects and run events. You can change these preferences with Manage after connecting.</p>}
       </div>
       {error && <Alert variant="destructive"><CircleAlert /><AlertDescription>{error}<Button variant="link" size="sm" onClick={() => void run("reload", load)}>Retry</Button></AlertDescription></Alert>}
       {!loaded && !error && <p className="text-sm text-muted-foreground">Loading notification connections...</p>}
@@ -89,6 +112,9 @@ export function NotificationConnections() {
                 <CardDescription>{provider.detail}</CardDescription>
               </CardHeader>
               <CardContent className="space-y-4">
+                {isAdmin && provider.kind === "slack" && status?.slack.reason && <p className="rounded-lg bg-muted p-3 text-xs text-muted-foreground"><strong className="font-medium text-foreground">OAuth setup needed. </strong>{status.slack.reason}</p>}
+                {isAdmin && provider.kind === "telegram" && status?.telegram.reason && <p className="rounded-lg bg-muted p-3 text-xs text-muted-foreground"><strong className="font-medium text-foreground">Bot setup needed. </strong>{status.telegram.reason}</p>}
+                {isAdmin && provider.kind === "teams" && !destinations.length && <p className="text-xs text-muted-foreground">Requires a Teams Workflows HTTP POST URL. The connection guide opens below; no Microsoft OAuth app is needed.</p>}
                 {destinations.map((channel) => (
                   <div key={channel.id} className="space-y-2 border-t pt-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -116,10 +142,20 @@ export function NotificationConnections() {
                   </div>
                 ))}
                 {isAdmin ? (
-                  <Button variant="outline" className="w-full" disabled={!loaded || Boolean(busy)} onClick={() => setEditor({ kind: provider.kind })}>
+                  <Button variant="outline" className="w-full" disabled={!loaded || Boolean(busy)} onClick={() => {
+                    if ((provider.kind === "slack" || provider.kind === "telegram") && status?.[provider.kind].available) {
+                      const kind = provider.kind;
+                      void run(`connect-${kind}`, async () => {
+                        const started = await startInNewTab(kind, { name: provider.name, project_id: null, events: allEvents });
+                        setEditor({ kind, started });
+                      });
+                    } else setEditor({ kind: provider.kind });
+                  }}>
+                    {busy === `connect-${provider.kind}` && <Spinner />}
                     {destinations.length ? "Add destination" : provider.kind === "gmail" || provider.kind === "outlook" ? "Add recipients" : `Connect ${provider.name}`}
                   </Button>
                 ) : <p className="text-xs text-muted-foreground">Managed by your team&apos;s Super admins.</p>}
+                {isAdmin && provider.kind === "slack" && status?.slack.available && <Button variant="link" size="sm" className="h-auto w-full whitespace-normal" disabled={Boolean(busy)} onClick={() => setEditor({ kind: "slack", method: "webhook" })}>Use a Slack webhook instead</Button>}
               </CardContent>
             </Card>
           );
@@ -149,13 +185,16 @@ function ConnectionEditor({ editor, status, onClose, onSaved }: {
   const { projects } = useWorkspace();
   const { kind, channel } = editor;
   const provider = providers.find((item) => item.kind === kind)!;
-  const [name, setName] = useState(channel?.name ?? provider.name);
+  const [name, setName] = useState(channel?.name ?? "");
   const [target, setTarget] = useState("");
   const [projectId, setProjectId] = useState(channel?.project_id ?? null);
   const [events, setEvents] = useState<string[]>(channel?.events ?? allEvents);
   const [enabled, setEnabled] = useState(channel?.is_enabled ?? true);
-  const [slackMethod, setSlackMethod] = useState(status?.slack.available ? "oauth" : "webhook");
-  const [pairing, setPairing] = useState<(TelegramPairing & { id: string; authorize_url: string }) | null>(null);
+  const [slackMethod, setSlackMethod] = useState(editor.method ?? (status?.slack.available ? "oauth" : "webhook"));
+  const [pairing, setPairing] = useState<(TelegramPairing & StartedConnection) | null>(
+    kind === "telegram" && editor.started ? { ...editor.started, state: "waiting", destination: null } : null,
+  );
+  const [authorization, setAuthorization] = useState<StartedConnection | null>(kind === "slack" ? editor.started ?? null : null);
   const [pollFailed, setPollFailed] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -191,19 +230,19 @@ function ConnectionEditor({ editor, status, onClose, onSaved }: {
     setBusy(true);
     setError("");
     try {
-      const options = { name: name.trim(), project_id: projectId, events };
+      const options = { name: name.trim() || provider.name, project_id: projectId, events };
       if (channel) {
         await api.updateChannel(channel.id, { ...options, is_enabled: enabled });
       } else if (kind === "telegram") {
         if (!pairing) {
-          const started = await api.startNotificationConnection("telegram", options);
+          const started = await startInNewTab("telegram", options);
           setPairing({ ...started, state: "waiting", destination: null });
           return;
         }
         await api.confirmTelegramPairing(pairing.id);
       } else if (kind === "slack" && slackMethod === "oauth") {
-        const started = await api.startNotificationConnection("slack", options);
-        window.location.assign(started.authorize_url);
+        if (authorization) { await onSaved(); return; }
+        setAuthorization(await startInNewTab("slack", options));
         return;
       } else {
         await api.createChannel({ ...options, kind, target: target.trim() });
@@ -224,7 +263,7 @@ function ConnectionEditor({ editor, status, onClose, onSaved }: {
         </DialogHeader>
         <form onSubmit={(event) => { event.preventDefault(); void submit(); }} className="space-y-5">
           {error && <Alert variant="destructive"><CircleAlert /><AlertDescription>{error}</AlertDescription></Alert>}
-          {!channel && kind === "slack" && (
+          {!channel && kind === "slack" && !authorization && (
             <Field>
               <FieldLabel htmlFor="notification-slack-method">Connection method</FieldLabel>
               <Select value={slackMethod} onValueChange={setSlackMethod}>
@@ -236,29 +275,46 @@ function ConnectionEditor({ editor, status, onClose, onSaved }: {
           )}
           {!channel && kind === "teams" && (
             <div className="space-y-2 rounded-lg border p-3 text-sm text-muted-foreground">
+              <p className="font-medium text-foreground">1. Create a Workflow in Teams</p>
+              <Button asChild variant="outline"><a href="https://teams.microsoft.com" target="_blank" rel="noopener noreferrer">Open Microsoft Teams <ExternalLink /></a></Button>
               <ol className="list-decimal space-y-1 pl-4">
-                <li>In Teams, open Workflows and use &quot;When a Teams webhook request is received&quot;.</li>
+                <li>Next to your channel, select &quot;...&quot; then Workflows. Use a webhook template or &quot;When a Teams webhook request is received&quot;.</li>
                 <li>Choose &quot;Anyone&quot; for the trigger, then choose your team and channel and save the workflow.</li>
                 <li>Copy its HTTP POST URL below. Keep the URL private and add a co-owner to avoid orphaned workflows.</li>
               </ol>
               <a className="inline-flex items-center gap-1 text-primary underline" href="https://learn.microsoft.com/en-us/microsoftteams/platform/webhooks-and-connectors/how-to/add-incoming-webhook" target="_blank" rel="noopener noreferrer">Teams setup guide <ExternalLink className="size-3" /></a>
               <p>Use Workflows, not the retired Office 365 connectors.</p>
+              <p className="font-medium text-foreground">2. Return here and paste the URL</p>
+              <p>Opening Teams does not connect it yet. Save the Workflow, copy its HTTP POST URL, then paste it below.</p>
             </div>
           )}
+          {manual && kind === "slack" && <div className="space-y-2 rounded-lg border p-3 text-sm text-muted-foreground">
+            <p>{status?.slack.available ? "Use an existing incoming-webhook URL instead of authorizing again." : "Prefer authorization? Ask your host administrator to enable the Slack app once. No webhook URL is needed after that."}</p>
+            <p>For manual setup, open your Slack app, enable Incoming Webhooks and choose Add New Webhook to Workspace. Select a channel, copy the URL, then return here.</p>
+            <Button asChild variant="outline"><a href="https://api.slack.com/apps" target="_blank" rel="noopener noreferrer">Open Slack app setup <ExternalLink /></a></Button>
+          </div>}
           {unavailable && <Alert><CircleAlert /><AlertDescription>{status?.telegram.reason ?? "Telegram pairing is not configured."}</AlertDescription></Alert>}
-          {pairing ? (
+          {authorization ? (
+            <div className="space-y-3 rounded-lg border p-4">
+              <p className="font-medium">Finish connecting in Slack</p>
+              <p className="text-sm text-muted-foreground">{authorization.opened ? "Slack authorization opened in a new tab." : "Your browser did not open a tab. Use the link below to continue."} Choose your workspace and channel there. No webhook URL needs to be copied.</p>
+              <Button asChild variant="outline"><a href={authorization.authorize_url} target="_blank" rel="noopener noreferrer">Open Slack authorization <ExternalLink /></a></Button>
+              <p className="text-sm text-muted-foreground">After Slack returns to Integrations, use that tab or come back and refresh connections below. Cancelled or failed authorization does not add a connection.</p>
+            </div>
+          ) : pairing ? (
             <div className="space-y-3 rounded-lg border p-4">
               {pairing.state === "ready" ? (
                 <><p className="font-medium">Confirm {pairing.destination}</p><p className="text-sm text-muted-foreground">Check this is your intended private chat. Only then confirm below to enable notifications.</p></>
               ) : (
-                <><Button asChild variant="outline"><a href={pairing.authorize_url} target="_blank" rel="noopener noreferrer">Open Telegram and press Start <ExternalLink /></a></Button>
+                <><p className="text-sm text-muted-foreground">{pairing.opened ? "Telegram opened in a new tab. Press Start in your private chat with the bot." : "Your browser did not open a tab. Use the link below, then press Start."}</p>
+                  <Button asChild variant="outline"><a href={pairing.authorize_url} target="_blank" rel="noopener noreferrer">Open Telegram and press Start <ExternalLink /></a></Button>
                   <p className="text-sm text-muted-foreground">Then return here. Waiting for the bot to receive Start. This link expires in 10 minutes.</p></>
               )}
               {pollFailed && <Button type="button" variant="outline" onClick={() => { setError(""); setPollFailed(false); }}>Retry pairing check</Button>}
             </div>
           ) : (
             <FieldGroup>
-              <Field><FieldLabel htmlFor="notification-name">Name</FieldLabel><Input id="notification-name" value={name} onChange={(event) => setName(event.target.value)} required maxLength={200} disabled={busy} /></Field>
+              {channel && <Field><FieldLabel htmlFor="notification-name">Display label (optional)</FieldLabel><Input id="notification-name" value={name} onChange={(event) => setName(event.target.value)} placeholder={provider.name} maxLength={200} disabled={busy} /><FieldDescription>Only a label in SDLC Agent. It does not change the workspace, channel or chat in {provider.name}.</FieldDescription></Field>}
               {manual && (
                 <Field>
                   <FieldLabel htmlFor="notification-target">{kind === "slack" || kind === "teams" ? "Webhook URL" : "Email recipients"}</FieldLabel>
@@ -267,6 +323,9 @@ function ConnectionEditor({ editor, status, onClose, onSaved }: {
                   <FieldDescription>Stored encrypted. Existing credentials are never displayed.</FieldDescription>
                 </Field>
               )}
+              <details open={Boolean(channel)} className="space-y-4 rounded-lg border p-3">
+                <summary className="cursor-pointer rounded-sm text-sm font-medium focus-visible:outline-2 focus-visible:outline-ring">Notification preferences (optional)</summary>
+                <p className="text-xs text-muted-foreground">Defaults to all projects and events. Change these if you only want specific updates.</p>
               <Field>
                 <FieldLabel htmlFor="notification-project">Applies to</FieldLabel>
                 <Select value={projectId ?? allProjects} onValueChange={(value) => setProjectId(value === allProjects ? null : value)} disabled={busy}>
@@ -284,13 +343,14 @@ function ConnectionEditor({ editor, status, onClose, onSaved }: {
                 </div>
                 {!events.length && <p className="text-xs text-destructive">Select at least one event.</p>}
               </fieldset>
+              </details>
               {channel && <Field orientation="horizontal"><FieldLabel htmlFor="notification-enabled">Notifications enabled</FieldLabel><Switch id="notification-enabled" checked={enabled} onCheckedChange={setEnabled} disabled={busy} /></Field>}
             </FieldGroup>
           )}
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => void close()} disabled={busy}>Cancel</Button>
-            <Button type="submit" disabled={busy || unavailable || !name.trim() || !events.length || (manual && !target.trim()) || Boolean(pairing && pairing.state !== "ready")}>
-              {busy && <Spinner />}{channel ? "Save preferences" : kind === "telegram" ? pairing ? "Confirm connection" : "Create pairing link" : kind === "slack" && slackMethod === "oauth" ? "Continue with Slack" : "Save destination"}
+            <Button type="submit" disabled={busy || unavailable || !events.length || (manual && !target.trim()) || Boolean(pairing && pairing.state !== "ready")}>
+              {busy && <Spinner />}{channel ? "Save preferences" : authorization ? "Refresh connections" : kind === "telegram" ? pairing ? "Confirm connection" : "Open Telegram" : kind === "slack" && slackMethod === "oauth" ? "Continue with Slack" : "Save destination"}
             </Button>
           </DialogFooter>
         </form>
