@@ -6,7 +6,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { cn } from "@/lib/utils";
+import { DiffLines } from "./diff-lines";
 
 const criterionLabels = {
   unaddressed: "Unaddressed",
@@ -87,25 +87,7 @@ export function RunDiffReview({ runId, onLoad }: { runId: string; onLoad?: (resu
             </summary>
             {file.binary ? <p className="px-3 pb-3 text-sm text-muted-foreground">Binary content is not displayed.</p>
               : file.lines.length ? (
-                <div className="max-h-[32rem] overflow-auto border-t" tabIndex={0} role="region" aria-label={`Diff for ${file.path}`}>
-                  <table className="w-full border-collapse font-mono text-xs" aria-label={`Changed lines in ${file.path}`}>
-                    <thead className="sr-only"><tr><th>Old line</th><th>New line</th><th>Change</th><th>Code</th></tr></thead>
-                    <tbody>
-                      {file.lines.map((line, lineIndex) => (
-                        <tr key={lineIndex} className={cn(
-                          line.kind === "added" && "bg-success/10",
-                          line.kind === "removed" && "bg-destructive/10",
-                          line.kind === "hunk" && "bg-muted text-muted-foreground",
-                        )}>
-                          <td className="w-10 select-none px-2 text-right align-top text-muted-foreground">{line.old_line}</td>
-                          <td className="w-10 select-none px-2 text-right align-top text-muted-foreground">{line.new_line}</td>
-                          <td className="w-5 select-none px-1 align-top"><span className="sr-only">{line.kind}</span>{line.kind === "added" ? "+" : line.kind === "removed" ? "-" : " "}</td>
-                          <td className="px-2 align-top whitespace-pre">{line.text}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                <DiffLines file={file} />
               ) : <p className="px-3 pb-3 text-sm text-muted-foreground">Metadata-only change or no text lines in this snapshot.</p>}
           </details>
         ))}

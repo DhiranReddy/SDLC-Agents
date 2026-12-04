@@ -42,8 +42,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { attachmentProblem, MAX_ATTACHMENTS, SentAttachments, type PendingAttachment } from "../../components/chat/attachments";
 import { Composer, ComposerHint, type ComposerMenu } from "../../components/chat/composer";
+import { LiveCodeChanges } from "../../components/live-code-changes";
 import { Markdown } from "../../components/chat/markdown";
-import { OnboardingChecklist } from "../../components/chat/onboarding-checklist";
 import { PlanCard } from "../../components/chat/plan-card";
 import { PullRequestCard } from "../../components/chat/pull-request-card";
 import { PushRunCard } from "../../components/chat/push-run-card";
@@ -55,7 +55,13 @@ import { useWorkspace } from "../../components/workspace-shell";
 const MODEL_KEY = "sdlc.chat.model";
 const TOOLS_KEY = "sdlc.chat.tools";
 const MCP_SERVERS_KEY = "sdlc.chat.mcp-servers";
-const starterCommands = ["fix", "plan", "ready", "runs", "onboard"];
+const starterCommands: Record<string, string> = {
+  fix: "Start a fix",
+  plan: "Plan a change",
+  ready: "Ready to test",
+  runs: "Recent runs",
+  onboard: "Connect a repository",
+};
 
 function mergeMessages(current: ChatMessage[], incoming: ChatMessage[]): ChatMessage[] {
   const byId = new Map(current.map((message) => [message.id, message]));
@@ -83,7 +89,7 @@ function upsertStep(steps: ToolStep[], event: ChatToolEvent): ToolStep[] {
 }
 
 export default function ChatPage() {
-  const { user, projects, runs, workspaceReady, refresh } = useWorkspace();
+  const { user, projects, refresh } = useWorkspace();
   const router = useRouter();
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [sessionsLoading, setSessionsLoading] = useState(true);
@@ -92,6 +98,7 @@ export default function ChatPage() {
   const [session, setSession] = useState<ChatSession | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [events, setEvents] = useState<ChatProgress[]>([]);
+  const [fileEdits, setFileEdits] = useState<ChatProgress[]>([]);
   const [loadingSession, setLoadingSession] = useState(false);
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
@@ -189,6 +196,7 @@ export default function ChatPage() {
     projectDirty.current = false;
     setMessages([]);
     setEvents([]);
+    setFileEdits([]);
     setError("");
     lastEventId.current = 0;
     setLoadingSession(true);
@@ -221,6 +229,7 @@ export default function ChatPage() {
     setSession(null);
     setMessages([]);
     setEvents([]);
+    setFileEdits([]);
     setError("");
     setDraft("");
     projectDirty.current = projectId !== null;
@@ -235,8 +244,16 @@ export default function ChatPage() {
     void api.streamChat(session.id, lastMessage, lastEventId.current, {
       onMessage: (message) => setMessages((current) => mergeMessages(current, [message])),
       onProgress: (event) => {
+        if (controller.signal.aborted) return;
         lastEventId.current = Math.max(lastEventId.current, event.id);
         setEvents((current) => current.some((item) => item.id === event.id) ? current : [...current, event].slice(-30));
+        if (event.step === "file_change") {
+          setFileEdits((current) => [
+            ...current.filter((item) => !(item.run_id === event.run_id && typeof item.data === "object" && item.data !== null
+              && typeof event.data === "object" && event.data !== null && "path" in item.data && "path" in event.data && item.data.path === event.data.path)),
+            event,
+          ].slice(-20));
+        }
       },
     }, controller.signal).catch((reason: unknown) => {
       if (!controller.signal.aborted) setError(errorText(reason));
@@ -653,6 +670,7 @@ export default function ChatPage() {
                 ))}
 
                 {liveReply && <LiveAssistantMessage reply={liveReply} />}
+                <LiveCodeChanges events={fileEdits} />
 
                 {events.length > 0 && (
                   <div className="rounded-xl border bg-card p-4 shadow-xs">
@@ -702,14 +720,14 @@ export default function ChatPage() {
               </div>
               {error && <Alert variant="destructive" className="mt-4 text-left"><TriangleAlert /><AlertDescription>{error}</AlertDescription></Alert>}
               <div className="relative z-0 mt-7 flex flex-wrap justify-center gap-2 animate-fade-up">
-                {SLASH_COMMANDS.filter((command) => starterCommands.includes(command.name)).map((command) => (
+                {SLASH_COMMANDS.filter((command) => command.name in starterCommands).map((command) => (
                   <Button
                     key={command.name}
                     variant="outline"
                     size="sm"
                     className="h-8 rounded-full bg-card text-muted-foreground hover:text-foreground"
                     onClick={() => {
-                      if (command.arg?.required) {
+                      if (command.arg) {
                         setDraft(`/${command.name} `);
                         window.setTimeout(() => inputRef.current?.focus(), 0);
                       } else {
@@ -717,11 +735,10 @@ export default function ChatPage() {
                       }
                     }}
                   >
-                    <command.icon /> <span className="font-mono text-xs">/{command.name}</span> <span className="hidden sm:inline">{command.description.split(" ").slice(0, 4).join(" ")}</span>
+                    <command.icon /> <span className="font-mono text-xs">/{command.name}</span> <span className="hidden sm:inline">{starterCommands[command.name]}</span>
                   </Button>
                 ))}
               </div>
-              {workspaceReady && <OnboardingChecklist projects={projects} hasRun={runs.length > 0} />}
             </div>
           </div>
         )}

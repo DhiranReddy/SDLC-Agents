@@ -11,6 +11,7 @@ import { PrivateRunPreview } from "./private-run-preview";
 import { RunEvidence } from "./run-evidence";
 import { RepoIntelligence } from "./repo-intelligence";
 import { isActiveRun } from "./ui";
+import { LiveCodeChanges } from "./live-code-changes";
 
 const record = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 export function LiveWorkspace({ run, events, canExecute }: { run: Pick<Run, "id" | "status" | "commit_sha">; events: ChatProgress[]; canExecute: boolean }) {
@@ -27,6 +28,7 @@ export function LiveWorkspace({ run, events, canExecute }: { run: Pick<Run, "id"
     <CardHeader><CardTitle className="flex flex-wrap items-center justify-between gap-2">Live Workspace <Badge variant="outline">{isActiveRun(run.status) ? "Live activity" : "Recorded activity"}</Badge></CardTitle></CardHeader>
     <CardContent className="space-y-4">
       <p className="break-words text-sm text-muted-foreground">Real recorded events and command outcomes, not simulated progress. {run.commit_sha ? `Published source: ${run.commit_sha}` : "No published commit yet; live edits are a working snapshot."}</p>
+      <LiveCodeChanges events={events} />
       <Tabs defaultValue="activity">
         <TabsList aria-label="Run workspace views" className="h-auto w-full flex-wrap justify-start gap-1">
           {["Activity", "Terminal", "Files", "Diff", "Preview", "Evidence", "Intelligence"].map((name) => <TabsTrigger key={name} value={name.toLowerCase()} className="text-foreground/80">{name}</TabsTrigger>)}

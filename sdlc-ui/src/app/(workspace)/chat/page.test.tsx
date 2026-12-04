@@ -23,7 +23,7 @@ vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn(), replace: 
 vi.mock("../../components/workspace-shell", () => ({
   useWorkspace: () => ({
     user: { name: "Alex", role: calls.role, permissions: { start_fix: true, push_branch: true, onboard_projects: false, raise_pr: calls.role === "super_admin" } },
-    projects: [], runs: [], workspaceReady: false, refresh: calls.refresh,
+    projects: [], runs: [], workspaceReady: true, refresh: calls.refresh,
   }),
 }));
 
@@ -35,6 +35,43 @@ beforeEach(() => {
   calls.chatOptions.mockResolvedValue({ models: [], mcp_servers: [] });
   calls.streamChat.mockResolvedValue(undefined);
   calls.refresh.mockResolvedValue(undefined);
+});
+
+it("uses complete quick-action labels and fills /fix without sending a request", async () => {
+  calls.chatSessions.mockResolvedValue({ items: [] });
+  render(<TooltipProvider><ChatPage /></TooltipProvider>);
+  const fix = await screen.findByRole("button", { name: "/fix Start a fix" });
+  expect(screen.queryByRole("region", { name: "Getting started" })).not.toBeInTheDocument();
+  expect(fix).not.toHaveTextContent(",");
+  fireEvent.click(fix);
+  expect(screen.getByLabelText("Message the agent")).toHaveValue("/fix ");
+  expect(calls.streamChat).not.toHaveBeenCalled();
+});
+
+it("shows saved code edits from chat progress even after command output displaces the activity messages", async () => {
+  const session = { id: "editing", title: "Live edit", project_id: null, is_pinned: false, created_at: "2026-12-04T00:00:00Z", updated_at: "2026-12-04T00:00:00Z" };
+  calls.chatSessions.mockResolvedValue({ items: [session] });
+  calls.chatMessages.mockResolvedValue({ items: [] });
+  render(<TooltipProvider><ChatPage /></TooltipProvider>);
+  fireEvent.click(await screen.findByRole("button", { name: /^Live edit/ }));
+  await waitFor(() => expect(calls.streamChat).toHaveBeenCalled());
+  const handlers = calls.streamChat.mock.calls.at(-1)![3];
+  await act(async () => {
+    handlers.onProgress({
+      id: 1, run_id: "run", step: "file_change", level: "info", message: "updated account.ts", created_at: session.created_at,
+      data: { path: "account.ts", operation: "updated", diff: { truncated: false, files: [{
+        path: "account.ts", previous_path: null, binary: false,
+        lines: [{ kind: "added", old_line: null, new_line: 7, text: "return correctedValue;" }],
+      }] } },
+    });
+    for (let id = 2; id < 40; id++) handlers.onProgress({
+      id, run_id: "run", step: "sandbox_output", level: "info", message: "Checking", created_at: session.created_at,
+    });
+  });
+  expect(screen.getByRole("region", { name: "Live code changes" })).toHaveTextContent("return correctedValue;");
+  expect(screen.queryByText("updated account.ts")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "New" }));
+  expect(screen.queryByRole("region", { name: "Live code changes" })).not.toBeInTheDocument();
 });
 
 it.each(["super_admin", "developer", "contributor"])("wires stored push approval and explicit confirmation for %s", async (role) => {
