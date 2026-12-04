@@ -8,7 +8,7 @@ import type { AuthenticatedUser } from "../models.js";
 import { decryptSecret, encryptSecret } from "../secrets.js";
 import type { WorkItemDetails } from "../tickets/common.js";
 import { buildMessage, notificationEvents, type NotificationEvent, type RunNotificationData } from "./message.js";
-import { deliver, validateTarget, type ChannelKind } from "./senders.js";
+import { deliver, deliverEmail, validateTarget, type ChannelKind, type EmailProvider } from "./senders.js";
 
 export interface ChannelInput {
   kind: ChannelKind;
@@ -228,7 +228,7 @@ export async function notifyRun(runId: string, event: NotificationEvent, extra: 
   }
   if (provider !== "log") for (const recipient of recipients.rows) {
     if (!recipient.reviewer && !settings.NOTIFICATIONS_EMAIL_REQUESTER) continue;
-    const covered = channels.rows.some((channel) => (channel.kind === "gmail" || channel.kind === "outlook")
+    const covered = channels.rows.some((channel) => (channel.kind === "gmail" || channel.kind === "outlook" || channel.kind === "resend")
       && decryptSecret(channel.target_ciphertext).toLowerCase().split(",").includes(recipient.email.toLowerCase()));
     if (covered) continue;
     const delivery = await db.query<{ id: string }>(
@@ -342,7 +342,7 @@ registerJobHandler("notify_requester", {
       await pool.query("UPDATE user_notification_deliveries SET status = 'skipped' WHERE id = $1 AND status = 'pending'", [payload.delivery_id]);
       return;
     }
-    await deliver(payload.provider as "gmail" | "outlook", result.rows[0].email, buildMessage(payload.data as RunNotificationData));
+    await deliverEmail(payload.provider as EmailProvider, result.rows[0].email, buildMessage(payload.data as RunNotificationData));
     await pool.query("UPDATE user_notification_deliveries SET status = 'sent', error = NULL WHERE id = $1", [payload.delivery_id]);
   },
   onAbandoned: async (payload, error) => {

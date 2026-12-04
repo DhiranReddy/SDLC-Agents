@@ -30,6 +30,7 @@ const providers = [
   { kind: "telegram", name: "Telegram", icon: Send, detail: "Pair a private chat with the shared bot. No bot token to copy." },
   { kind: "outlook", name: "Outlook", icon: Mail, detail: "Send updates to email recipients using the configured mail service." },
   { kind: "gmail", name: "Gmail", icon: Mail, detail: "Send updates to email recipients using the configured mail service." },
+  { kind: "resend", name: "Resend", icon: Mail, detail: "Send updates to email recipients through the configured Resend SMTP account." },
 ] as const;
 const eventLabels: Record<NotificationEvent, string> = {
   fix_started: "Fix started", input_needed: "Input needed", fix_prepared: "Fix prepared", fix_ready: "Fix ready",
@@ -152,7 +153,7 @@ export function NotificationConnections() {
                     } else setEditor({ kind: provider.kind });
                   }}>
                     {busy === `connect-${provider.kind}` && <Spinner />}
-                    {destinations.length ? "Add destination" : provider.kind === "gmail" || provider.kind === "outlook" ? "Add recipients" : `Connect ${provider.name}`}
+                    {destinations.length ? "Add destination" : provider.kind === "gmail" || provider.kind === "outlook" || provider.kind === "resend" ? "Add recipients" : `Connect ${provider.name}`}
                   </Button>
                 ) : <p className="text-xs text-muted-foreground">Managed by your team&apos;s Super admins.</p>}
                 {isAdmin && provider.kind === "slack" && status?.slack.available && <Button variant="link" size="sm" className="h-auto w-full whitespace-normal" disabled={Boolean(busy)} onClick={() => setEditor({ kind: "slack", method: "webhook" })}>Use a Slack webhook instead</Button>}

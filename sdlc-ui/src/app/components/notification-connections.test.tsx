@@ -79,6 +79,18 @@ it("guides Teams users to Workflows rather than legacy connectors", async () => 
   expect(screen.getByLabelText("Webhook URL")).toHaveAttribute("type", "password");
 });
 
+it("connects Resend notification recipients through the configured SMTP account", async () => {
+  const user = userEvent.setup();
+  render(<NotificationConnections />);
+  const addRecipients = await screen.findAllByRole("button", { name: "Add recipients" });
+  await user.click(addRecipients[2]);
+  await user.type(screen.getByLabelText("Email recipients"), "team@example.com, lead@example.com");
+  await user.click(screen.getByRole("button", { name: "Save destination" }));
+  await waitFor(() => expect(calls.create).toHaveBeenCalledWith(expect.objectContaining({
+    kind: "resend", name: "Resend", target: "team@example.com, lead@example.com",
+  })));
+});
+
 it("does not enable Telegram notifications until the paired chat is explicitly confirmed", async () => {
   const user = userEvent.setup();
   render(<NotificationConnections />);

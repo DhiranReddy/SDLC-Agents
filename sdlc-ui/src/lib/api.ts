@@ -10,7 +10,7 @@ const TEAM_EVENT_KEY = "sdlc.team_change";
 export type ConnectionProvider = "github" | "azure_devops" | "atlassian";
 export type RepositoryProvider = "github" | "azure_devops";
 export type TicketProvider = "jira" | "azure_boards";
-export type ChannelKind = "slack" | "teams" | "telegram" | "outlook" | "gmail";
+export type ChannelKind = "slack" | "teams" | "telegram" | "outlook" | "gmail" | "resend";
 export type NotificationEvent = "fix_started" | "input_needed" | "fix_prepared" | "fix_ready" | "fix_failed" | "pr_raised" | "pr_merged" | "pr_closed" | "review_approved" | "review_changes_requested";
 
 export interface InboxNotification {
