@@ -108,7 +108,10 @@ const csv = (fallback: string[]) =>
     z.array(z.string()),
   );
 
-const optionalBoolean = z.enum(["true", "false"]).transform((value) => value === "true").optional();
+const optionalBoolean = z.preprocess(
+  (value) => value === "" ? undefined : value,
+  z.enum(["true", "false"]).transform((value) => value === "true").optional(),
+);
 
 // Each setting maps to config/config.yaml as <section>.<key>, e.g. GOOGLE_CLIENT_ID -> google.client_id.
 const settingsSchema = z.object({
@@ -161,6 +164,12 @@ const settingsSchema = z.object({
   GITHUB_APP_ID: z.string().regex(/^[1-9]\d*$/).optional(),
   GITHUB_APP_SLUG: z.string().regex(/^[a-zA-Z0-9-]+$/).optional(),
   GITHUB_APP_PRIVATE_KEY: z.string().optional(),
+  GITHUB_ACTIONS_WORKER_ENABLED: z.preprocess((value) => value === undefined ? undefined : String(value) === "true", z.boolean()).default(false),
+  GITHUB_ACTIONS_WORKER_TOKEN: z.string().optional(),
+  GITHUB_ACTIONS_WORKER_REPOSITORY: z.string().regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/).optional(),
+  GITHUB_ACTIONS_WORKER_WORKFLOW: z.string().min(1).max(128).default("sdlc-worker.yml"),
+  GITHUB_ACTIONS_WORKER_REF: z.string().min(1).max(255).default("main"),
+  GITHUB_ACTIONS_WORKER_START_TIMEOUT_SECONDS: z.coerce.number().int().positive().default(900),
   // Microsoft Entra ID app with the Azure DevOps delegated permission (covers Repos and Boards).
   AZURE_DEVOPS_OAUTH_TENANT_ID: z.string().default("organizations"),
   AZURE_DEVOPS_OAUTH_CLIENT_ID: z.string().optional(),
@@ -256,6 +265,8 @@ const settingsSchema = z.object({
   WORKER_CONCURRENCY: z.coerce.number().int().positive().default(2),
   // Run the job worker inside the API process (simple setups); set false and run `npm run worker` separately in production.
   WORKER_ENABLED: z.preprocess((value) => value === undefined ? undefined : String(value) === "true", z.boolean()).default(true),
+  // Set by the GitHub Actions worker workflow to claim exactly one queued fix job.
+  WORKER_JOB_ID: z.coerce.number().int().positive().safe().optional(),
   // Where repositories are cloned during a run; defaults to <OS temp>/sdlc-agent.
   WORKSPACE_DIR: z.string().optional(),
   // Background jobs: default attempts per job, exponential backoff between attempts (base * 2^(attempt-1), capped).
@@ -288,10 +299,18 @@ const settingsSchema = z.object({
 export type Settings = z.infer<typeof settingsSchema>;
 
 export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
+  const optional = (value: string | undefined) => value?.trim() || undefined;
   const normalized = {
     ...env,
     LOG_LEVEL: env.LOG_LEVEL?.trim().toLowerCase(),
     GITHUB_APP_ID: env.GITHUB_APP_ID?.trim() || undefined,
+    GITHUB_APP_SLUG: env.GITHUB_APP_SLUG?.trim() || undefined,
+    AZURE_OPENAI_ENDPOINT: optional(env.AZURE_OPENAI_ENDPOINT),
+    OPENAI_COMPATIBLE_BASE_URL: optional(env.OPENAI_COMPATIBLE_BASE_URL),
+    OPENAI_COMPATIBLE_TEMPERATURE: optional(env.OPENAI_COMPATIBLE_TEMPERATURE),
+    OPENAI_COMPATIBLE_TOP_P: optional(env.OPENAI_COMPATIBLE_TOP_P),
+    AGENT_CHAT_MODEL: optional(env.AGENT_CHAT_MODEL),
+    AGENT_FIX_MODEL: optional(env.AGENT_FIX_MODEL),
     DATABASE_URL: env.DATABASE_URL?.replace("postgresql+asyncpg://", "postgresql://"),
   };
   const parsed = settingsSchema.safeParse(normalized);

@@ -160,7 +160,10 @@ export async function startFix(user: AuthenticatedUser, input: StartFixInput) {
         input.review_target ? JSON.stringify(input.review_target) : null],
     );
     const id = run.rows[0].id;
-    await enqueueJob("fix_run", { run_id: id }, {}, client);
+    const jobId = await enqueueJob("fix_run", { run_id: id }, {}, client);
+    if (settings.GITHUB_ACTIONS_WORKER_ENABLED) {
+      await enqueueJob("github_actions_dispatch", { job_id: jobId }, {}, client);
+    }
     await emitRunEvent(id, "queued", `${workLabel} queued on ${project.name} (base branch ${project.default_branch}).`, {}, client);
     await audit(user.org_id, user.email, "run.start", {
       run_id: id,
@@ -443,7 +446,10 @@ export async function pushPreparedRun(user: AuthenticatedUser, runId: string, ap
       [runId, user.id, currentMember.personal ? null : current.rows[0].revision],
     );
     if (!updated.rowCount) throw conflict("The prepared fix is no longer available; refresh to see its current status");
-    await enqueueJob("fix_run", { run_id: runId }, {}, client);
+    const jobId = await enqueueJob("fix_run", { run_id: runId }, {}, client);
+    if (settings.GITHUB_ACTIONS_WORKER_ENABLED) {
+      await enqueueJob("github_actions_dispatch", { job_id: jobId }, {}, client);
+    }
     await emitRunEvent(runId, "queued", `${user.email} asked to push the prepared fix; re-applying it to a fresh clone.`, {}, client);
     await audit(user.org_id, user.email, "run.push_prepared", { run_id: runId, ticket: run.ticket.id, prepared_by: run.requested_by?.email ?? null }, client);
   });

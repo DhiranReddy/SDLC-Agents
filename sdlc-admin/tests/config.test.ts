@@ -3,10 +3,48 @@ import test from "node:test";
 import { loadSettings, secretsToEnv, unfilledSecrets } from "../src/config.js";
 
 test("normalizes log levels and treats an empty GitHub App ID as unconfigured", () => {
-  const settings = loadSettings({ LOG_LEVEL: "INFO", GITHUB_APP_ID: "" });
+  const settings = loadSettings({ LOG_LEVEL: "INFO", GITHUB_APP_ID: "", GITHUB_APP_SLUG: "" });
   assert.equal(settings.LOG_LEVEL, "info");
   assert.equal(settings.GITHUB_APP_ID, undefined);
+  assert.equal(settings.GITHUB_APP_SLUG, undefined);
   assert.equal(loadSettings({ GITHUB_APP_ID: "123" }).GITHUB_APP_ID, "123");
+});
+
+test("validates GitHub Actions worker configuration and job IDs", () => {
+  const settings = loadSettings({
+    GITHUB_ACTIONS_WORKER_ENABLED: "true",
+    GITHUB_ACTIONS_WORKER_TOKEN: "test-token",
+    GITHUB_ACTIONS_WORKER_REPOSITORY: "owner/repository",
+    WORKER_JOB_ID: "42",
+  });
+  assert.equal(settings.GITHUB_ACTIONS_WORKER_ENABLED, true);
+  assert.equal(settings.GITHUB_ACTIONS_WORKER_REPOSITORY, "owner/repository");
+  assert.equal(settings.GITHUB_ACTIONS_WORKER_WORKFLOW, "sdlc-worker.yml");
+  assert.equal(settings.GITHUB_ACTIONS_WORKER_START_TIMEOUT_SECONDS, 900);
+  assert.equal(settings.WORKER_JOB_ID, 42);
+  assert.throws(() => loadSettings({ GITHUB_ACTIONS_WORKER_REPOSITORY: "not-a-repository" }), /GITHUB_ACTIONS_WORKER_REPOSITORY/);
+  assert.throws(() => loadSettings({ WORKER_JOB_ID: "9007199254740992" }), /WORKER_JOB_ID/);
+});
+
+test("treats unset optional provider flags as unconfigured", () => {
+  const settings = loadSettings({
+    OPENAI_COMPATIBLE_ENABLE_THINKING: "",
+    OPENAI_COMPATIBLE_FORCE_NONEMPTY_CONTENT: "",
+    OPENAI_COMPATIBLE_BASE_URL: "",
+    OPENAI_COMPATIBLE_TEMPERATURE: "",
+    OPENAI_COMPATIBLE_TOP_P: "",
+    AZURE_OPENAI_ENDPOINT: "",
+    AGENT_CHAT_MODEL: "",
+    AGENT_FIX_MODEL: "",
+  });
+  assert.equal(settings.OPENAI_COMPATIBLE_ENABLE_THINKING, undefined);
+  assert.equal(settings.OPENAI_COMPATIBLE_FORCE_NONEMPTY_CONTENT, undefined);
+  assert.equal(settings.OPENAI_COMPATIBLE_BASE_URL, undefined);
+  assert.equal(settings.OPENAI_COMPATIBLE_TEMPERATURE, undefined);
+  assert.equal(settings.OPENAI_COMPATIBLE_TOP_P, undefined);
+  assert.equal(settings.AZURE_OPENAI_ENDPOINT, undefined);
+  assert.equal(settings.AGENT_CHAT_MODEL, undefined);
+  assert.equal(settings.AGENT_FIX_MODEL, undefined);
 });
 
 test("database section builds an encoded DATABASE_URL", () => {

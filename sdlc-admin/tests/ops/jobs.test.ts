@@ -5,7 +5,7 @@ import Fastify from "fastify";
 import pino from "pino";
 import { pool } from "../../src/db.js";
 import {
-  backoffSeconds, enqueueJob, listJobs, processNextJob, recoverStaleJobs, registerJobHandler, retryDeadJob, type JobContext,
+  backoffSeconds, enqueueJob, listJobs, processJobById, processNextJob, recoverStaleJobs, registerJobHandler, retryDeadJob, type JobContext,
 } from "../../src/jobs/queue.js";
 import { recoverStuckRuns } from "../../src/jobs/recovery.js";
 import { observability, requestIdOptions } from "../../src/observability/http.js";
@@ -16,7 +16,9 @@ const log = pino({ level: "silent" });
 const flaky = `test_flaky_${tag}`;
 const ok = `test_ok_${tag}`;
 const hold = `test_hold_${tag}`;
+const targeted = `test_targeted_${tag}`;
 const abandoned: string[] = [];
+const processedMarkers: number[] = [];
 let org: string;
 let project: string;
 
@@ -29,6 +31,7 @@ registerJobHandler(flaky, {
   },
 });
 registerJobHandler(ok, { run: async () => undefined });
+registerJobHandler(targeted, { run: async (payload) => { processedMarkers.push(Number(payload.marker)); } });
 
 async function job(id: number) {
   const result = await pool.query<{ status: string; attempts: number; last_error: string | null; finished_at: Date | null; wait: number; request_id: string | null }>(
@@ -98,6 +101,18 @@ test("a successful job is marked done", async () => {
   const id = await enqueueJob(ok, {});
   assert.equal(await processNextJob(log, [ok]), id);
   assert.equal((await job(id)).status, "done");
+});
+
+test("a hosted worker claims only its requested queued job", async () => {
+  processedMarkers.length = 0;
+  const first = await enqueueJob(targeted, { marker: 1 });
+  const second = await enqueueJob(targeted, { marker: 2 });
+  await processJobById(second, log, targeted);
+  assert.equal((await job(first)).status, "queued");
+  assert.equal((await job(second)).status, "done");
+  assert.deepEqual(processedMarkers, [2]);
+  await processJobById(first, log, targeted);
+  assert.deepEqual(processedMarkers, [2, 1]);
 });
 
 test("jobs abandoned by a stopped worker are requeued, or dead-lettered after their last attempt", async () => {

@@ -13,8 +13,8 @@ import { z } from "zod";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { missingSecrets, SECRETS_FILE, secretsFileFound, settings } from "./config.js";
-import { pool } from "./db.js";
-import { startWorker } from "./jobs/queue.js";
+import { inTransaction, pool } from "./db.js";
+import { jobHandler, registerJobHandler, startWorker } from "./jobs/queue.js";
 import { runMigrations } from "./migrate.js";
 import { observability, requestIdOptions } from "./observability/http.js";
 import { createLogger } from "./observability/logger.js";
@@ -51,9 +51,47 @@ import { teamRoutes } from "./routes/team.js";
 import { ticketAutomationRoutes } from "./routes/ticket-automation.js";
 import { usageRoutes } from "./routes/usage.js";
 import { webhookRoutes } from "./routes/webhooks.js";
+import { dispatchGitHubActionsWorker } from "./lifecycle/github-actions-worker.js";
 // Registers the fix_run and notify job handlers.
 import "./runs/pipeline.js";
 import "./notifications/service.js";
+
+registerJobHandler("github_actions_dispatch", {
+  run: async (payload) => {
+    const jobId = payload.job_id;
+    if (typeof jobId !== "number" || !Number.isSafeInteger(jobId) || jobId < 1) {
+      throw new Error("GitHub Actions dispatch job is missing a valid fix job ID");
+    }
+    await dispatchGitHubActionsWorker(jobId, {
+      token: settings.GITHUB_ACTIONS_WORKER_TOKEN ?? "",
+      repository: settings.GITHUB_ACTIONS_WORKER_REPOSITORY ?? "",
+      workflow: settings.GITHUB_ACTIONS_WORKER_WORKFLOW,
+      ref: settings.GITHUB_ACTIONS_WORKER_REF,
+    });
+  },
+  onAbandoned: async (payload, error) => {
+    const jobId = payload.job_id;
+    if (typeof jobId !== "number" || !Number.isSafeInteger(jobId) || jobId < 1) {
+      throw new Error("GitHub Actions dispatch job is missing a valid fix job ID");
+    }
+    const fixPayload = await inTransaction(async (client) => {
+      const failed = await client.query<{ payload: Record<string, unknown> }>(
+        `UPDATE jobs SET status = 'dead', finished_at = now(), last_error = $2
+         WHERE id = $1 AND kind = 'fix_run' AND status = 'queued' RETURNING payload`,
+        [jobId, safeLogText(`GitHub Actions dispatch failed after retries: ${error}`, 4000)],
+      );
+      if (!failed.rows[0]) return null;
+      await client.query(
+        "INSERT INTO job_events (job_id, event, message) VALUES ($1, 'dead', $2)",
+        [jobId, safeLogText(`GitHub Actions dispatch failed after retries: ${error}`, 4000)],
+      );
+      return failed.rows[0].payload;
+    });
+    if (fixPayload?.run_id && typeof fixPayload.run_id === "string") {
+      await jobHandler("fix_run")?.onAbandoned?.(fixPayload, `GitHub Actions dispatch failed after retries: ${error}`);
+    }
+  },
+});
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -178,6 +216,10 @@ export function startupProblems(): string[] {
     } catch (error) {
       problems.push(error instanceof Error ? error.message : String(error));
     }
+  }
+  if (settings.GITHUB_ACTIONS_WORKER_ENABLED) {
+    if (!settings.GITHUB_ACTIONS_WORKER_TOKEN) problems.push("github_actions_worker.token is required when the GitHub Actions worker is enabled");
+    if (!settings.GITHUB_ACTIONS_WORKER_REPOSITORY) problems.push("github_actions_worker.repository must be owner/repository when the GitHub Actions worker is enabled");
   }
   return problems;
 }

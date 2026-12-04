@@ -97,19 +97,19 @@ export async function enqueueJob(
 }
 
 /** Claims the oldest ready job of a kind this process can run. */
-async function claim(kinds: string[]): Promise<ClaimedJob | null> {
+async function claim(kinds: string[], jobId?: number): Promise<ClaimedJob | null> {
   if (!kinds.length) return null;
   const result = await pool.query<Omit<ClaimedJob, "id"> & { id: string }>(
     `WITH claimed AS (UPDATE jobs SET status = 'running', locked_at = now(), lease_token = gen_random_uuid(), attempts = attempts + 1
      WHERE id = (
-       SELECT id FROM jobs WHERE status = 'queued' AND run_after <= now() AND kind = ANY($1)
+       SELECT id FROM jobs WHERE status = 'queued' AND run_after <= now() AND kind = ANY($1) AND ($2::bigint IS NULL OR id = $2)
        ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 1
      )
      RETURNING id, kind, payload, attempts, max_attempts, request_id, lease_token, trace_parent),
      logged AS (INSERT INTO job_events (job_id, event, message)
        SELECT id, 'claimed', 'Worker claimed attempt ' || attempts FROM claimed)
      SELECT * FROM claimed`,
-    [kinds],
+    [kinds, jobId ?? null],
   );
   const row = result.rows[0];
   return row ? { ...row, id: Number(row.id) } : null;
@@ -223,9 +223,15 @@ export async function recoverStaleJobs(log: Logger, leaseSeconds = settings.WORK
      WHERE status = 'running' AND locked_at < now() - make_interval(secs => $1)
      RETURNING id, kind, payload, status),
      logged AS (INSERT INTO job_events (job_id, event, message)
-       SELECT id, 'lease_expired', 'Worker lease expired; job moved to ' || status FROM recovered)
+       SELECT id, 'lease_expired', 'Worker lease expired; job moved to ' || status FROM recovered),
+     dispatches AS (INSERT INTO jobs (kind, payload, max_attempts, run_after, request_id, trace_parent)
+       SELECT 'github_actions_dispatch', jsonb_build_object('job_id', id), $3, now(), request_id, trace_parent
+       FROM recovered WHERE $2::boolean AND kind = 'fix_run' AND status = 'queued'
+       RETURNING id),
+     dispatch_logged AS (INSERT INTO job_events (job_id, event, message)
+       SELECT id, 'queued', 'GitHub Actions worker redispatch queued after lease expiry' FROM dispatches)
      SELECT * FROM recovered`,
-    [leaseSeconds],
+    [leaseSeconds, settings.GITHUB_ACTIONS_WORKER_ENABLED, settings.JOB_MAX_ATTEMPTS],
   );
   for (const row of result.rows) {
     log.warn({ job_id: Number(row.id), kind: row.kind, status: row.status }, "recovered a job abandoned by a stopped worker");
@@ -239,6 +245,58 @@ export async function recoverStaleJobs(log: Logger, leaseSeconds = settings.WORK
       );
     }
   }
+  return result.rows.length + await recoverUnclaimedGitHubJobs(log);
+}
+
+async function recoverUnclaimedGitHubJobs(log: Logger): Promise<number> {
+  if (!settings.GITHUB_ACTIONS_WORKER_ENABLED) return 0;
+  const retryWindowSeconds = Math.max(
+    settings.GITHUB_ACTIONS_WORKER_START_TIMEOUT_SECONDS,
+    settings.JOB_BACKOFF_MAX_SECONDS + settings.WORKER_LEASE_SECONDS,
+  );
+  const message = "GitHub Actions accepted the worker dispatch, but no runner claimed the fix job. Check Actions availability, billing limits, and workflow configuration before retrying.";
+  const result = await pool.query<{ id: string; payload: Record<string, unknown> }>(
+    `WITH latest_dispatches AS (
+       SELECT DISTINCT ON (payload->>'job_id')
+         payload->>'job_id' AS job_id, finished_at AS dispatched_at, created_at AS requested_at
+       FROM jobs WHERE kind = 'github_actions_dispatch' AND status = 'done' AND finished_at IS NOT NULL
+       ORDER BY payload->>'job_id', finished_at DESC
+     ), expired AS (
+       UPDATE jobs j SET status = 'dead', finished_at = now(), last_error = $3, locked_at = NULL, lease_token = NULL
+       FROM latest_dispatches d
+       WHERE j.id::text = d.job_id AND j.kind = 'fix_run' AND j.status = 'queued'
+         AND d.dispatched_at < now() - make_interval(secs => $1)
+         AND NOT EXISTS (
+           SELECT 1 FROM jobs pending
+           WHERE pending.kind = 'github_actions_dispatch'
+             AND pending.payload->>'job_id' = j.id::text AND pending.status IN ('queued', 'running')
+         )
+         AND (
+           (NOT EXISTS (
+             SELECT 1 FROM job_events e WHERE e.job_id = j.id
+               AND e.event IN ('claimed', 'retry_scheduled') AND e.created_at > d.requested_at
+           ))
+           OR NOT EXISTS (
+             SELECT 1 FROM job_events e WHERE e.job_id = j.id
+               AND e.event IN ('claimed', 'retry_scheduled') AND e.created_at > d.requested_at
+               AND e.created_at >= now() - make_interval(secs => $2)
+           )
+         )
+       RETURNING j.id, j.payload
+     ), logged AS (
+       INSERT INTO job_events (job_id, event, message)
+       SELECT id, 'worker_start_timeout', $3 FROM expired
+     )
+     SELECT * FROM expired`,
+    [settings.GITHUB_ACTIONS_WORKER_START_TIMEOUT_SECONDS, retryWindowSeconds, message],
+  );
+  for (const row of result.rows) {
+    log.error({ event: "worker.start_timeout", job_id: Number(row.id) }, message);
+    jobsProcessed.inc({ kind: "fix_run", outcome: "dead" });
+    await handlers.get("fix_run")?.onAbandoned?.(row.payload, message).catch(
+      (error: unknown) => log.error({ err: error, job_id: Number(row.id) }, "job abandon hook failed"),
+    );
+  }
   return result.rows.length;
 }
 
@@ -248,6 +306,33 @@ export async function processNextJob(log: Logger, kinds = [...handlers.keys()]):
   if (!job) return null;
   await execute(job, log);
   return job.id;
+}
+
+/** Claims one specific job and waits through its queue retries until it reaches a terminal state. */
+export async function processJobById(id: number, log: Logger, kind = "fix_run"): Promise<void> {
+  if (!Number.isSafeInteger(id) || id < 1) throw new Error("job id must be a positive safe integer");
+  if (!handlers.has(kind)) throw new Error(`no handler for job kind ${kind}`);
+  while (true) {
+    const result = await pool.query<{ kind: string; status: JobStatus; run_after: Date; last_error: string | null }>(
+      "SELECT kind, status, run_after, last_error FROM jobs WHERE id = $1",
+      [id],
+    );
+    const row = result.rows[0];
+    if (!row) throw new Error(`job ${id} was not found`);
+    if (row.kind !== kind) throw new Error(`job ${id} has kind ${row.kind}, expected ${kind}`);
+    if (row.status === "done") return;
+    if (row.status === "dead") throw new Error(`job ${id} failed permanently: ${safeLogText(row.last_error ?? "no error details")}`);
+
+    const delayMs = row.status === "running" ? 2000 : Math.max(0, row.run_after.getTime() - Date.now());
+    if (delayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, Math.min(delayMs, 5000)));
+      continue;
+    }
+
+    const job = await claim([kind], id);
+    if (job) await execute(job, log);
+    else await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
 }
 
 export interface JobRow {
@@ -304,6 +389,7 @@ export interface WorkerOptions {
 /** Polls the jobs table and runs up to `concurrency` jobs at a time; also recovers abandoned work and runs maintenance. */
 export function startWorker(log: Logger, options: WorkerOptions = {}): { stop: () => Promise<void> } {
   const concurrency = options.concurrency ?? settings.WORKER_CONCURRENCY;
+  const kinds = [...handlers.keys()].filter((kind) => !settings.GITHUB_ACTIONS_WORKER_ENABLED || kind !== "fix_run");
   let stopping = false;
   const running = new Set<Promise<void>>();
   let lastRecovery = 0;
@@ -331,7 +417,7 @@ export function startWorker(log: Logger, options: WorkerOptions = {}): { stop: (
             });
         }
         if (running.size < concurrency) {
-          const job = await claim([...handlers.keys()]);
+          const job = await claim(kinds);
           if (job) {
             const task = execute(job, log).finally(() => running.delete(task));
             running.add(task);
@@ -345,7 +431,7 @@ export function startWorker(log: Logger, options: WorkerOptions = {}): { stop: (
     }
   };
   const main = loop();
-  log.info({ event: "worker.started", concurrency, kinds: [...handlers.keys()] }, "Job worker started");
+  log.info({ event: "worker.started", concurrency, kinds }, "Job worker started");
   return {
     stop: async () => {
       stopping = true;
