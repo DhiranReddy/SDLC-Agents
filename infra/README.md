@@ -15,11 +15,87 @@ different isolation requirements from everything else.
 
 Standard twelve-factor deploys. Nothing here executes untrusted code.
 
-## Sandbox tier — Fly Machines
+## Sandbox tier — Docker on an isolated worker
+
+Verified runs use the Docker driver and a reachable Docker daemon. The worker
+host clones repositories, runs the agent and pushes branches; repository-supplied
+build and test commands run in a restricted Docker container. The API and agent
+credentials are not passed into that container.
+
+The worker can run on a dedicated Docker host or on the GitHub-hosted runner
+configured below. Render's standard service does not provide a Docker daemon.
+
+### GitHub Actions hosted worker
+
+The repository includes
+[`.github/workflows/sdlc-worker.yml`](../.github/workflows/sdlc-worker.yml).
+When enabled, the API transactionally queues the fix and a dispatch job. The
+normal API/worker process dispatches the workflow; the GitHub-hosted runner
+claims only that fix job, handles its retries, and uses its available Docker
+daemon. The Render worker must remain active to process dispatch jobs, but it
+will not claim `fix_run` jobs while this integration is enabled.
+
+Configure these environment variables on the API/worker service:
+
+| Variable | Value |
+|---|---|
+| `GITHUB_ACTIONS_WORKER_ENABLED` | `true` |
+| `GITHUB_ACTIONS_WORKER_REPOSITORY` | `OWNER/SDLC-Agent` |
+| `GITHUB_ACTIONS_WORKER_WORKFLOW` | `sdlc-worker.yml` (default) |
+| `GITHUB_ACTIONS_WORKER_REF` | Branch containing the workflow (default `main`) |
+| `GITHUB_ACTIONS_WORKER_TOKEN` | Fine-grained token scoped to the worker repository with **Actions: write** |
+| `GITHUB_ACTIONS_WORKER_START_TIMEOUT_SECONDS` | Fail a queued run if no hosted runner claims it (default 900 seconds) |
+
+Keep the API's integrated worker enabled, or run `npm run worker` as a separate
+Render worker service. Without that process, queued dispatch jobs will not run.
+If GitHub accepts a dispatch but no runner claims the job within the timeout,
+the run is marked failed with an Actions/billing diagnostic instead of staying
+queued indefinitely. Stopped runners are recovered and redispatched only when
+the fix has not started; inspect the repository branch before retrying a run
+that had already begun.
+
+In the **SDLC-Agent repository's** Actions settings, add the following. These
+are for the worker repository, not the target repositories being fixed. Use
+the same database and encryption key ring as the API so stored connections can
+be read.
+
+| GitHub Actions secret | Purpose |
+|---|---|
+| `SDLC_DATABASE_URL` | Same Neon connection string used by the API |
+| `SDLC_SECURITY_ENCRYPTION_KEY` | Same current encryption key used by the API |
+| `SDLC_SECURITY_JWT_SECRET` | Same JWT signing key used by the API |
+| `SDLC_SECURITY_PREVIOUS_ENCRYPTION_KEYS` | Optional previous key ring, if configured |
+| `SDLC_GITHUB_OAUTH_CLIENT_SECRET` | If configured on the API |
+| `SDLC_GITHUB_APP_PRIVATE_KEY` | If GitHub App access is configured |
+| `SDLC_AZURE_DEVOPS_OAUTH_CLIENT_SECRET` | If Azure Boards access is configured |
+| `SDLC_ATLASSIAN_OAUTH_CLIENT_SECRET` | If Jira access is configured |
+| `SDLC_ANTHROPIC_API_KEY` | If using Anthropic models |
+| `SDLC_AZURE_OPENAI_API_KEY` | If using Azure OpenAI |
+| `SDLC_OPENAI_COMPATIBLE_API_KEY` | If using an OpenAI-compatible provider (for example NVIDIA) |
+
+Add matching non-secret Actions **variables** for the settings you use:
+`SDLC_APP_PUBLIC_URL`; `SDLC_GITHUB_OAUTH_CLIENT_ID`, `SDLC_GITHUB_APP_ID`,
+`SDLC_GITHUB_APP_SLUG`, `SDLC_AZURE_DEVOPS_OAUTH_*`,
+`SDLC_ATLASSIAN_OAUTH_CLIENT_ID`; the model/provider settings (`SDLC_ANTHROPIC_MODEL`, `SDLC_AZURE_OPENAI_*`,
+`SDLC_OPENAI_COMPATIBLE_*`, `SDLC_AGENT_CHAT_MODEL`, `SDLC_AGENT_FIX_MODEL`);
+and any customized run/sandbox limits (`SDLC_RUN_*`, `SDLC_SANDBOX_*`,
+`SDLC_JOB_BACKOFF_*`, `SDLC_WORKER_LEASE_SECONDS`). Defaults in the workflow
+match the application defaults; if you change limits or the lease on Render,
+set the same values here. Set only the provider configuration you use.
+`SDLC_APP_PUBLIC_URL` defaults to the current Render API URL if omitted.
+
+GitHub charges Actions usage to the repository hosting this workflow, not to
+the target project repository. Included minutes and public-repository pricing
+depend on the account plan. The runner's Docker sandbox permits outbound
+network access for dependency installation; repository code can therefore
+reach the internet, although application credentials are not mounted into the
+sandbox. Use an egress-allowlisting proxy for stronger isolation.
+
+### Fly Machines (future option)
 
 **Design target, not a working driver.** The current Fly driver is an
 unimplemented stub. Verified runs currently require the Docker driver and a
-reachable Docker daemon on a dedicated, appropriately isolated worker host.
+reachable Docker daemon on an appropriately isolated worker host.
 Staging and production reject edit-only fallback and require at least one
 configured build, lint or test command. Do not select Fly for a production run.
 
@@ -111,10 +187,10 @@ implemented; Azure PR review updates remain supported.
 
 | Secret | Held by | Never reaches |
 |---|---|---|
-| `GITHUB_APP_PRIVATE_KEY` | API + worker | sandbox |
-| `ANTHROPIC_API_KEY` | worker | sandbox |
-| `DATABASE_URL` | API + worker | sandbox |
-| `FLY_API_TOKEN` | worker | sandbox |
+| `GITHUB_APP_PRIVATE_KEY` | API + worker host | sandbox |
+| Model provider keys | worker host | sandbox |
+| `DATABASE_URL` | API + worker host | sandbox |
+| `GITHUB_ACTIONS_WORKER_TOKEN` | API/Render worker | sandbox |
 
 ## Pre-production checklist
 

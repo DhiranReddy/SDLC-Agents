@@ -615,6 +615,6 @@ same bearer access token; tools enforce the user's organisation and role. For ex
 
 ## Where we are
 
-**Working today:** Google, GitHub and email sign-in; multi-team RBAC with Super admin, Solution developer and Contributor; OAuth onboarding of GitHub repositories with optional Jira/Azure Boards integrations; streamed chat for direct bug, feature and enhancement requests; plans and attachments; isolated runs that push `bugfix/` and `feature/` branches; resumable runs; contributor hand-off by run ID; raising and closing PRs; notifications and activity monitoring.
+**Working today:** Google, GitHub and email sign-in; multi-team RBAC with Super admin, Solution developer and Contributor; OAuth onboarding of GitHub repositories with optional Jira/Azure Boards integrations; streamed chat for direct bug, feature and enhancement requests; plans and attachments; isolated Docker runs on a dedicated host or GitHub Actions runner that push `bugfix/` and `feature/` branches; resumable runs; contributor hand-off by run ID; raising and closing PRs; notifications and activity monitoring.
 
-**Next:** a GitHub App instead of an OAuth app for least-privilege repository access, an egress allowlist proxy for the sandbox, the Fly Machines sandbox driver for production isolation, and deployment to Azure.
+**Next:** a GitHub App instead of an OAuth app for least-privilege repository access, an egress allowlist proxy for the sandbox, the planned Fly Machines microVM driver for stronger production isolation, and deployment to Azure.
