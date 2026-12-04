@@ -44,7 +44,11 @@ describe("chat pull request approval", () => {
     expect(screen.getByRole("link", { name: "Review manually" })).toHaveAttribute("href", `/runs/${approval.run_id}`);
     expect(create).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Create PR for me" }));
-    expect(await screen.findByRole("alertdialog")).toHaveTextContent("bugfix/BUG-1");
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog).toHaveAttribute("data-size", "wide");
+    expect(dialog).toHaveClass("grid-rows-[auto_minmax(0,1fr)_auto]", "overflow-hidden");
+    expect(dialog.querySelector('[data-slot="alert-dialog-footer"]')).toHaveClass("shrink-0");
+    expect(dialog).toHaveTextContent("bugfix/BUG-1");
     expect(screen.getByRole("alertdialog")).toHaveTextContent("main");
     expect(create).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Go back" }));

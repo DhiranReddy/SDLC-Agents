@@ -34,6 +34,10 @@ it("reviews saved checks and diff before explicitly approving and queueing the e
   expect(calls.run).not.toHaveBeenCalled();
   expect(calls.pushRun).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Review and push" }));
+  const dialog = await screen.findByRole("alertdialog");
+  expect(dialog).toHaveAttribute("data-size", "wide");
+  expect(dialog).toHaveClass("grid-rows-[auto_minmax(0,1fr)_auto]", "overflow-hidden");
+  expect(dialog.querySelector('[data-slot="alert-dialog-footer"]')).toHaveClass("shrink-0");
   expect(await screen.findByText("build_and_tests: skipped")).toBeVisible();
   expect(screen.getByRole("button", { name: "Confirm approval and push" })).toBeDisabled();
   fireEvent.click(screen.getByRole("button", { name: "Load diff" }));

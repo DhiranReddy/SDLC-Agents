@@ -49,7 +49,11 @@ export function RequirementsReview({ run }: { run: Pick<Run, "requirements_evide
   );
 }
 
-export function RunDiffReview({ runId, onLoad }: { runId: string; onLoad?: (result: RunDiff | null) => void }) {
+export function RunDiffReview({ runId, onLoad, dialog = false }: {
+  runId: string;
+  onLoad?: (result: RunDiff | null) => void;
+  dialog?: boolean;
+}) {
   const [result, setResult] = useState<RunDiff | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -87,7 +91,7 @@ export function RunDiffReview({ runId, onLoad }: { runId: string; onLoad?: (resu
             </summary>
             {file.binary ? <p className="px-3 pb-3 text-sm text-muted-foreground">Binary content is not displayed.</p>
               : file.lines.length ? (
-                <DiffLines file={file} />
+                <DiffLines file={file} className={dialog ? "max-h-none overflow-visible" : undefined} />
               ) : <p className="px-3 pb-3 text-sm text-muted-foreground">Metadata-only change or no text lines in this snapshot.</p>}
           </details>
         ))}

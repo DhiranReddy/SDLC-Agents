@@ -74,26 +74,28 @@ export function PushRunCard({ approval, canPush, disabled = false, onQueued }: {
       </div>
       {queued && <p role="status" className="text-sm">Approval recorded and feature-branch push queued. Follow the run for completion; a PR still needs separate review and confirmation.</p>}
       <AlertDialog open={open} onOpenChange={(next) => { if (!busy) setOpen(next); }}>
-        <AlertDialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-3xl">
+        <AlertDialogContent size="wide" className="grid-rows-[auto_minmax(0,1fr)_auto] overflow-hidden">
           <AlertDialogHeader>
             <AlertDialogTitle>Approve this revision and push its feature branch?</AlertDialogTitle>
             <AlertDialogDescription>Review the saved changes and checks below. Confirmation records your review and queues this exact revision together. It does not raise a PR or change the base branch.</AlertDialogDescription>
           </AlertDialogHeader>
-          {loading && <p role="status">Loading saved revision...</p>}
-          {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
-          {run && <>
-            <p className="text-sm whitespace-pre-wrap">{run.summary}</p>
-            <code className="break-all text-xs">Revision: {approval.revision}</code>
-            <ul className="space-y-1 text-sm" aria-label="Saved verification checks">
-              {run.check_results.map((check) => <li key={check.name}>{check.name}: {check.status}</li>)}
-            </ul>
-            <RunDiffReview runId={approval.run_id} onLoad={(result) => setDiffReady(Boolean(
-              result?.available && result.diff && !result.diff.truncated && result.diff.files.length &&
-              result.diff.files.every((file) => !file.binary),
-            ))} />
-            {!diffReady && <p className="text-sm text-muted-foreground">Load and review the complete text diff before confirming. Unavailable, truncated or binary diffs cannot be approved here.</p>}
-          </>}
-          <AlertDialogFooter>
+          <div className="min-h-0 space-y-4 overflow-y-auto overscroll-contain">
+            {loading && <p role="status">Loading saved revision...</p>}
+            {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
+            {run && <div className="space-y-4">
+              <p className="text-sm whitespace-pre-wrap">{run.summary}</p>
+              <code className="break-all text-xs">Revision: {approval.revision}</code>
+              <ul className="space-y-1 text-sm" aria-label="Saved verification checks">
+                {run.check_results.map((check) => <li key={check.name}>{check.name}: {check.status}</li>)}
+              </ul>
+              <RunDiffReview dialog runId={approval.run_id} onLoad={(result) => setDiffReady(Boolean(
+                result?.available && result.diff && !result.diff.truncated && result.diff.files.length &&
+                result.diff.files.every((file) => !file.binary),
+              ))} />
+              {!diffReady && <p className="text-sm text-muted-foreground">Load and review the complete text diff before confirming. Unavailable, truncated or binary diffs cannot be approved here.</p>}
+            </div>}
+          </div>
+          <AlertDialogFooter className="shrink-0">
             <AlertDialogCancel disabled={busy}>Go back</AlertDialogCancel>
             <AlertDialogAction disabled={disabled || busy || loading || !canPush || !run || !diffReady} onClick={(event) => { event.preventDefault(); void push(); }}>
               {busy ? "Queueing push..." : "Confirm approval and push"}

@@ -82,28 +82,30 @@ export function PullRequestCard({ approval, canCreate, disabled = false }: {
       </div>
       {prUrl && <p role="status" className="text-sm">Pull request is ready. Nothing was merged.</p>}
       <AlertDialog open={open} onOpenChange={(next) => { if (!busy) setOpen(next); }}>
-        <AlertDialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-3xl">
+        <AlertDialogContent size="wide" className="grid-rows-[auto_minmax(0,1fr)_auto] overflow-hidden">
           <AlertDialogHeader>
             <AlertDialogTitle>Let SDLC Agent raise this pull request?</AlertDialogTitle>
             <AlertDialogDescription>
               Confirm that you reviewed and tested {approval.branch}. SDLC Agent will create a pull request into {approval.base_branch} using your Super admin permission, without merging it.
             </AlertDialogDescription>
           </AlertDialogHeader>
-          {loading && <p role="status">Loading published revision...</p>}
-          {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
-          {run && <>
-            <p className="text-sm whitespace-pre-wrap">{run.summary}</p>
-            <code className="break-all text-xs">Revision: {approval.revision}</code>
-            <ul className="space-y-1 text-sm" aria-label="Published verification checks">
-              {run.check_results.map((check) => <li key={check.name}>{check.name}: {check.status}</li>)}
-            </ul>
-            <RunDiffReview runId={approval.run_id} onLoad={(result) => setDiffReady(Boolean(
-              result?.available && result.diff && !result.diff.truncated && result.diff.files.length &&
-              result.diff.files.every((file) => !file.binary),
-            ))} />
-            {!diffReady && <p className="text-sm text-muted-foreground">Load and review the complete text diff before confirming this published revision.</p>}
-          </>}
-          <AlertDialogFooter>
+          <div className="min-h-0 space-y-4 overflow-y-auto overscroll-contain">
+            {loading && <p role="status">Loading published revision...</p>}
+            {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
+            {run && <div className="space-y-4">
+              <p className="text-sm whitespace-pre-wrap">{run.summary}</p>
+              <code className="break-all text-xs">Revision: {approval.revision}</code>
+              <ul className="space-y-1 text-sm" aria-label="Published verification checks">
+                {run.check_results.map((check) => <li key={check.name}>{check.name}: {check.status}</li>)}
+              </ul>
+              <RunDiffReview dialog runId={approval.run_id} onLoad={(result) => setDiffReady(Boolean(
+                result?.available && result.diff && !result.diff.truncated && result.diff.files.length &&
+                result.diff.files.every((file) => !file.binary),
+              ))} />
+              {!diffReady && <p className="text-sm text-muted-foreground">Load and review the complete text diff before confirming this published revision.</p>}
+            </div>}
+          </div>
+          <AlertDialogFooter className="shrink-0">
             <AlertDialogCancel disabled={busy}>Go back</AlertDialogCancel>
             <AlertDialogAction disabled={disabled || busy || loading || !canCreate || !canConfirm} onClick={(event) => { event.preventDefault(); void create(); }}>
               {busy ? "Creating PR..." : "Confirm and raise PR"}

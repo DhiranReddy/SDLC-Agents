@@ -38,3 +38,14 @@ it("surfaces diff retrieval errors and permits an explicit retry", async () => {
   expect(await screen.findByRole("alert")).toHaveTextContent("Run not found");
   expect(screen.getByRole("button", { name: "Load diff" })).toBeEnabled();
 });
+
+it("uses the parent dialog scroll area instead of nested per-file scrolling", async () => {
+  calls.diff.mockResolvedValue({
+    available: true, diff: { truncated: false, files: [{ path: "large.ts", previous_path: null, binary: false,
+      lines: [{ kind: "added", old_line: null, new_line: 1, text: "new line" }] }] },
+  });
+  render(<RunDiffReview runId="run-3" dialog />);
+  fireEvent.click(screen.getByRole("button", { name: "Load diff" }));
+  fireEvent.click(await screen.findByText("large.ts"));
+  expect(screen.getByRole("region", { name: "Diff for large.ts" })).toHaveClass("max-h-none", "overflow-visible");
+});
