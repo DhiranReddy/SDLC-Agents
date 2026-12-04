@@ -2,7 +2,7 @@ import type { FastifyInstance } from "fastify";
 import Docker from "dockerode";
 import { z } from "zod";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
-import { azureOpenAIConfig, huggingFaceConfig, openAICompatibleConfig, parseModelId, useFakeProvider } from "../agent/providers/index.js";
+import { azureOpenAIConfig, isRemovedModelId, openAICompatibleConfig, parseModelId, useFakeProvider } from "../agent/providers/index.js";
 import { currentUser, requireRole } from "../auth/middleware.js";
 import { settings } from "../config.js";
 import { pool } from "../db.js";
@@ -20,20 +20,21 @@ async function sandboxProblem(): Promise<string | null> {
 export async function workspaceReadiness(userId: string, checkSandbox = sandboxProblem) {
   const model = settings.AGENT_FIX_MODEL ?? settings.AGENT_CHAT_MODEL ?? settings.ANTHROPIC_MODEL;
   const simulated = useFakeProvider(model);
-  const { provider, model: modelName } = parseModelId(model);
+  const removed = isRemovedModelId(model);
+  const parsed = removed ? null : parseModelId(model);
   const [accounts, problem] = await Promise.all([
     pool.query<{ anthropic: boolean; github: boolean }>(
       `SELECT EXISTS (SELECT 1 FROM user_model_connections WHERE user_id = $1 AND provider = 'anthropic' AND $2 = ANY(models)) AS anthropic,
        EXISTS (SELECT 1 FROM oauth_connections WHERE user_id = $1 AND provider = 'github') AS github`,
-      [userId, modelName],
+      [userId, parsed?.model ?? model],
     ),
     checkSandbox(),
   ]);
   const account = accounts.rows[0];
-  const configured = provider === "anthropic" ? Boolean(settings.ANTHROPIC_API_KEY || account.anthropic)
-    : provider === "azure_openai" ? Boolean(azureOpenAIConfig())
-      : provider === "openai_compatible" ? Boolean(openAICompatibleConfig())
-        : provider === "huggingface" ? Boolean(huggingFaceConfig()) : account.github;
+  const configured = !removed && (parsed?.provider === "anthropic" ? Boolean(settings.ANTHROPIC_API_KEY || account.anthropic)
+    : parsed?.provider === "azure_openai" ? Boolean(azureOpenAIConfig())
+      : parsed?.provider === "openai_compatible" ? Boolean(openAICompatibleConfig())
+        : parsed?.provider === "copilot" ? account.github : false);
   return {
     checked_at: new Date().toISOString(),
     sandbox: {
@@ -45,6 +46,7 @@ export async function workspaceReadiness(userId: string, checkSandbox = sandboxP
     model: {
       state: configured && !simulated ? "configured" as const : "missing" as const,
       detail: simulated ? "The offline fake provider is selected. Configure a real model provider before a staging dry run."
+        : removed ? "Hugging Face support was removed. Set AGENT_FIX_MODEL or AGENT_CHAT_MODEL to a supported provider."
         : configured
         ? "Default fix-model credentials are configured. Live access and tool calling are not verified; chat selections may differ."
         : "The default fix model needs provider credentials or a matching connected model account. Review model selection in chat.",

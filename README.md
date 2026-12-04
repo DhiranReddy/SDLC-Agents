@@ -14,7 +14,7 @@ In one line: **describe a bug, feature or enhancement (or provide a ticket) → 
 
 ## How it's built
 
-The design follows one rule: **the agent only acts through tools.** The AI model (Anthropic Claude, Azure OpenAI, NVIDIA, or Hugging Face Inference Providers) never touches a system directly; it calls tools on **MCP servers** (Model Context Protocol, the open standard AI assistants use to call external tools). Every action therefore goes through a controlled, role-checked and audited surface.
+The design follows one rule: **the agent only acts through tools.** The AI model (Anthropic Claude, Azure OpenAI, or NVIDIA) never touches a system directly; it calls tools on **MCP servers** (Model Context Protocol, the open standard AI assistants use to call external tools). Every action therefore goes through a controlled, role-checked and audited surface.
 
 The repository is a TypeScript monorepo with two applications:
 
@@ -39,7 +39,7 @@ flowchart LR
   W -->|clone · push branch| SCM[GitHub / Azure Repos]
   PM -->|read ticket| TK[Jira / Azure Boards]
   W -->|6 notify| N[Slack · Teams · Outlook · Gmail]
-  CA & FA -->|LLM calls| LLM[Claude · Azure OpenAI · NVIDIA · Hugging Face]
+  CA & FA -->|LLM calls| LLM[Claude · Azure OpenAI · NVIDIA]
 ```
 
 *Numbered arrows match the flow below.*
@@ -159,7 +159,7 @@ Reviewers receive team-scoped in-app notifications and queued email notification
 | **PostgreSQL** | 15 or newer (local service or Docker) | All data |
 | **Git** | 2.40+ | Cloning and pushing in fix runs |
 | **Docker Desktop** or **Rancher Desktop** (dockerd) | any recent | Required for verified runs. Development can use explicitly labelled, unverified edit-only output; staging/production cannot. |
-| An **AI model key** | Anthropic, Azure OpenAI, NVIDIA (`nvapi-…`), or Hugging Face Inference Providers | Chat replies and fix runs |
+| An **AI model key** | Anthropic, Azure OpenAI, or NVIDIA (`nvapi-…`) | Chat replies and fix runs |
 | **OAuth apps** | Google, GitHub, Atlassian (and/or Azure DevOps) | Sign-in, repositories, tickets |
 
 ### 1. Clone and install
@@ -189,7 +189,7 @@ google:          { client_id: <id>.apps.googleusercontent.com, client_secret: <s
 github_oauth:    { client_id: <id>, client_secret: <secret> }
 atlassian_oauth: { client_id: <id>, client_secret: <secret> }
 
-anthropic: { api_key: <key> }          # or azure_openai / openai_compatible / huggingface; see sdlc-admin/README.md
+anthropic: { api_key: <key> }          # or azure_openai / openai_compatible; see sdlc-admin/README.md
 
 gmail:           # optional: email notifications (or outlook)
   client_id: <id>

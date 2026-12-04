@@ -203,15 +203,9 @@ const settingsSchema = z.object({
   OPENAI_COMPATIBLE_FORCE_NONEMPTY_CONTENT: optionalBoolean,
   OPENAI_COMPATIBLE_MAX_OUTPUT_TOKENS: z.coerce.number().int().positive().default(16_384),
 
-  // Hugging Face Inference Providers; models appear in chat as `hf:<model>`.
-  HUGGINGFACE_BASE_URL: z.string().url().optional(),
-  HUGGINGFACE_API_KEY: z.string().optional(),
-  HUGGINGFACE_MODELS: csv([]),
-  HUGGINGFACE_MAX_OUTPUT_TOKENS: z.coerce.number().int().positive().default(16_384),
-
-  // Default model in the chat picker (e.g. `oc:nvidia/...` or `hf:org/model`); defaults to ANTHROPIC_MODEL.
+  // Default model in the chat picker (e.g. `oc:nvidia/...`); defaults to ANTHROPIC_MODEL.
   AGENT_CHAT_MODEL: z.string().optional(),
-  // Model for fix runs (any chat model id, e.g. `azure:gpt-4o`, `oc:nvidia/...` or `hf:org/model`); defaults to ANTHROPIC_MODEL.
+  // Model for fix runs (any chat model id, e.g. `azure:gpt-4o` or `oc:nvidia/...`); defaults to ANTHROPIC_MODEL.
   AGENT_FIX_MODEL: z.string().optional(),
 
   // Outlook mail through Microsoft Graph (app-only Mail.Send) and Gmail through the Gmail API.
@@ -314,7 +308,6 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
     OPENAI_COMPATIBLE_BASE_URL: optional(env.OPENAI_COMPATIBLE_BASE_URL),
     OPENAI_COMPATIBLE_TEMPERATURE: optional(env.OPENAI_COMPATIBLE_TEMPERATURE),
     OPENAI_COMPATIBLE_TOP_P: optional(env.OPENAI_COMPATIBLE_TOP_P),
-    HUGGINGFACE_BASE_URL: optional(env.HUGGINGFACE_BASE_URL),
     AGENT_CHAT_MODEL: optional(env.AGENT_CHAT_MODEL),
     AGENT_FIX_MODEL: optional(env.AGENT_FIX_MODEL),
     DATABASE_URL: env.DATABASE_URL?.replace("postgresql+asyncpg://", "postgresql://"),

@@ -15,14 +15,14 @@ test("model labels are readable", () => {
 });
 
 test("chat offers the default model first and ignores duplicates", () => {
-  assert.deepEqual(chatModels("claude-opus-5", ["claude-sonnet-5", "claude-opus-5", " "], [], [], [], []).map(({ id, is_default, provider }) => [id, is_default, provider]), [
+  assert.deepEqual(chatModels("claude-opus-5", ["claude-sonnet-5", "claude-opus-5", " "], [], []).map(({ id, is_default, provider }) => [id, is_default, provider]), [
     ["claude-opus-5", true, "anthropic"],
     ["claude-sonnet-5", false, "anthropic"],
   ]);
 });
 
 test("Copilot models are namespaced and included in the provider catalog", () => {
-  const models = chatModels("claude-opus-5", [], [], [], [{ id: "gpt-4.1", label: "GPT-4.1" }], []);
+  const models = chatModels("claude-opus-5", [], [], [], [{ id: "gpt-4.1", label: "GPT-4.1" }]);
   assert.deepEqual(models.map(({ id, label, provider }) => [id, label, provider]), [
     ["claude-opus-5", "Claude Opus 5", "anthropic"],
     ["copilot:gpt-4.1", "GPT-4.1 (GitHub Copilot)", "copilot"],
@@ -31,18 +31,30 @@ test("Copilot models are namespaced and included in the provider catalog", () =>
 });
 
 test("Azure OpenAI deployments are listed after the Anthropic models with namespaced ids", () => {
-  assert.deepEqual(chatModels("claude-opus-5", ["azure:sneaky"], ["gpt-4o", " ", "gpt-4o"], [], [], []), [
+  assert.deepEqual(chatModels("claude-opus-5", ["azure:sneaky"], ["gpt-4o", " ", "gpt-4o"], []), [
     { id: "claude-opus-5", label: "Claude Opus 5", is_default: true, provider: "anthropic" },
     { id: "azure:gpt-4o", label: "GPT-4o (Azure)", is_default: false, provider: "azure_openai" },
   ]);
-  const models = chatModels("claude-opus-5", [], ["gpt-4o"], [], [], []);
+  const models = chatModels("claude-opus-5", [], ["gpt-4o"], []);
   assert.equal(resolveChatOptions({ model: "azure:gpt-4o" }, models).model, "azure:gpt-4o");
   assert.throws(() => resolveChatOptions({ model: "azure:gpt-5" }, models), /not available/);
-  assert.equal(chatModels("azure:gpt-4o", [], ["gpt-4o"], [], [], []).filter((model) => model.is_default).length, 1);
+  assert.equal(chatModels("azure:gpt-4o", [], ["gpt-4o"], []).filter((model) => model.is_default).length, 1);
+});
+
+test("legacy Hugging Face defaults and extra models are excluded after provider removal", () => {
+  const models = chatModels("hf:org/old-model", ["hf:org/old-model", "claude-sonnet-5"], [], ["nvidia/nemotron-x"]);
+  assert.equal(models.some((model) => model.id.startsWith("hf:")), false);
+  assert.equal(models.some((model) => model.id === "claude-sonnet-5"), true);
+  assert.deepEqual(models.find((model) => model.is_default), {
+    id: "oc:nvidia/nemotron-x",
+    label: "nemotron-x (NVIDIA)",
+    is_default: true,
+    provider: "openai_compatible",
+  });
 });
 
 test("chat options accept only offered models and known tool groups", () => {
-  const models = chatModels("claude-opus-5", ["claude-sonnet-5"], [], [], [], []);
+  const models = chatModels("claude-opus-5", ["claude-sonnet-5"], [], []);
   assert.equal(resolveChatOptions({}, models).model, "claude-opus-5");
   assert.equal(resolveChatOptions({}, models).allowed_tools, null);
   assert.equal(resolveChatOptions({ model: "claude-sonnet-5" }, models).model, "claude-sonnet-5");

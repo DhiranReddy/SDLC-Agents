@@ -1,6 +1,6 @@
 import { settings } from "../src/config.js";
 import { pool } from "../src/db.js";
-import { parseModelId, selectProvider } from "../src/agent/providers/index.js";
+import { isRemovedModelId, parseModelId, selectProvider } from "../src/agent/providers/index.js";
 import { getDriver } from "../src/sandbox/index.js";
 
 type Diagnostic = { name: string; status: "ok" | "warning" | "failed"; detail: string };
@@ -42,22 +42,23 @@ try {
   }
 
   const model = settings.AGENT_FIX_MODEL ?? settings.AGENT_CHAT_MODEL ?? settings.ANTHROPIC_MODEL;
-  const { provider } = parseModelId(model);
-  const configured = provider === "anthropic"
+  const removed = isRemovedModelId(model);
+  const provider = removed ? null : parseModelId(model).provider;
+  const configured = !removed && (provider === "anthropic"
     ? Boolean(settings.ANTHROPIC_API_KEY)
     : provider === "azure_openai"
       ? Boolean(settings.AZURE_OPENAI_ENDPOINT && settings.AZURE_OPENAI_API_KEY)
       : provider === "openai_compatible"
         ? Boolean(settings.OPENAI_COMPATIBLE_BASE_URL && settings.OPENAI_COMPATIBLE_API_KEY)
-        : provider === "huggingface"
-          ? Boolean(settings.HUGGINGFACE_API_KEY)
-          : false;
+        : false);
   checks.push({
     name: "fix_model",
     status: configured ? "ok" : "warning",
     detail: configured
       ? `${model}: host credentials configured. Model access and tool-calling quality require a real run.`
-      : `${model}: requires a connected user model account or provider credentials before running.`,
+      : removed
+        ? `${model}: Hugging Face support was removed. Set SDLC_AGENT_FIX_MODEL or SDLC_AGENT_CHAT_MODEL to a supported model.`
+        : `${model}: requires a connected user model account or provider credentials before running.`,
   });
   if (process.argv.includes("--probe-model") && configured) {
     try {
@@ -75,7 +76,7 @@ try {
       checks.push({ name: "model_probe", status: passed ? "ok" : "failed", detail: passed ? "Synthetic tool call received; no repository content was sent." : "The model did not return the requested synthetic tool call. Check model/tool support and output limits." });
     } catch (error) {
       let detail = error instanceof Error ? error.message : "Model probe failed";
-      for (const key of [settings.ANTHROPIC_API_KEY, settings.AZURE_OPENAI_API_KEY, settings.OPENAI_COMPATIBLE_API_KEY, settings.HUGGINGFACE_API_KEY]) {
+      for (const key of [settings.ANTHROPIC_API_KEY, settings.AZURE_OPENAI_API_KEY, settings.OPENAI_COMPATIBLE_API_KEY]) {
         if (key) detail = detail.replaceAll(key, "[REDACTED]");
       }
       checks.push({ name: "model_probe", status: "failed", detail: detail.slice(0, 1000) });

@@ -65,3 +65,15 @@ test("the offline fake provider is never presented as configured live model acce
   assert.equal(result.model.state, "missing");
   assert.match(result.model.detail, /offline fake provider/);
 });
+
+test("legacy Hugging Face fix models are reported as unsupported", async () => {
+  const previous = settings.AGENT_FIX_MODEL;
+  settings.AGENT_FIX_MODEL = "hf:org/old-model";
+  try {
+    const result = await workspaceReadiness(fixture.user_id, async () => null);
+    assert.equal(result.model.state, "missing");
+    assert.match(result.model.detail, /Hugging Face support was removed/);
+  } finally {
+    settings.AGENT_FIX_MODEL = previous;
+  }
+});

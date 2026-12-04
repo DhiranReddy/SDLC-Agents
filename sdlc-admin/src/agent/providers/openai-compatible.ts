@@ -3,8 +3,6 @@ import { AppError, notConfigured } from "../../errors.js";
 import { errorMessage, readCompletionStream, toChatMessages, toChatTools } from "./azure-openai.js";
 import { AgentStopped, type FetchLike, type ModelProvider, type ModelResponse, type ModelTurn, type ProviderId } from "./types.js";
 
-const HUGGINGFACE_BASE_URL = "https://router.huggingface.co/v1";
-
 export interface OpenAICompatibleConfig {
   name: string;
   baseUrl: string;
@@ -38,21 +36,6 @@ export function openAICompatibleConfig(source: Settings = settings): OpenAICompa
 /** Models offered in the picker: only when the base URL, key and model list are all set. */
 export function openAICompatibleModels(source: Settings = settings): string[] {
   return openAICompatibleConfig(source) ? source.OPENAI_COMPATIBLE_MODELS.map((item) => item.trim()).filter(Boolean) : [];
-}
-
-export function huggingFaceConfig(source: Settings = settings): OpenAICompatibleConfig | null {
-  const apiKey = source.HUGGINGFACE_API_KEY?.trim();
-  if (!apiKey) return null;
-  return {
-    name: "Hugging Face",
-    baseUrl: source.HUGGINGFACE_BASE_URL?.trim() || HUGGINGFACE_BASE_URL,
-    apiKey,
-    settingsPrefix: "huggingface",
-  };
-}
-
-export function huggingFaceModels(source: Settings = settings): string[] {
-  return huggingFaceConfig(source) ? source.HUGGINGFACE_MODELS.map((item) => item.trim()).filter(Boolean) : [];
 }
 
 export async function openAICompatibleError(response: Response, name: string, model: string, settingsPrefix = "openai_compatible"): Promise<AppError> {
@@ -97,7 +80,7 @@ export class OpenAICompatibleProvider implements ModelProvider {
   ) {}
 
   async stream(turn: ModelTurn): Promise<ModelResponse> {
-    const settingsPrefix = this.config?.settingsPrefix ?? (this.id === "huggingface" ? "huggingface" : "openai_compatible");
+    const settingsPrefix = this.config?.settingsPrefix ?? "openai_compatible";
     if (!this.config) throw notConfigured(`${settingsPrefix}.api_key`);
     const { name, baseUrl, apiKey, temperature, topP, chatTemplateKwargs } = this.config;
     const tools = toChatTools(turn.tools);

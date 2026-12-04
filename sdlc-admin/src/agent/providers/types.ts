@@ -6,7 +6,7 @@ export type ToolDefinition = Anthropic.Messages.Tool;
 
 export class AgentStopped extends Error {}
 
-export type ProviderId = "anthropic" | "azure_openai" | "openai_compatible" | "huggingface" | "copilot";
+export type ProviderId = "anthropic" | "azure_openai" | "openai_compatible" | "copilot";
 
 export type ToolResultContent = Exclude<Anthropic.Messages.ToolResultBlockParam["content"], string | undefined>;
 
