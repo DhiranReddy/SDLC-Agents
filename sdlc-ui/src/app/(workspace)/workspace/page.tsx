@@ -23,6 +23,7 @@ import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@/componen
 import { GitHubMark } from "../../components/brand-marks";
 import { EmptyBlock, Eyebrow, IconTile, isActiveRun, Page, RunBadge, StatCard, runTone } from "../../components/ui";
 import { useWorkspace } from "../../components/workspace-shell";
+import { WorkspaceReadiness } from "../../components/workspace-readiness";
 
 export default function OverviewPage() {
   const { user, projects, runs } = useWorkspace();
@@ -140,6 +141,7 @@ export default function OverviewPage() {
           )}
         </Card>
       </div>
+      {user.permissions.manage_team && <WorkspaceReadiness key={`${user.id}:${user.org.id}:${user.session.id}`} />}
     </Page>
   );
 }

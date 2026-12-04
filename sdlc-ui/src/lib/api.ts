@@ -306,6 +306,12 @@ export interface NotificationConnectionStatus {
   telegram: { available: boolean; reason: string | null };
 }
 
+export interface WorkspaceReadiness {
+  checked_at: string;
+  sandbox: { state: "reachable" | "unavailable"; detail: string };
+  model: { state: "configured" | "missing"; detail: string };
+}
+
 export interface TelegramPairing {
   state: "waiting" | "ready";
   destination: string | null;
@@ -1012,6 +1018,7 @@ export const api = {
       acceptance_criteria_field: string | null;
     }>("/project-ticket-integration", json(body)),
   channels: () => request<{ items: NotificationChannel[] }>("/notification-channels"),
+  workspaceReadiness: () => request<WorkspaceReadiness>("/workspace/readiness"),
   notificationConnectionStatus: () => request<NotificationConnectionStatus>("/notification-connections/status"),
   startNotificationConnection: (provider: "slack" | "telegram", body: NotificationConnectionOptions) =>
     request<{ id: string; authorize_url: string; expires_at: string }>(`/notification-connections/${provider}/start`, json(body)),
