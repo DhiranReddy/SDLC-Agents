@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { after, before, test } from "node:test";
 import Fastify from "fastify";
 import pino from "pino";
+import { settings } from "../../src/config.js";
 import { pool } from "../../src/db.js";
 import {
   backoffSeconds, enqueueJob, listJobs, processJobById, processNextJob, recoverStaleJobs, registerJobHandler, retryDeadJob, type JobContext,
@@ -126,6 +127,38 @@ test("jobs abandoned by a stopped worker are requeued, or dead-lettered after th
   await recoverStaleJobs(log, 60);
   assert.equal((await job(retried)).status, "queued");
   assert.equal((await job(exhausted)).status, "dead");
+});
+
+test("stale hosted fix jobs are redispatched with their request and trace context", async () => {
+  const previousWorkerEnabled = settings.GITHUB_ACTIONS_WORKER_ENABLED;
+  let sourceId: number | undefined;
+
+  try {
+    settings.GITHUB_ACTIONS_WORKER_ENABLED = true;
+    const runId = await run("queued", 3600, null);
+    const requestId = `stale-${tag}`;
+    const traceParent = `00-${randomUUID().replaceAll("-", "")}-0123456789abcdef-01`;
+    sourceId = Number((await pool.query<{ id: string }>(
+      `INSERT INTO jobs (kind, payload, status, attempts, max_attempts, locked_at, request_id, trace_parent)
+       VALUES ('fix_run', $1, 'running', 1, 3, now() - interval '1 hour', $2, $3) RETURNING id`,
+      [JSON.stringify({ run_id: runId }), requestId, traceParent],
+    )).rows[0].id);
+
+    await recoverStaleJobs(log, 60);
+    const dispatch = await pool.query<{ request_id: string | null; trace_parent: string | null }>(
+      `SELECT request_id, trace_parent FROM jobs
+       WHERE kind = 'github_actions_dispatch' AND payload->>'job_id' = $1`,
+      [String(sourceId)],
+    );
+    assert.equal(dispatch.rows[0]?.request_id, requestId);
+    assert.equal(dispatch.rows[0]?.trace_parent, traceParent);
+  } finally {
+    settings.GITHUB_ACTIONS_WORKER_ENABLED = previousWorkerEnabled;
+    if (sourceId !== undefined) {
+      await pool.query("DELETE FROM jobs WHERE kind = 'github_actions_dispatch' AND payload->>'job_id' = $1", [String(sourceId)]);
+      await pool.query("DELETE FROM jobs WHERE id = $1", [sourceId]);
+    }
+  }
 });
 
 test("a resumed worker cannot overwrite the result of a newer attempt", async () => {

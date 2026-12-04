@@ -206,7 +206,14 @@ async function execute(job: ClaimedJob, log: Logger): Promise<void> {
 
 /** Requeues (or dead-letters) jobs whose worker stopped sending heartbeats. */
 export async function recoverStaleJobs(log: Logger, leaseSeconds = settings.WORKER_LEASE_SECONDS): Promise<number> {
-  const result = await pool.query<{ id: string; kind: string; payload: Record<string, unknown>; status: JobStatus }>(
+  const result = await pool.query<{
+    id: string;
+    kind: string;
+    payload: Record<string, unknown>;
+    status: JobStatus;
+    request_id: string | null;
+    trace_parent: string | null;
+  }>(
     `WITH recovered AS (UPDATE jobs SET status = CASE WHEN attempts < max_attempts AND NOT (
          kind = 'fix_run' AND EXISTS (
            SELECT 1 FROM agent_runs r
@@ -221,7 +228,7 @@ export async function recoverStaleJobs(log: Logger, leaseSeconds = settings.WORK
        ) THEN NULL ELSE now() END,
        last_error = 'worker stopped while running the job', locked_at = NULL, lease_token = NULL, run_after = now()
      WHERE status = 'running' AND locked_at < now() - make_interval(secs => $1)
-     RETURNING id, kind, payload, status),
+     RETURNING id, kind, payload, status, request_id, trace_parent),
      logged AS (INSERT INTO job_events (job_id, event, message)
        SELECT id, 'lease_expired', 'Worker lease expired; job moved to ' || status FROM recovered),
      dispatches AS (INSERT INTO jobs (kind, payload, max_attempts, run_after, request_id, trace_parent)
