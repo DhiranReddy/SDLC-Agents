@@ -185,7 +185,7 @@ export class DockerDriver implements SandboxDriver {
               if (name.startsWith("/") || name.split("/").includes("..")) continue;
               const source = path.join(root, name);
               const info = await lstat(source).catch(() => null);
-              if (info?.isFile()) await addFile(archive, source, name, info.mode);
+              if (info?.isFile()) await addFile(archive, source, name, info.mode, info.size);
             }
           } else {
             const entries = await fs.readdir(root, { withFileTypes: true });
@@ -198,7 +198,7 @@ export class DockerDriver implements SandboxDriver {
                 archive.entry({ name: entry.name, type: "directory", mode: info.mode }, Buffer.alloc(0));
                 await addDirectory(archive, source, entry.name, exclude);
               } else if (info.isFile()) {
-                await addFile(archive, source, entry.name, info.mode);
+                await addFile(archive, source, entry.name, info.mode, info.size);
               }
             }
           }
@@ -312,12 +312,12 @@ async function addDirectory(archive: Pack, directory: string, prefix: string, ex
       archive.entry({ name, type: "directory", mode: info.mode }, Buffer.alloc(0));
       await addDirectory(archive, source, name, exclude);
     } else if (info.isFile()) {
-      await addFile(archive, source, name, info.mode);
+      await addFile(archive, source, name, info.mode, info.size);
     }
   }
 }
 
-async function addFile(archive: Pack, source: string, name: string, mode: number): Promise<void> {
-  const entry = archive.entry({ name, type: "file", mode });
+async function addFile(archive: Pack, source: string, name: string, mode: number, size: number): Promise<void> {
+  const entry = archive.entry({ name, type: "file", mode, size });
   await pipeline(createReadStream(source), entry);
 }
