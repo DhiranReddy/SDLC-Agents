@@ -1,0 +1,90 @@
+name: SDLC Agent fix worker
+run-name: SDLC fix job ${{ inputs.job_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      job_id:
+        description: Queued SDLC Agent fix job ID
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sdlc-fix-${{ inputs.job_id }}
+  cancel-in-progress: false
+
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    env:
+      ENVIRONMENT: production
+      APP_PUBLIC_URL: ${{ vars.SDLC_APP_PUBLIC_URL || 'https://sdlc-agent-api.onrender.com' }}
+      DATABASE_URL: ${{ secrets.SDLC_DATABASE_URL }}
+      SECURITY_ENCRYPTION_KEY: ${{ secrets.SDLC_SECURITY_ENCRYPTION_KEY }}
+      SECURITY_PREVIOUS_ENCRYPTION_KEYS: ${{ secrets.SDLC_SECURITY_PREVIOUS_ENCRYPTION_KEYS }}
+      SECURITY_JWT_SECRET: ${{ secrets.SDLC_SECURITY_JWT_SECRET }}
+      GITHUB_OAUTH_CLIENT_ID: ${{ vars.SDLC_GITHUB_OAUTH_CLIENT_ID }}
+      GITHUB_OAUTH_CLIENT_SECRET: ${{ secrets.SDLC_GITHUB_OAUTH_CLIENT_SECRET }}
+      GITHUB_APP_ID: ${{ vars.SDLC_GITHUB_APP_ID }}
+      GITHUB_APP_SLUG: ${{ vars.SDLC_GITHUB_APP_SLUG }}
+      GITHUB_APP_PRIVATE_KEY: ${{ secrets.SDLC_GITHUB_APP_PRIVATE_KEY }}
+      AZURE_DEVOPS_OAUTH_TENANT_ID: ${{ vars.SDLC_AZURE_DEVOPS_OAUTH_TENANT_ID || 'organizations' }}
+      AZURE_DEVOPS_OAUTH_CLIENT_ID: ${{ vars.SDLC_AZURE_DEVOPS_OAUTH_CLIENT_ID }}
+      AZURE_DEVOPS_OAUTH_CLIENT_SECRET: ${{ secrets.SDLC_AZURE_DEVOPS_OAUTH_CLIENT_SECRET }}
+      ATLASSIAN_OAUTH_CLIENT_ID: ${{ vars.SDLC_ATLASSIAN_OAUTH_CLIENT_ID }}
+      ATLASSIAN_OAUTH_CLIENT_SECRET: ${{ secrets.SDLC_ATLASSIAN_OAUTH_CLIENT_SECRET }}
+      ANTHROPIC_API_KEY: ${{ secrets.SDLC_ANTHROPIC_API_KEY }}
+      ANTHROPIC_MODEL: ${{ vars.SDLC_ANTHROPIC_MODEL || 'claude-opus-5' }}
+      AZURE_OPENAI_ENDPOINT: ${{ vars.SDLC_AZURE_OPENAI_ENDPOINT }}
+      AZURE_OPENAI_API_KEY: ${{ secrets.SDLC_AZURE_OPENAI_API_KEY }}
+      AZURE_OPENAI_API_VERSION: ${{ vars.SDLC_AZURE_OPENAI_API_VERSION || '2024-10-21' }}
+      AZURE_OPENAI_DEPLOYMENTS: ${{ vars.SDLC_AZURE_OPENAI_DEPLOYMENTS }}
+      OPENAI_COMPATIBLE_NAME: ${{ vars.SDLC_OPENAI_COMPATIBLE_NAME || 'OpenAI-compatible' }}
+      OPENAI_COMPATIBLE_BASE_URL: ${{ vars.SDLC_OPENAI_COMPATIBLE_BASE_URL }}
+      OPENAI_COMPATIBLE_API_KEY: ${{ secrets.SDLC_OPENAI_COMPATIBLE_API_KEY }}
+      OPENAI_COMPATIBLE_MODELS: ${{ vars.SDLC_OPENAI_COMPATIBLE_MODELS }}
+      OPENAI_COMPATIBLE_ENABLE_THINKING: ${{ vars.SDLC_OPENAI_COMPATIBLE_ENABLE_THINKING }}
+      OPENAI_COMPATIBLE_FORCE_NONEMPTY_CONTENT: ${{ vars.SDLC_OPENAI_COMPATIBLE_FORCE_NONEMPTY_CONTENT }}
+      OPENAI_COMPATIBLE_TEMPERATURE: ${{ vars.SDLC_OPENAI_COMPATIBLE_TEMPERATURE }}
+      OPENAI_COMPATIBLE_TOP_P: ${{ vars.SDLC_OPENAI_COMPATIBLE_TOP_P }}
+      OPENAI_COMPATIBLE_MAX_OUTPUT_TOKENS: ${{ vars.SDLC_OPENAI_COMPATIBLE_MAX_OUTPUT_TOKENS || '16384' }}
+      ANTHROPIC_MAX_OUTPUT_TOKENS: ${{ vars.SDLC_ANTHROPIC_MAX_OUTPUT_TOKENS || '16000' }}
+      AZURE_OPENAI_MAX_OUTPUT_TOKENS: ${{ vars.SDLC_AZURE_OPENAI_MAX_OUTPUT_TOKENS || '16000' }}
+      AGENT_CHAT_MODEL: ${{ vars.SDLC_AGENT_CHAT_MODEL }}
+      AGENT_FIX_MODEL: ${{ vars.SDLC_AGENT_FIX_MODEL }}
+      RUN_MAX_TOKENS: ${{ vars.SDLC_RUN_MAX_TOKENS || '2000000' }}
+      RUN_MAX_WALL_SECONDS: ${{ vars.SDLC_RUN_MAX_WALL_SECONDS || '3600' }}
+      RUN_MAX_AGENT_STEPS: ${{ vars.SDLC_RUN_MAX_AGENT_STEPS || '80' }}
+      RUN_MAX_TOOL_CALLS: ${{ vars.SDLC_RUN_MAX_TOOL_CALLS || '300' }}
+      RUN_MAX_ATTEMPTS: ${{ vars.SDLC_RUN_MAX_ATTEMPTS || '3' }}
+      RUN_BRANCH_PREFIX_BUG: ${{ vars.SDLC_RUN_BRANCH_PREFIX_BUG || 'bugfix' }}
+      RUN_BRANCH_PREFIX_FEATURE: ${{ vars.SDLC_RUN_BRANCH_PREFIX_FEATURE || 'feature' }}
+      SANDBOX_DRIVER: docker
+      SANDBOX_FALLBACK: fail
+      SANDBOX_CPU_LIMIT: ${{ vars.SDLC_SANDBOX_CPU_LIMIT || '2' }}
+      SANDBOX_MEMORY_MB: ${{ vars.SDLC_SANDBOX_MEMORY_MB || '4096' }}
+      SANDBOX_DISK_MB: ${{ vars.SDLC_SANDBOX_DISK_MB || '8192' }}
+      SANDBOX_NETWORK: ${{ vars.SDLC_SANDBOX_NETWORK || 'open' }}
+      SANDBOX_COMMAND_TIMEOUT_SECONDS: ${{ vars.SDLC_SANDBOX_COMMAND_TIMEOUT_SECONDS || '900' }}
+      JOB_BACKOFF_BASE_SECONDS: ${{ vars.SDLC_JOB_BACKOFF_BASE_SECONDS || '30' }}
+      JOB_BACKOFF_MAX_SECONDS: ${{ vars.SDLC_JOB_BACKOFF_MAX_SECONDS || '3600' }}
+      WORKER_LEASE_SECONDS: ${{ vars.SDLC_WORKER_LEASE_SECONDS || '180' }}
+      WORKER_ENABLED: "false"
+      WORKER_JOB_ID: ${{ inputs.job_id }}
+    steps:
+      - name: Check out SDLC Agent
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install dependencies
+        run: npm ci
+      - name: Build worker
+        run: npm run build --workspace sdlc-admin
+      - name: Process fix job
+        run: npm run start:worker --workspace sdlc-admin
