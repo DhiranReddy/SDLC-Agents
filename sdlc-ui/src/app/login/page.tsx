@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { ArrowLeft, ArrowRight, Eye, EyeOff, FolderGit2, LockKeyhole, ShieldCheck, Sparkles, TriangleAlert } from "lucide-react";
 import { api, githubLoginUrl, googleLoginUrl, type AuthProviders } from "@/lib/api";
-import { safeRedirectPath } from "@/lib/redirect";
+import { safeRedirectPath, signedInDestination } from "@/lib/redirect";
 import { cn } from "@/lib/utils";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -108,11 +108,10 @@ export default function LoginPage() {
     try {
       if (isSignup) {
         await api.signUp({ name: name.trim(), email: email.trim(), password });
-        router.replace(redirectTo.startsWith("/invite") ? redirectTo : "/onboarding");
+        router.replace(signedInDestination(redirectTo, true));
       } else {
         await api.signIn({ email: email.trim(), password });
-        const progress = await api.onboarding();
-        router.replace(redirectTo === "/chat" && progress.step !== "complete" ? "/onboarding" : redirectTo);
+        router.replace(signedInDestination(redirectTo, false));
       }
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
@@ -125,17 +124,15 @@ export default function LoginPage() {
     setError("");
     try {
       await api.devSignIn(email.trim() || "dev@example.com");
-      const progress = await api.onboarding();
-      router.replace(redirectTo === "/chat" && progress.step !== "complete" ? "/onboarding" : redirectTo);
+      router.replace(signedInDestination(redirectTo, false));
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
       setBusy("");
     }
   }
 
-  // After an OAuth sign-up the callback sends new users to onboarding; returning users go back where they were.
-  // New OAuth users go to onboarding, unless they are accepting an invitation to an existing workspace.
-  const oauthTarget = isSignup && !redirectTo.startsWith("/invite") ? "/onboarding" : redirectTo;
+  // The OAuth callback uses the server's new_user flag, not the selected sign-in tab.
+  const oauthTarget = redirectTo;
 
   return (
     <main className="grid min-h-svh bg-background md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:grid-cols-[minmax(0,5fr)_minmax(0,6fr)]">

@@ -1,5 +1,11 @@
 const BASE = "http://sdlc.invalid";
 
+export function signedInDestination(requested: string | null | undefined, isNewUser: boolean): string {
+  const destination = safeRedirectPath(requested) ?? "/chat";
+  if (isNewUser && new URL(destination, BASE).pathname !== "/invite") return "/onboarding";
+  return destination === "/" ? "/chat" : destination;
+}
+
 /**
  * Returns `value` only when it is a same-origin relative path ("/chat?x=1"), otherwise null.
  * Rejects protocol-relative ("//evil.com"), backslash and control-character tricks and absolute URLs.

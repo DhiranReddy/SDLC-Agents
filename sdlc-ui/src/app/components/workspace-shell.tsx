@@ -15,7 +15,6 @@ import {
   ChevronsUpDown,
   CircleHelp,
   FolderKanban,
-  FolderPlus,
   LayoutDashboard,
   LogOut,
   Mail,
@@ -30,7 +29,7 @@ import {
   Workflow,
 } from "lucide-react";
 import { toast } from "sonner";
-import { api, ApiError, publishTeamChange, subscribeContextChange, type CurrentUser, type OnboardingStep, type Project, type Run } from "@/lib/api";
+import { api, ApiError, publishTeamChange, subscribeContextChange, type CurrentUser, type Project, type Run } from "@/lib/api";
 import { roleLabel, teamApi } from "@/lib/team-api";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Breadcrumb, BreadcrumbItem, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
@@ -43,7 +42,6 @@ import {
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
-  DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Kbd } from "@/components/ui/kbd";
@@ -136,7 +134,6 @@ export function WorkspaceShell({ children, defaultOpen = true }: { children: Rea
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [createTeamOpen, setCreateTeamOpen] = useState(false);
   const [switching, setSwitching] = useState("");
-  const [setupStep, setSetupStep] = useState<OnboardingStep>("complete");
   const [loadError, setLoadError] = useState("");
 
   useEffect(() => subscribeContextChange(() => {
@@ -164,8 +161,6 @@ export function WorkspaceShell({ children, defaultOpen = true }: { children: Rea
       .then(async (current) => {
         if (!active) return;
         setUser(current);
-        const progress = await api.onboarding();
-        if (active) setSetupStep(progress.step);
         await refresh().catch(() => undefined);
       })
       .catch((reason: unknown) => {
@@ -258,7 +253,7 @@ export function WorkspaceShell({ children, defaultOpen = true }: { children: Rea
                     </SidebarMenuButton>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent className="w-(--radix-dropdown-menu-trigger-width) min-w-64" align="start" sideOffset={6}>
-                    <DropdownMenuLabel className="text-xs text-muted-foreground">Teams</DropdownMenuLabel>
+                    <DropdownMenuLabel className="text-xs text-muted-foreground">Workspaces</DropdownMenuLabel>
                     <DropdownMenuGroup>
                       {teams.map((team) => (
                         <DropdownMenuItem
@@ -281,16 +276,9 @@ export function WorkspaceShell({ children, defaultOpen = true }: { children: Rea
                       ))}
                     </DropdownMenuGroup>
                     <DropdownMenuSeparator />
-                    <DropdownMenuItem asChild><Link href="/projects"><FolderKanban /> Projects<DropdownMenuShortcut>{projects.length}</DropdownMenuShortcut></Link></DropdownMenuItem>
-                    <DropdownMenuItem asChild><Link href="/team"><Users /> Team settings</Link></DropdownMenuItem>
-                    <DropdownMenuItem asChild><Link href="/team#your-teams"><Mail /> Your teams &amp; invitations</Link></DropdownMenuItem>
-                    {setupStep !== "complete" && <DropdownMenuItem asChild><Link href="/onboarding"><FolderPlus /> Continue setup</Link></DropdownMenuItem>}
-                    {permissions.onboard_projects && <DropdownMenuItem asChild><Link href="/onboarding?step=1"><FolderPlus /> Onboard projects</Link></DropdownMenuItem>}
+                    <DropdownMenuItem asChild><Link href="/team#your-teams"><Mail /> Manage workspaces &amp; invitations</Link></DropdownMenuItem>
                     {permissions.create_team && (
-                      <>
-                        <DropdownMenuSeparator />
-                        <DropdownMenuItem onSelect={() => setCreateTeamOpen(true)}><Plus /> Create team</DropdownMenuItem>
-                      </>
+                      <DropdownMenuItem onSelect={() => setCreateTeamOpen(true)}><Plus /> New workspace</DropdownMenuItem>
                     )}
                   </DropdownMenuContent>
                 </DropdownMenu>
@@ -324,11 +312,6 @@ export function WorkspaceShell({ children, defaultOpen = true }: { children: Rea
                   {!user.org.is_personal && <SidebarMenuItem>
                     <SidebarMenuButton asChild tooltip="Team reviews">
                       <Link href="/runs?status=review"><ClipboardCheck /><span>Team reviews</span></Link>
-                    </SidebarMenuButton>
-                  </SidebarMenuItem>}
-                  {setupStep !== "complete" && <SidebarMenuItem>
-                    <SidebarMenuButton asChild tooltip="Continue setup">
-                      <Link href="/onboarding"><FolderPlus /><span>Continue setup</span></Link>
                     </SidebarMenuButton>
                   </SidebarMenuItem>}
                 </SidebarMenu>

@@ -78,7 +78,7 @@ export default function ProjectsPage() {
           No projects match “{query}”.
         </EmptyBlock>
       ) : (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 2xl:grid-cols-3">
           {visible.map((project) => {
             const projectRuns = runs.filter((run) => run.project_id === project.id);
             const commands = [project.run_config.build && "build", project.run_config.lint && "lint", project.run_config.test && "test"].filter(Boolean);
@@ -89,7 +89,7 @@ export default function ProjectsPage() {
                     {project.repository.provider === "github" ? <GitHubMark width={18} height={18} /> : <Cloud className="size-[18px]" aria-hidden="true" />}
                   </IconTile>
                   <div className="min-w-0 flex-1">
-                    <h2 className="truncate text-base font-semibold tracking-tight">{project.name}</h2>
+                    <h2 className="break-words text-base font-semibold tracking-tight">{project.name}</h2>
                     <a
                       href={project.repository.url}
                       target="_blank"
@@ -106,21 +106,21 @@ export default function ProjectsPage() {
                 <CardContent className="flex flex-1 flex-col gap-3">
                   {project.description && <p className="line-clamp-3 text-sm text-pretty text-muted-foreground">{project.description}</p>}
                   <div className="flex flex-wrap gap-1.5">
-                    <Badge variant="secondary" className="font-mono">
-                      <GitBranch /> {project.default_branch}
+                    <Badge variant="secondary" className="max-w-full">
+                      <GitBranch className="shrink-0" /> <span className="truncate font-mono">{project.default_branch}</span>
                     </Badge>
                     {project.run_config.stack && (
-                      <Badge variant="outline">
-                        <Terminal /> {project.run_config.stack}
+                      <Badge variant="outline" className="max-w-full">
+                        <Terminal className="shrink-0" /> <span className="truncate">{project.run_config.stack}</span>
                       </Badge>
                     )}
                     {project.ticket_system ? (
-                      <Badge variant="outline" className="border-success/20 bg-success-soft text-success">
-                        <Ticket /> {providerName[project.ticket_system.provider]} · {project.ticket_system.project_key}
+                      <Badge variant="outline" className="max-w-full border-success/20 bg-success-soft text-success">
+                        <Ticket className="shrink-0" /> <span className="truncate">{providerName[project.ticket_system.provider]} · {project.ticket_system.project_key}</span>
                       </Badge>
                     ) : (
-                      <Badge variant="outline" className="border-warning/25 bg-warning-soft text-warning">
-                        <Ticket /> No ticket system
+                      <Badge variant="outline">
+                        <Ticket /> Tickets optional
                       </Badge>
                     )}
                   </div>
@@ -133,27 +133,29 @@ export default function ProjectsPage() {
                     </Link>
                   )}
                 </CardContent>
-                <CardFooter className="justify-between gap-3 text-xs text-muted-foreground">
-                  <span className="flex min-w-0 items-center gap-1.5">
-                    <ShieldCheck className="size-3.5 shrink-0" aria-hidden="true" />{" "}
-                    <span className="truncate">{commands.length ? `Checks: ${commands.join(", ")}` : "No checks detected"}</span>
-                  </span>
-                  <span className="flex items-center gap-3">
+                <CardFooter className="flex-col items-stretch gap-3 text-xs text-muted-foreground">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <ShieldCheck className="size-3.5 shrink-0" aria-hidden="true" />{" "}
+                      <span className="truncate">{commands.length ? `Checks: ${commands.join(", ")}` : "No checks detected"}</span>
+                    </span>
                     <span className="shrink-0 tabular-nums">
                       {projectRuns.length} {projectRuns.length === 1 ? "run" : "runs"}
                     </span>
-                    <Link href={`/projects/${project.id}/lifecycle`} className="inline-flex items-center gap-1 font-medium text-foreground hover:underline">
+                  </div>
+                  <nav aria-label={`${project.name} pages`} className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t pt-3">
+                    <Link href={`/projects/${project.id}/lifecycle`} className="inline-flex items-center gap-1 py-1 font-medium text-foreground hover:underline">
                       <HeartPulse className="size-3.5" aria-hidden="true" /> Lifecycle
                     </Link>
-                    <Link href={`/projects/${project.id}/insights`} className="font-medium text-foreground hover:underline">Insights</Link>
-                    <Link href={`/projects/${project.id}/quality`} className="font-medium text-foreground hover:underline">Quality</Link>
-                    <Link href={`/projects/${project.id}/monitoring`} className="font-medium text-foreground hover:underline">Monitoring</Link>
+                    <Link href={`/projects/${project.id}/insights`} className="py-1 font-medium text-foreground hover:underline">Insights</Link>
+                    <Link href={`/projects/${project.id}/quality`} className="py-1 font-medium text-foreground hover:underline">Quality</Link>
+                    <Link href={`/projects/${project.id}/monitoring`} className="py-1 font-medium text-foreground hover:underline">Monitoring</Link>
                     {user.permissions.manage_team && (
-                      <Link href={`/projects/${project.id}`} className="inline-flex items-center gap-1 font-medium text-foreground hover:underline">
+                      <Link href={`/projects/${project.id}`} className="inline-flex items-center gap-1 py-1 font-medium text-foreground hover:underline">
                         <Settings2 className="size-3.5" aria-hidden="true" /> Settings
                       </Link>
                     )}
-                  </span>
+                  </nav>
                 </CardFooter>
               </Card>
             );

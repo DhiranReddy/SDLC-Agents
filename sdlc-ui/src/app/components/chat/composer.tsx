@@ -1,7 +1,7 @@
 "use client";
 
 import { forwardRef, useEffect, useId, useMemo, useRef, useState } from "react";
-import { ArrowUp, Check, ChevronDown, Copy, Cpu, FolderKanban, FolderPlus, Globe, KeyRound, Paperclip, Plug, Server, Slash, Square } from "lucide-react";
+import { ArrowUp, Check, ChevronDown, Copy, Cpu, FolderKanban, FolderPlus, Globe, KeyRound, Paperclip, Plug, Server, ListChecks, Square } from "lucide-react";
 import { toast } from "sonner";
 import type { ChatOptions, Project } from "@/lib/api";
 import { cn } from "@/lib/utils";
@@ -254,10 +254,10 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
         )}
         <PendingAttachments items={attachments} onRemove={props.onRemoveAttachment} />
         {argCommand?.arg && (
-          <div className="flex items-center gap-2 px-4 pt-3 text-xs text-muted-foreground">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-4 pt-3 text-xs text-muted-foreground">
             <Badge variant="secondary" className="font-mono">/{argCommand.name}</Badge>
             <span>{argCommand.description}</span>
-            {!argMatch?.[2].trim() && <span className="font-mono">· type a {argCommand.arg.name}{argCommand.arg.required ? "" : " (optional)"}</span>}
+            {!argMatch?.[2].trim() && <span>Enter {argCommand.arg.name}{argCommand.arg.required ? "" : " (optional)"}</span>}
           </div>
         )}
         <Textarea
@@ -289,7 +289,7 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
           <Tooltip>
             <TooltipTrigger asChild>
               <Button type="button" variant="ghost" size="icon-sm" className="hidden rounded-full text-muted-foreground sm:inline-flex" aria-label="Commands" onClick={() => { onChange("/"); setDismissed(false); }}>
-                <Slash />
+                <ListChecks />
               </Button>
             </TooltipTrigger>
             <TooltipContent>Commands <Kbd className="ml-1">/</Kbd></TooltipContent>

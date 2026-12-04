@@ -56,7 +56,11 @@ it("offers create team in a personal workspace without team management permissio
   render(<TooltipProvider><WorkspaceShell><div>Workspace content</div></WorkspaceShell></TooltipProvider>);
   const trigger = await screen.findByRole("button", { name: /Current team: Personal/ });
   fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
-  fireEvent.click(await screen.findByRole("menuitem", { name: "Create team" }));
+  expect(await screen.findByText("Workspaces")).toBeInTheDocument();
+  expect(screen.queryByRole("menuitem", { name: "Projects" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("menuitem", { name: "Onboard projects" })).not.toBeInTheDocument();
+  expect(screen.queryByText("Continue setup")).not.toBeInTheDocument();
+  fireEvent.click(await screen.findByRole("menuitem", { name: "New workspace" }));
   expect(await screen.findByRole("dialog", { name: "Create a team" })).toBeInTheDocument();
 });
 

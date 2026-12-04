@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { CircleX } from "lucide-react";
 import { api, publishAccountChange } from "@/lib/api";
-import { safeRedirectPath } from "@/lib/redirect";
+import { signedInDestination } from "@/lib/redirect";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Spinner } from "@/components/ui/spinner";
@@ -19,23 +19,18 @@ export default function AuthCallbackPage() {
   useEffect(() => {
     let active = true;
     const params = new URLSearchParams(window.location.search);
-    const requested = safeRedirectPath(params.get("redirect_to"));
-    const next = params.get("new_user") === "1" && !requested?.startsWith("/invite")
-      ? "/onboarding"
-      : requested ?? "/chat";
+    const next = signedInDestination(params.get("redirect_to"), params.get("new_user") === "1");
 
     if (!started.current) {
       started.current = true;
       publishAccountChange();
     }
     void api.refreshSession()
-      .then(async (session) => {
+      .then((session) => {
         if (!session) throw new Error("Your sign-in session could not be established.");
-        const progress = await api.onboarding();
         if (!active) return;
         publishAccountChange();
-        const destination = next === "/" ? "/chat" : next;
-        router.replace(destination === "/chat" && progress.step !== "complete" ? "/onboarding" : destination);
+        router.replace(next);
       })
       .catch((reason: unknown) => {
         if (active) setError(reason instanceof Error ? reason.message : String(reason));
