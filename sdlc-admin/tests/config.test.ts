@@ -48,3 +48,14 @@ test("LangSmith is opt-in and accepts YAML booleans without enabling placeholder
   assert.throws(() => loadSettings({ LANGSMITH_TRACING: "yes" }), /LANGSMITH_TRACING/);
   assert.throws(() => loadSettings({ LANGSMITH_AGENT_ID: "Invalid agent!" }), /LANGSMITH_AGENT_ID/);
 });
+
+test("Resend SMTP credentials map from YAML and accept resend as the mail provider", () => {
+  const env = secretsToEnv({
+    mail: { provider: "resend" },
+    resend: { api_key: "test-resend-key", from_email: "SDLC Agent <mail@example.test>" },
+  });
+  const config = loadSettings(env);
+  assert.equal(config.MAIL_PROVIDER, "resend");
+  assert.equal(config.RESEND_API_KEY, "test-resend-key");
+  assert.equal(config.RESEND_FROM_EMAIL, "SDLC Agent <mail@example.test>");
+});

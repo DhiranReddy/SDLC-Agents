@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createHmac } from "node:crypto";
 import { verifyBasicSecret, verifyGitHubSignature } from "../../src/webhooks/service.js";
-import { buildMessage, toHtml } from "../../src/notifications/message.js";
-import { deliver, validateTarget } from "../../src/notifications/senders.js";
+import { buildMessage, toHtml, toText } from "../../src/notifications/message.js";
+import { deliver, sendResend, validateTarget, type ResendMailOptions, type ResendSmtpOptions } from "../../src/notifications/senders.js";
 import { safeLogText, safeUrl } from "../../src/observability/redact.js";
 import { settings } from "../../src/config.js";
 
@@ -11,6 +11,7 @@ test("channel targets must be the provider's own webhook host or valid email add
   assert.equal(validateTarget("slack", "https://hooks.slack.com/services/T/B/x"), "https://hooks.slack.com/services/T/B/x");
   assert.ok(validateTarget("teams", "https://prod-01.westus.logic.azure.com/workflows/abc"));
   assert.equal(validateTarget("gmail", "A@x.com; b@y.org"), "a@x.com,b@y.org");
+  assert.equal(validateTarget("resend", "A@x.com; b@y.org"), "a@x.com,b@y.org");
   assert.equal(validateTarget("telegram", "123456789"), "123456789");
   for (const [kind, target] of [
     ["slack", "https://evil.example.com/hook"],
@@ -19,6 +20,7 @@ test("channel targets must be the provider's own webhook host or valid email add
     ["slack", "https://hooks.slack.com:8443/services/x"],
     ["teams", "https://169.254.169.254/latest"],
     ["outlook", "not-an-email"],
+    ["resend", "not-an-email"],
     ["telegram", "-123456789"],
     ["telegram", "@somebody"],
   ] as const) {
@@ -60,6 +62,41 @@ test("Telegram delivery is plain text, bounded, and rejects API errors even with
       ok: false, error_code: 403, description: "bot was blocked",
     })), /Telegram rejected sendMessage \(403\)/);
   } finally { settings.TELEGRAM_BOT_TOKEN = original; }
+});
+
+test("Resend sends multipart email over its authenticated TLS SMTP endpoint and closes the transport", async () => {
+  const originalKey = settings.RESEND_API_KEY;
+  const originalFrom = settings.RESEND_FROM_EMAIL;
+  settings.RESEND_API_KEY = "test-resend-key";
+  settings.RESEND_FROM_EMAIL = "SDLC Agent <mail@example.test>";
+  const message = { subject: "Verify <account>", lines: ["Hello <there>"], sections: [], links: [{ title: "Verify", url: "https://app.example.test/verify" }] };
+  let smtpOptions: ResendSmtpOptions | undefined;
+  let sentMessage: ResendMailOptions | undefined;
+  let closed = false;
+  try {
+    await sendResend(["person@example.test"], message, (options) => {
+      smtpOptions = options;
+      return {
+        sendMail: async (sent) => { sentMessage = sent; },
+        close: () => { closed = true; },
+      };
+    });
+    assert.deepEqual(smtpOptions, {
+      host: "smtp.resend.com", port: 465, secure: true,
+      auth: { user: "resend", pass: "test-resend-key" },
+    });
+    assert.deepEqual(sentMessage, {
+      from: "SDLC Agent <mail@example.test>",
+      to: ["person@example.test"],
+      subject: message.subject,
+      text: toText(message),
+      html: toHtml(message),
+    });
+    assert.equal(closed, true);
+  } finally {
+    settings.RESEND_API_KEY = originalKey;
+    settings.RESEND_FROM_EMAIL = originalFrom;
+  }
 });
 
 test("fix-ready notifications carry branch, checks, test steps and acceptance criteria, HTML-escaped", () => {

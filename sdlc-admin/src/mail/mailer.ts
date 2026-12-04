@@ -1,9 +1,9 @@
 import { settings, type Settings } from "../config.js";
 import type { FetchLike } from "../http.js";
 import type { NotificationMessage } from "../notifications/message.js";
-import { deliver } from "../notifications/senders.js";
+import { deliverEmail, type EmailProvider } from "../notifications/senders.js";
 
-export type MailProvider = "outlook" | "gmail" | "log";
+export type MailProvider = EmailProvider | "log";
 
 export interface Mail {
   to: string;
@@ -25,6 +25,7 @@ export function mailProvider(config: Partial<Settings> = settings): MailProvider
   if (config.MAIL_PROVIDER) return config.MAIL_PROVIDER;
   if (config.OUTLOOK_TENANT_ID && config.OUTLOOK_CLIENT_ID && config.OUTLOOK_CLIENT_SECRET && config.OUTLOOK_SENDER) return "outlook";
   if (config.GMAIL_CLIENT_ID && config.GMAIL_CLIENT_SECRET && config.GMAIL_REFRESH_TOKEN && config.GMAIL_SENDER) return "gmail";
+  if (config.RESEND_API_KEY && config.RESEND_FROM_EMAIL) return "resend";
   return "log";
 }
 
@@ -43,9 +44,9 @@ export async function sendMail(mail: Mail, log: MailLog, provider = mailProvider
     if (settings.ENVIRONMENT === "development") {
       log.info({ mail: { to: mail.to, subject: mail.subject, link: mail.action.url } }, `Email not sent (mail provider "log"): ${mail.subject} -> ${mail.action.url}`);
     } else {
-      log.warn({ mail: { to: mail.to, subject: mail.subject } }, "Email not sent: no mail provider is configured (mail.provider, outlook or gmail)");
+      log.warn({ mail: { to: mail.to, subject: mail.subject } }, "Email not sent: no mail provider is configured (mail.provider, outlook, gmail or resend)");
     }
     return;
   }
-  await deliver(provider, mail.to, toMessage(mail), fetchImpl);
+  await deliverEmail(provider, mail.to, toMessage(mail), fetchImpl);
 }

@@ -434,7 +434,7 @@ Deployment settings (environment variable, or `<section>.<key>` in `config.yaml`
 | `API_BODY_LIMIT_KB` | Largest request body for most routes (default `1024`); attachment uploads and webhooks (5 MB) have their own limits |
 | `RUN_MAX_TOKENS`, `RUN_MAX_WALL_SECONDS`, `RUN_MAX_TOOL_CALLS` | Per-fix-run caps (defaults `2000000` tokens, `3600` s, `300` tool calls); a run that hits one fails with the reason |
 | `USAGE_PRICES` | Optional JSON, USD per million tokens, e.g. `{"claude-opus-5":{"input":15,"output":75},"default":{"input":3,"output":15}}` |
-| `MAIL_PROVIDER` | `outlook` / `gmail` / `log`; unset picks the first configured of Outlook / Gmail, else logs emails |
+| `MAIL_PROVIDER` | `outlook` / `gmail` / `resend` / `log`; unset picks the first configured sender, else logs emails |
 | `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_API_KEY`, `AZURE_OPENAI_DEPLOYMENTS` | Optional Azure OpenAI chat models |
 | `ANTHROPIC_API_KEY` | Anthropic models for chat and fix runs |
 | `METRICS_TOKEN` | Bearer token for `GET /metrics` and `/ops/*`; unset = open outside production, 404 in production |

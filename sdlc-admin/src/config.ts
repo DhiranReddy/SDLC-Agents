@@ -5,8 +5,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { parse as parseYaml } from "yaml";
 
-// All secrets live in config/config.yaml at the repository root (git-ignored); SECRETS_FILE overrides the location.
-// Precedence: real environment variables, then config.yaml, then .env.
+// Local credentials normally live in config/config.yaml (git-ignored); SECRETS_FILE overrides the location.
+// Precedence: existing environment variables, then config.yaml, then .env.
 export const SECRETS_FILE = process.env.SECRETS_FILE
   ?? path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../config/config.yaml");
 
@@ -209,11 +209,13 @@ const settingsSchema = z.object({
   GMAIL_CLIENT_SECRET: z.string().optional(),
   GMAIL_REFRESH_TOKEN: z.string().optional(),
   GMAIL_SENDER: z.string().optional(),
-  // Transactional email (verification, password reset): "outlook" | "gmail" | "log" (written to the API log).
-  // Unset: the first fully configured of outlook/gmail, else "log".
-  MAIL_PROVIDER: z.enum(["outlook", "gmail", "log"]).optional(),
+  RESEND_API_KEY: z.string().optional(),
+  RESEND_FROM_EMAIL: z.string().optional(),
+  // Transactional email (verification, password reset): "outlook" | "gmail" | "resend" | "log" (written to the API log).
+  // Unset: the first fully configured sender, else "log".
+  MAIL_PROVIDER: z.enum(["outlook", "gmail", "resend", "log"]).optional(),
   // Email the user who started a fix run about every stage of it (started, needs input, pushed, failed, PR raised,
-  // merged, closed), from the app's mailbox (MAIL_PROVIDER / outlook / gmail), in addition to the configured channels.
+  // merged, closed), from the app's mailbox, in addition to the configured channels.
   NOTIFICATIONS_EMAIL_REQUESTER: z.preprocess((value) => value === undefined ? undefined : String(value) === "true", z.boolean()).default(true),
   SLACK_CLIENT_ID: z.string().optional(),
   SLACK_CLIENT_SECRET: z.string().optional(),

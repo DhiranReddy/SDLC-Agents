@@ -66,6 +66,10 @@ test("transactional mail uses the configured provider, else the first fully conf
   assert.equal(mailProvider({ ...gmail, OUTLOOK_TENANT_ID: "t" }), "gmail");
   assert.equal(mailProvider({ ...outlook, ...gmail }), "outlook");
   assert.equal(mailProvider({ ...outlook, MAIL_PROVIDER: "log" }), "log");
+  const resend = { RESEND_API_KEY: "test-resend-key", RESEND_FROM_EMAIL: "SDLC Agent <mail@example.test>" };
+  assert.equal(mailProvider(resend), "resend");
+  assert.equal(mailProvider({ RESEND_API_KEY: resend.RESEND_API_KEY }), "log");
+  assert.equal(mailProvider({ ...resend, MAIL_PROVIDER: "resend" }), "resend");
   const message = toMessage({ to: "a@x.test", subject: "Reset", lines: ["Hi"], action: { label: "Reset password", url: "https://app/reset" }, note: "1 hour" });
   assert.deepEqual(message.links, [{ title: "Reset password", url: "https://app/reset" }]);
   assert.deepEqual(message.lines, ["Hi", "", "1 hour"]);

@@ -96,9 +96,28 @@ Settings come from `config/config.yaml` at the repository root (git-ignored); `<
 | `atlassian_oauth`               | `client_id`, `client_secret`                                        | Jira Cloud tickets and comments                                      |
 | `gmail`                         | `client_id`, `client_secret`, `refresh_token`, `sender`             | Email via the Gmail API (scope `gmail.send`)                         |
 | `outlook`                       | `tenant_id`, `client_id`, `client_secret`, `sender`                 | Email via Microsoft Graph `Mail.Send`                                |
-| `mail.provider`                 | `outlook` / `gmail` / `log`                                         | Unset picks the first configured sender, else emails are only logged |
+| `resend`                     | `api_key`, `from_email`                                             | Email over Resend SMTP; use a verified sending domain                |
+| `mail.provider`              | `outlook` / `gmail` / `resend` / `log`                              | Unset picks the first fully configured sender, else emails are only logged |
 | `notifications.email_requester` | default `true`                                                      | Email the person who started a fix at every stage                    |
 | `webhooks`                      | `github_secret`, `azure_devops_secret`, `jira_secret`                | PR lifecycle and authenticated ticket-trigger proposals               |
+
+For Resend SMTP, create an API key and verify the domain used for the sender address in Resend. Add the values
+to the git-ignored `config/config.yaml`, or set them in `.env`:
+
+```yaml
+mail:
+  provider: resend
+resend:
+  api_key: <your-resend-api-key>
+  from_email: "SDLC Agent <notifications@your-verified-domain.example>"
+```
+
+Environment equivalents are `MAIL_PROVIDER=resend`, `RESEND_API_KEY`, and `RESEND_FROM_EMAIL`.
+The app connects to `smtp.resend.com` on port `465` with implicit TLS and authenticates as `resend`;
+the API key is used only as the SMTP password. This provider sends account verification, password reset,
+and requester notification email. Resend is also available as an email destination on the Integrations page;
+those recipient destinations use the same configured key and sender address. Keep the key in local ignored
+config or a secret store, never in chat or commits.
 
 ### AI models
 
@@ -522,7 +541,8 @@ Notifications (`fix_started`, `input_needed`, `fix_prepared`, `fix_ready`, `fix_
 
 #### Connecting notification destinations
 
-The Integrations page provides Slack, Teams and Telegram connection cards, plus the existing Outlook/Gmail recipients.
+The Integrations page provides Slack, Teams and Telegram connection cards, plus Outlook, Gmail and Resend email recipients.
+Resend destinations use the shared Resend SMTP configuration described above.
 Super admins can select projects and events, pause destinations, send a test, manage preferences and disconnect.
 Stored credentials are encrypted and never returned to the browser. Cards distinguish saved connections from tests:
 new destinations say **Not tested yet**; failed tests or exhausted delivery retries show **Needs attention**.

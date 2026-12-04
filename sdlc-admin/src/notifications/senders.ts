@@ -1,11 +1,35 @@
+import nodemailer from "nodemailer";
 import { settings } from "../config.js";
 import { badRequest, notConfigured } from "../errors.js";
 import { requestJson, send, type FetchLike } from "../http.js";
 import { toHtml, toText, type NotificationMessage } from "./message.js";
 import { sendTelegram } from "./telegram.js";
 
-export const channelKinds = ["slack", "teams", "telegram", "outlook", "gmail"] as const;
+export const channelKinds = ["slack", "teams", "telegram", "outlook", "gmail", "resend"] as const;
 export type ChannelKind = (typeof channelKinds)[number];
+export type EmailProvider = "outlook" | "gmail" | "resend";
+
+export interface ResendSmtpOptions {
+  host: "smtp.resend.com";
+  port: 465;
+  secure: true;
+  auth: { user: "resend"; pass: string };
+}
+
+export interface ResendMailOptions {
+  from: string;
+  to: string[];
+  subject: string;
+  text: string;
+  html: string;
+}
+
+export interface ResendTransport {
+  sendMail(message: ResendMailOptions): Promise<unknown>;
+  close(): void;
+}
+
+export type ResendTransportFactory = (options: ResendSmtpOptions) => ResendTransport;
 
 const teamsHosts = [".webhook.office.com", ".logic.azure.com", ".powerplatform.com", ".powerautomate.com"];
 
@@ -15,7 +39,7 @@ export function validateTarget(kind: ChannelKind, target: string): string {
     if (!/^[1-9]\d{0,15}$/.test(target.trim())) throw badRequest("Connect a private Telegram chat using the bot pairing flow.");
     return target.trim();
   }
-  if (kind === "outlook" || kind === "gmail") {
+  if (kind === "outlook" || kind === "gmail" || kind === "resend") {
     const emails = target.split(/[;,\s]+/).map((item) => item.trim().toLowerCase()).filter(Boolean);
     if (!emails.length || emails.length > 50 || emails.some((email) => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email))) {
       throw badRequest("target must be 1-50 comma-separated email addresses");
@@ -134,11 +158,48 @@ async function sendGmail(recipients: string[], message: NotificationMessage, fet
   });
 }
 
+export async function sendResend(
+  recipients: string[],
+  message: NotificationMessage,
+  transportFactory: ResendTransportFactory = (options) => nodemailer.createTransport(options),
+): Promise<void> {
+  const apiKey = settings.RESEND_API_KEY?.trim();
+  const from = settings.RESEND_FROM_EMAIL?.trim();
+  if (!apiKey || !from) throw notConfigured("resend.api_key / from_email");
+  const transport = transportFactory({
+    host: "smtp.resend.com",
+    port: 465,
+    secure: true,
+    auth: { user: "resend", pass: apiKey },
+  });
+  try {
+    await transport.sendMail({
+      from,
+      to: recipients,
+      subject: message.subject,
+      text: toText(message),
+      html: toHtml(message),
+    });
+  } finally {
+    transport.close();
+  }
+}
+
+export async function deliverEmail(
+  provider: EmailProvider,
+  target: string,
+  message: NotificationMessage,
+  fetchImpl?: FetchLike,
+): Promise<void> {
+  const recipients = target.split(",").filter(Boolean);
+  if (provider === "resend") return sendResend(recipients, message);
+  if (provider === "outlook") return sendOutlook(recipients, message, fetchImpl);
+  return sendGmail(recipients, message, fetchImpl);
+}
+
 export async function deliver(kind: ChannelKind, target: string, message: NotificationMessage, fetchImpl?: FetchLike): Promise<void> {
   if (kind === "slack") return sendSlack(target, message, fetchImpl);
   if (kind === "teams") return sendTeams(target, message, fetchImpl);
   if (kind === "telegram") return sendTelegram(validateTarget(kind, target), message, fetchImpl);
-  const recipients = target.split(",").filter(Boolean);
-  if (kind === "outlook") return sendOutlook(recipients, message, fetchImpl);
-  return sendGmail(recipients, message, fetchImpl);
+  return deliverEmail(kind, target, message, fetchImpl);
 }
