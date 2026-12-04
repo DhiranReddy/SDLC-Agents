@@ -34,6 +34,7 @@ test("treats unset optional provider flags as unconfigured", () => {
     OPENAI_COMPATIBLE_TEMPERATURE: "",
     OPENAI_COMPATIBLE_TOP_P: "",
     AZURE_OPENAI_ENDPOINT: "",
+    HUGGINGFACE_BASE_URL: "",
     AGENT_CHAT_MODEL: "",
     AGENT_FIX_MODEL: "",
   });
@@ -43,8 +44,19 @@ test("treats unset optional provider flags as unconfigured", () => {
   assert.equal(settings.OPENAI_COMPATIBLE_TEMPERATURE, undefined);
   assert.equal(settings.OPENAI_COMPATIBLE_TOP_P, undefined);
   assert.equal(settings.AZURE_OPENAI_ENDPOINT, undefined);
+  assert.equal(settings.HUGGINGFACE_BASE_URL, undefined);
   assert.equal(settings.AGENT_CHAT_MODEL, undefined);
   assert.equal(settings.AGENT_FIX_MODEL, undefined);
+});
+
+test("loads independent Hugging Face model settings with the Inference Providers default URL", () => {
+  const settings = loadSettings({
+    HUGGINGFACE_API_KEY: "hf-test",
+    HUGGINGFACE_MODELS: "org/model-a, org/model-b",
+  });
+  assert.equal(settings.HUGGINGFACE_API_KEY, "hf-test");
+  assert.equal(settings.HUGGINGFACE_BASE_URL, undefined);
+  assert.deepEqual(settings.HUGGINGFACE_MODELS, ["org/model-a", "org/model-b"]);
 });
 
 test("database section builds an encoded DATABASE_URL", () => {

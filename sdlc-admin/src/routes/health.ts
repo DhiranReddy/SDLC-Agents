@@ -2,7 +2,7 @@ import type { FastifyInstance } from "fastify";
 import Docker from "dockerode";
 import { z } from "zod";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
-import { azureOpenAIConfig, openAICompatibleConfig, parseModelId, useFakeProvider } from "../agent/providers/index.js";
+import { azureOpenAIConfig, huggingFaceConfig, openAICompatibleConfig, parseModelId, useFakeProvider } from "../agent/providers/index.js";
 import { currentUser, requireRole } from "../auth/middleware.js";
 import { settings } from "../config.js";
 import { pool } from "../db.js";
@@ -32,7 +32,8 @@ export async function workspaceReadiness(userId: string, checkSandbox = sandboxP
   const account = accounts.rows[0];
   const configured = provider === "anthropic" ? Boolean(settings.ANTHROPIC_API_KEY || account.anthropic)
     : provider === "azure_openai" ? Boolean(azureOpenAIConfig())
-      : provider === "openai_compatible" ? Boolean(openAICompatibleConfig()) : account.github;
+      : provider === "openai_compatible" ? Boolean(openAICompatibleConfig())
+        : provider === "huggingface" ? Boolean(huggingFaceConfig()) : account.github;
   return {
     checked_at: new Date().toISOString(),
     sandbox: {

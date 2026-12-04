@@ -1,7 +1,9 @@
 import { settings, type Settings } from "../../config.js";
 import { AppError, notConfigured } from "../../errors.js";
 import { errorMessage, readCompletionStream, toChatMessages, toChatTools } from "./azure-openai.js";
-import { AgentStopped, type FetchLike, type ModelProvider, type ModelResponse, type ModelTurn } from "./types.js";
+import { AgentStopped, type FetchLike, type ModelProvider, type ModelResponse, type ModelTurn, type ProviderId } from "./types.js";
+
+const HUGGINGFACE_BASE_URL = "https://router.huggingface.co/v1";
 
 export interface OpenAICompatibleConfig {
   name: string;
@@ -13,6 +15,7 @@ export interface OpenAICompatibleConfig {
     enable_thinking?: boolean;
     force_nonempty_content?: boolean;
   };
+  settingsPrefix?: string;
 }
 
 export function openAICompatibleConfig(source: Settings = settings): OpenAICompatibleConfig | null {
@@ -27,6 +30,7 @@ export function openAICompatibleConfig(source: Settings = settings): OpenAICompa
     apiKey: source.OPENAI_COMPATIBLE_API_KEY,
     temperature: source.OPENAI_COMPATIBLE_TEMPERATURE,
     topP: source.OPENAI_COMPATIBLE_TOP_P,
+    settingsPrefix: "openai_compatible",
     ...(Object.keys(chatTemplateKwargs).length ? { chatTemplateKwargs } : {}),
   };
 }
@@ -36,12 +40,27 @@ export function openAICompatibleModels(source: Settings = settings): string[] {
   return openAICompatibleConfig(source) ? source.OPENAI_COMPATIBLE_MODELS.map((item) => item.trim()).filter(Boolean) : [];
 }
 
-export async function openAICompatibleError(response: Response, name: string, model: string): Promise<AppError> {
+export function huggingFaceConfig(source: Settings = settings): OpenAICompatibleConfig | null {
+  const apiKey = source.HUGGINGFACE_API_KEY?.trim();
+  if (!apiKey) return null;
+  return {
+    name: "Hugging Face",
+    baseUrl: source.HUGGINGFACE_BASE_URL?.trim() || HUGGINGFACE_BASE_URL,
+    apiKey,
+    settingsPrefix: "huggingface",
+  };
+}
+
+export function huggingFaceModels(source: Settings = settings): string[] {
+  return huggingFaceConfig(source) ? source.HUGGINGFACE_MODELS.map((item) => item.trim()).filter(Boolean) : [];
+}
+
+export async function openAICompatibleError(response: Response, name: string, model: string, settingsPrefix = "openai_compatible"): Promise<AppError> {
   const detail = await errorMessage(response);
   if (response.status === 401 || response.status === 403) {
-    return new AppError(502, `${name} rejected the API key (${response.status}); check openai_compatible.api_key: ${detail}`);
+    return new AppError(502, `${name} rejected the API key (${response.status}); check ${settingsPrefix}.api_key: ${detail}`);
   }
-  if (response.status === 404) return new AppError(502, `${name} model "${model}" was not found (404); check openai_compatible.models: ${detail}`);
+  if (response.status === 404) return new AppError(502, `${name} model "${model}" was not found (404); check ${settingsPrefix}.models: ${detail}`);
   if (response.status === 429) {
     const retry = response.headers.get("retry-after");
     return new AppError(429, `${name} rate limit reached${retry ? `; try again in ${retry} seconds` : "; try again shortly"}`);
@@ -70,16 +89,16 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 export class OpenAICompatibleProvider implements ModelProvider {
-  readonly id = "openai_compatible";
-
   constructor(
     private readonly config: OpenAICompatibleConfig | null = openAICompatibleConfig(),
     private readonly fetchImpl: FetchLike = (url, init) => fetch(url, init),
     private readonly delay: (ms: number, signal?: AbortSignal) => Promise<void> = sleep,
+    readonly id: ProviderId = "openai_compatible",
   ) {}
 
   async stream(turn: ModelTurn): Promise<ModelResponse> {
-    if (!this.config) throw notConfigured("openai_compatible.base_url / openai_compatible.api_key");
+    const settingsPrefix = this.config?.settingsPrefix ?? (this.id === "huggingface" ? "huggingface" : "openai_compatible");
+    if (!this.config) throw notConfigured(`${settingsPrefix}.api_key`);
     const { name, baseUrl, apiKey, temperature, topP, chatTemplateKwargs } = this.config;
     const tools = toChatTools(turn.tools);
     const body = JSON.stringify({
@@ -111,7 +130,7 @@ export class OpenAICompatibleProvider implements ModelProvider {
           await this.delay(retryDelayMs(response, attempt), turn.signal);
           continue;
         }
-        throw await openAICompatibleError(response, name, turn.model);
+        throw await openAICompatibleError(response, name, turn.model, settingsPrefix);
       }
     } catch (error) {
       if (turn.signal?.aborted || error instanceof AgentStopped) throw new AgentStopped("stopped");

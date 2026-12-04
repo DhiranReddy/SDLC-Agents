@@ -5,7 +5,7 @@ import { z } from "zod";
 import { runAgent } from "../../src/agent/loop.js";
 import { AnthropicProvider, AzureOpenAIProvider, CopilotProvider, parseModelId, selectProvider, type FetchLike, type MessageParam } from "../../src/agent/providers/index.js";
 import { azureDeployments, readCompletionStream, toChatMessages, toChatTools } from "../../src/agent/providers/azure-openai.js";
-import { OpenAICompatibleProvider, openAICompatibleConfig, openAICompatibleModels } from "../../src/agent/providers/openai-compatible.js";
+import { huggingFaceConfig, huggingFaceModels, OpenAICompatibleProvider, openAICompatibleConfig, openAICompatibleModels } from "../../src/agent/providers/openai-compatible.js";
 import { chatModels, modelLabel } from "../../src/chat/options.js";
 import { McpToolbox, ok } from "../../src/agent/toolbox.js";
 import { loadSettings, secretsToEnv } from "../../src/config.js";
@@ -43,6 +43,11 @@ test("model ids select the provider: plain ids are Anthropic, azure:<deployment>
   const copilot = selectProvider("copilot:gpt-4.1", { copilotToken: "test-token" });
   assert.ok(copilot.provider instanceof CopilotProvider);
   assert.equal(copilot.model, "gpt-4.1");
+  assert.deepEqual(parseModelId("hf:org/model:fastest"), { provider: "huggingface", model: "org/model:fastest" });
+  const huggingface = selectProvider("hf:org/model");
+  assert.ok(huggingface.provider instanceof OpenAICompatibleProvider);
+  assert.equal(huggingface.provider.id, "huggingface");
+  assert.equal(huggingface.model, "org/model");
 });
 
 test("Azure OpenAI is offered only when endpoint, key and deployments are set; yaml lists become csv", () => {
@@ -189,8 +194,61 @@ test("oc:<model> ids select the OpenAI-compatible provider, offered only when ba
   assert.deepEqual(openAICompatibleModels(loadSettings(base)), ["nvidia/nemotron-x"]);
   assert.deepEqual(openAICompatibleModels(loadSettings({ ...base, OPENAI_COMPATIBLE_API_KEY: undefined })), []);
   assert.equal(modelLabel("oc:nvidia/nemotron-x", "NVIDIA"), "nemotron-x (NVIDIA)");
-  const models = chatModels("oc:nvidia/nemotron-x", ["oc:sneaky"], [], ["nvidia/nemotron-x"]);
+  const models = chatModels("oc:nvidia/nemotron-x", ["oc:sneaky"], [], ["nvidia/nemotron-x"], [], []);
   assert.deepEqual(models.map(({ id, is_default, provider }) => [id, is_default, provider]), [["oc:nvidia/nemotron-x", true, "openai_compatible"]]);
+});
+
+test("Hugging Face models are independently configured and offered beside NVIDIA models", () => {
+  const hf = loadSettings({
+    HUGGINGFACE_API_KEY: "hf-test-token",
+    HUGGINGFACE_MODELS: "org/model-a, org/model-b:fastest",
+  });
+  assert.deepEqual(huggingFaceModels(hf), ["org/model-a", "org/model-b:fastest"]);
+  assert.deepEqual(huggingFaceModels(loadSettings({ HUGGINGFACE_MODELS: "org/model-a" })), []);
+  assert.deepEqual(huggingFaceConfig(hf), {
+    name: "Hugging Face",
+    baseUrl: "https://router.huggingface.co/v1",
+    apiKey: "hf-test-token",
+    settingsPrefix: "huggingface",
+  });
+
+  const models = chatModels(
+    "oc:nvidia/nemotron-x",
+    [],
+    [],
+    ["nvidia/nemotron-x"],
+    [],
+    ["org/model-a", "org/model-b:fastest"],
+  );
+  assert.deepEqual(models.map(({ id, is_default, provider }) => [id, is_default, provider]), [
+    ["oc:nvidia/nemotron-x", true, "openai_compatible"],
+    ["hf:org/model-a", false, "huggingface"],
+    ["hf:org/model-b:fastest", false, "huggingface"],
+  ]);
+  assert.equal(modelLabel("hf:org/model-a"), "model-a (Hugging Face)");
+});
+
+test("Hugging Face model selection routes to its own endpoint and token", async () => {
+  const requests: Array<{ url: string; body: Record<string, unknown>; headers: Record<string, string> }> = [];
+  const provider = new OpenAICompatibleProvider(
+    huggingFaceConfig(loadSettings({
+      HUGGINGFACE_API_KEY: "hf-test-token",
+      HUGGINGFACE_BASE_URL: "https://router.huggingface.co/v1/",
+    })),
+    fakeFetch([() => new Response(sse([{ choices: [{ index: 0, delta: { content: "Hi" }, finish_reason: "stop" }] }]), { status: 200 })], requests),
+    undefined,
+    "huggingface",
+  );
+  await provider.stream({
+    model: "org/model:fastest",
+    system: "sys",
+    messages: [{ role: "user", content: "hello" }],
+    tools: [],
+    maxTokens: 50,
+  });
+  assert.equal(requests[0].url, "https://router.huggingface.co/v1/chat/completions");
+  assert.equal(requests[0].headers.authorization, "Bearer hf-test-token");
+  assert.equal(requests[0].body.model, "org/model:fastest");
 });
 
 test("NVIDIA chat-template flags from config are sent with tool-call requests", async () => {

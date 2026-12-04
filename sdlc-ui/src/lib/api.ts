@@ -416,7 +416,7 @@ export interface ChatModel {
   id: string;
   label: string;
   is_default: boolean;
-  provider?: "anthropic" | "azure_openai" | "openai_compatible" | "copilot";
+  provider?: "anthropic" | "azure_openai" | "openai_compatible" | "huggingface" | "copilot";
 }
 
 export interface ToolGroup {

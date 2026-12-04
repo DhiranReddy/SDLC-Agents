@@ -83,6 +83,14 @@ services:
         sync: false
       - key: OPENAI_COMPATIBLE_MAX_OUTPUT_TOKENS
         sync: false
+      - key: HUGGINGFACE_BASE_URL
+        value: https://router.huggingface.co/v1
+      - key: HUGGINGFACE_API_KEY
+        sync: false
+      - key: HUGGINGFACE_MODELS
+        sync: false
+      - key: HUGGINGFACE_MAX_OUTPUT_TOKENS
+        value: "16384"
       - key: AGENT_CHAT_MODEL
         sync: false
       - key: AGENT_FIX_MODEL

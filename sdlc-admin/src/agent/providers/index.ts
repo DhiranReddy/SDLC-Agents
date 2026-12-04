@@ -5,7 +5,7 @@ import { setSpanAttributes, withSpan } from "../../observability/tracing.js";
 import { AnthropicProvider } from "./anthropic.js";
 import { AzureOpenAIProvider } from "./azure-openai.js";
 import { FAKE_PREFIX, FakeProvider } from "./fake.js";
-import { OpenAICompatibleProvider } from "./openai-compatible.js";
+import { huggingFaceConfig, OpenAICompatibleProvider } from "./openai-compatible.js";
 import { CopilotProvider } from "./copilot.js";
 import { AgentStopped, type FetchLike, type ModelProvider, type ProviderId } from "./types.js";
 
@@ -13,17 +13,19 @@ export * from "./types.js";
 export { AnthropicProvider, anthropic } from "./anthropic.js";
 export { AzureOpenAIProvider, azureDeployments, azureOpenAIConfig } from "./azure-openai.js";
 export { FAKE_PREFIX, FakeProvider } from "./fake.js";
-export { OpenAICompatibleProvider, openAICompatibleConfig, openAICompatibleModels } from "./openai-compatible.js";
+export { OpenAICompatibleProvider, huggingFaceConfig, huggingFaceModels, openAICompatibleConfig, openAICompatibleModels } from "./openai-compatible.js";
 export { CopilotProvider, copilotModels } from "./copilot.js";
 
 export const AZURE_PREFIX = "azure:";
 export const OPENAI_COMPATIBLE_PREFIX = "oc:";
+export const HUGGINGFACE_PREFIX = "hf:";
 export const COPILOT_PREFIX = "copilot:";
 
 /** Picker ids: Anthropic models keep their plain id; hosted deployments use a provider prefix. */
 export function parseModelId(id: string): { provider: ProviderId; model: string } {
   if (id.startsWith(AZURE_PREFIX)) return { provider: "azure_openai", model: id.slice(AZURE_PREFIX.length) };
   if (id.startsWith(OPENAI_COMPATIBLE_PREFIX)) return { provider: "openai_compatible", model: id.slice(OPENAI_COMPATIBLE_PREFIX.length) };
+  if (id.startsWith(HUGGINGFACE_PREFIX)) return { provider: "huggingface", model: id.slice(HUGGINGFACE_PREFIX.length) };
   if (id.startsWith(COPILOT_PREFIX)) return { provider: "copilot", model: id.slice(COPILOT_PREFIX.length) };
   return { provider: "anthropic", model: id };
 }
@@ -54,6 +56,9 @@ export function selectProvider(id: string, overrides: ProviderOverrides = {}): {
   const { provider, model } = parseModelId(id);
   if (provider === "openai_compatible") {
     return { provider: instrumented(new OpenAICompatibleProvider(undefined, overrides.fetch)), model, maxTokens: settings.OPENAI_COMPATIBLE_MAX_OUTPUT_TOKENS };
+  }
+  if (provider === "huggingface") {
+    return { provider: instrumented(new OpenAICompatibleProvider(huggingFaceConfig(), overrides.fetch, undefined, "huggingface")), model, maxTokens: settings.HUGGINGFACE_MAX_OUTPUT_TOKENS };
   }
   if (provider === "copilot") {
     if (!overrides.copilotToken) throw new Error("Connect GitHub Copilot before selecting a Copilot model");

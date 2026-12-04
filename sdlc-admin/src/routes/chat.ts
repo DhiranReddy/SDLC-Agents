@@ -251,7 +251,7 @@ export async function chatRoutes(fastify: FastifyInstance): Promise<void> {
       security: bearer,
       response: {
         200: z.object({
-          models: z.array(z.object({ id: z.string(), label: z.string(), is_default: z.boolean(), provider: z.enum(["anthropic", "azure_openai", "openai_compatible", "copilot"]) })),
+          models: z.array(z.object({ id: z.string(), label: z.string(), is_default: z.boolean(), provider: z.enum(["anthropic", "azure_openai", "openai_compatible", "huggingface", "copilot"]) })),
           model_connections: z.object({
             anthropic: z.object({ connected: z.boolean(), model_count: z.number().int() }),
             github_copilot: z.object({

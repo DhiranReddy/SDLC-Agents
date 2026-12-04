@@ -72,17 +72,26 @@ be read.
 | `SDLC_ANTHROPIC_API_KEY` | If using Anthropic models |
 | `SDLC_AZURE_OPENAI_API_KEY` | If using Azure OpenAI |
 | `SDLC_OPENAI_COMPATIBLE_API_KEY` | If using an OpenAI-compatible provider (for example NVIDIA) |
+| `SDLC_HUGGINGFACE_API_KEY` | Hugging Face token with Inference Providers permission |
 
 Add matching non-secret Actions **variables** for the settings you use:
 `SDLC_APP_PUBLIC_URL`; `SDLC_GITHUB_OAUTH_CLIENT_ID`, `SDLC_GITHUB_APP_ID`,
 `SDLC_GITHUB_APP_SLUG`, `SDLC_AZURE_DEVOPS_OAUTH_*`,
 `SDLC_ATLASSIAN_OAUTH_CLIENT_ID`; the model/provider settings (`SDLC_ANTHROPIC_MODEL`, `SDLC_AZURE_OPENAI_*`,
-`SDLC_OPENAI_COMPATIBLE_*`, `SDLC_AGENT_CHAT_MODEL`, `SDLC_AGENT_FIX_MODEL`);
+`SDLC_OPENAI_COMPATIBLE_*`, `SDLC_HUGGINGFACE_BASE_URL`, `SDLC_HUGGINGFACE_MODELS`,
+`SDLC_HUGGINGFACE_MAX_OUTPUT_TOKENS`, `SDLC_AGENT_CHAT_MODEL`, `SDLC_AGENT_FIX_MODEL`);
 and any customized run/sandbox limits (`SDLC_RUN_*`, `SDLC_SANDBOX_*`,
 `SDLC_JOB_BACKOFF_*`, `SDLC_WORKER_LEASE_SECONDS`). Defaults in the workflow
 match the application defaults; if you change limits or the lease on Render,
 set the same values here. Set only the provider configuration you use.
 `SDLC_APP_PUBLIC_URL` defaults to the current Render API URL if omitted.
+
+NVIDIA and Hugging Face can be configured at the same time. NVIDIA models use
+the `OPENAI_COMPATIBLE_*` settings and appear in chat as `oc:<model>`; Hugging
+Face models use `HUGGINGFACE_*` settings and appear as `hf:<model>`. Set
+`SDLC_AGENT_CHAT_MODEL` or `SDLC_AGENT_FIX_MODEL` to the exact picker ID to
+choose either provider as a default. In chat, the selected model ID routes each
+request to its own provider and credentials.
 
 GitHub charges Actions usage to the repository hosting this workflow, not to
 the target project repository. Included minutes and public-repository pricing

@@ -1,7 +1,7 @@
 import { settings } from "../config.js";
 import { badRequest } from "../errors.js";
 import {
-  AZURE_PREFIX, azureDeployments, COPILOT_PREFIX, copilotModels, OPENAI_COMPATIBLE_PREFIX,
+  AZURE_PREFIX, azureDeployments, COPILOT_PREFIX, copilotModels, HUGGINGFACE_PREFIX, huggingFaceModels, OPENAI_COMPATIBLE_PREFIX,
   openAICompatibleModels, parseModelId, type ProviderId,
 } from "../agent/providers/index.js";
 import { getAccessToken, listConnections } from "../connections/service.js";
@@ -81,14 +81,15 @@ function catalogLabel(model: string): string {
 export function modelLabel(id: string, compatibleName = settings.OPENAI_COMPATIBLE_NAME): string {
   const { provider, model } = parseModelId(id);
   if (provider === "openai_compatible") return `${catalogLabel(model)} (${compatibleName})`;
+  if (provider === "huggingface") return `${catalogLabel(model)} (Hugging Face)`;
   if (provider === "copilot") return `${model} (GitHub Copilot)`;
   return provider === "azure_openai" ? `${deploymentLabel(model)} (Azure)` : anthropicLabel(model);
 }
 
 /**
  * Models offered in chat: the default (AGENT_CHAT_MODEL, else ANTHROPIC_MODEL) and ANTHROPIC_CHAT_MODELS, listed even
- * without an API key, then each Azure OpenAI deployment as `azure:<deployment>` when Azure OpenAI is fully configured and
- * each OpenAI-compatible model as `oc:<model>` when that provider is fully configured.
+ * without an API key, then configured Azure (`azure:<deployment>`), NVIDIA-compatible (`oc:<model>`) and Hugging Face
+ * (`hf:<model>`) models.
  */
 export function chatModels(
   defaultModel = settings.AGENT_CHAT_MODEL ?? settings.ANTHROPIC_MODEL,
@@ -96,12 +97,14 @@ export function chatModels(
   deployments: string[] = azureDeployments(),
   compatible: string[] = openAICompatibleModels(),
   copilot: Array<{ id: string; label: string }> = [],
+  huggingface: string[] = huggingFaceModels(),
 ): ChatModel[] {
   const ids = [
     defaultModel,
-    ...extra.map((item) => item.trim()).filter((item) => item && !item.startsWith(AZURE_PREFIX) && !item.startsWith(OPENAI_COMPATIBLE_PREFIX) && !item.startsWith(COPILOT_PREFIX)),
+    ...extra.map((item) => item.trim()).filter((item) => item && !item.startsWith(AZURE_PREFIX) && !item.startsWith(OPENAI_COMPATIBLE_PREFIX) && !item.startsWith(HUGGINGFACE_PREFIX) && !item.startsWith(COPILOT_PREFIX)),
     ...deployments.map((item) => item.trim()).filter(Boolean).map((item) => `${AZURE_PREFIX}${item}`),
     ...compatible.map((item) => item.trim()).filter(Boolean).map((item) => `${OPENAI_COMPATIBLE_PREFIX}${item}`),
+    ...huggingface.map((item) => item.trim()).filter(Boolean).map((item) => `${HUGGINGFACE_PREFIX}${item}`),
   ];
   const models = [...new Set(ids)].map((id) => ({ id, label: modelLabel(id), is_default: id === defaultModel, provider: parseModelId(id).provider }));
   for (const item of copilot) {

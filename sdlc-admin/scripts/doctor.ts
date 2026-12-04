@@ -49,7 +49,9 @@ try {
       ? Boolean(settings.AZURE_OPENAI_ENDPOINT && settings.AZURE_OPENAI_API_KEY)
       : provider === "openai_compatible"
         ? Boolean(settings.OPENAI_COMPATIBLE_BASE_URL && settings.OPENAI_COMPATIBLE_API_KEY)
-        : false;
+        : provider === "huggingface"
+          ? Boolean(settings.HUGGINGFACE_API_KEY)
+          : false;
   checks.push({
     name: "fix_model",
     status: configured ? "ok" : "warning",
@@ -73,7 +75,7 @@ try {
       checks.push({ name: "model_probe", status: passed ? "ok" : "failed", detail: passed ? "Synthetic tool call received; no repository content was sent." : "The model did not return the requested synthetic tool call. Check model/tool support and output limits." });
     } catch (error) {
       let detail = error instanceof Error ? error.message : "Model probe failed";
-      for (const key of [settings.ANTHROPIC_API_KEY, settings.AZURE_OPENAI_API_KEY, settings.OPENAI_COMPATIBLE_API_KEY]) {
+      for (const key of [settings.ANTHROPIC_API_KEY, settings.AZURE_OPENAI_API_KEY, settings.OPENAI_COMPATIBLE_API_KEY, settings.HUGGINGFACE_API_KEY]) {
         if (key) detail = detail.replaceAll(key, "[REDACTED]");
       }
       checks.push({ name: "model_probe", status: "failed", detail: detail.slice(0, 1000) });

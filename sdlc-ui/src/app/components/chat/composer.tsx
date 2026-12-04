@@ -324,10 +324,14 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
             <DropdownMenuContent align="start" className="w-80">
               <DropdownMenuLabel className="text-xs text-muted-foreground">Model</DropdownMenuLabel>
               <DropdownMenuRadioGroup value={model} onValueChange={props.onModelChange}>
-                {(["anthropic", "azure_openai", "openai_compatible", "copilot"] as const).map((provider) => {
-                  const group = options?.models.filter((item) => (item.provider ?? (item.id.startsWith("azure:") ? "azure_openai" : item.id.startsWith("oc:") ? "openai_compatible" : "anthropic")) === provider) ?? [];
+                {(["anthropic", "azure_openai", "openai_compatible", "huggingface", "copilot"] as const).map((provider) => {
+                  const group = options?.models.filter((item) => (item.provider ?? (item.id.startsWith("azure:") ? "azure_openai" : item.id.startsWith("oc:") ? "openai_compatible" : item.id.startsWith("hf:") ? "huggingface" : "anthropic")) === provider) ?? [];
                   if (!group.length) return null;
-                  const groupLabel = provider === "anthropic" ? "Anthropic" : provider === "azure_openai" ? "Azure OpenAI" : provider === "copilot" ? "GitHub Copilot" : "Other providers";
+                  const groupLabel = provider === "anthropic" ? "Anthropic"
+                    : provider === "azure_openai" ? "Azure OpenAI"
+                      : provider === "huggingface" ? "Hugging Face"
+                        : provider === "copilot" ? "GitHub Copilot"
+                          : options?.models.find((item) => item.provider === provider)?.label.match(/\(([^()]*)\)$/)?.[1] ?? "OpenAI-compatible";
                   return (
                     <div key={provider} role="group" aria-label={groupLabel}>
                       {options!.models.length > group.length && (

@@ -14,7 +14,7 @@ In one line: **REST + SSE API → chat agent with platform tools → background 
 
 - **Runtime:** Node.js 22+, TypeScript (ESM), **Fastify 5** with Zod schemas that validate, serialise and document every route (Swagger UI at `/docs` outside production).
 - **Data:** one **PostgreSQL** database. Numbered SQL migrations in `migrations/` are applied automatically at startup (advisory-locked, recorded in `schema_migrations`).
-- **AI:** a provider layer over **Anthropic** (default), **Azure OpenAI**, any **OpenAI-compatible** API (NVIDIA, Groq, OpenRouter, Ollama) and per-user **GitHub Copilot**. The conversation is kept in Anthropic's format and translated at the edge, so chat history and work runs work the same with every provider.
+- **AI:** a provider layer over **Anthropic** (default), **Azure OpenAI**, **NVIDIA**, **Hugging Face Inference Providers** and per-user **GitHub Copilot**. The conversation is kept in Anthropic's format and translated at the edge, so chat history and work runs work the same with every provider.
 - **Tools:** agents act only through **MCP** servers built with `@modelcontextprotocol/sdk`, connected in-process over an in-memory transport.
 - **Jobs:** a Postgres job queue (`FOR UPDATE SKIP LOCKED`) with retries, exponential backoff, heartbeats, dead letters and crash recovery. The worker runs inside the API process (`worker.enabled`) or standalone (`npm run worker`).
 - **Sandbox:** one Docker container per fix run (read-only root, all capabilities dropped, CPU/memory/PID limits, no credentials). If Docker is unreachable, runs fall back to **edit-only** mode (configurable).
@@ -125,11 +125,16 @@ config or a secret store, never in chat or commits.
 | -------------------------------- | ------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `anthropic`                      | `api_key`, `model` (default `claude-opus-5`), `chat_models`, `max_output_tokens`     | Users can connect their own encrypted Anthropic API key from the chat model picker; active models are loaded for that account. Claude.ai subscriptions do not include API access |
 | `azure_openai`                   | `endpoint`, `api_key`, `api_version`, `deployments`, `max_output_tokens`             | Each deployment appears as `azure:<deployment>`                                                                                                                                  |
-| `openai_compatible`              | `name`, `base_url`, `api_key`, `models`, `temperature`, `top_p`, `max_output_tokens` | e.g. NVIDIA `https://integrate.api.nvidia.com/v1`; models appear as `oc:<model>`; 429/5xx are retried with backoff. The model must support tool calling                          |
+| `openai_compatible`              | `name`, `base_url`, `api_key`, `models`, `temperature`, `top_p`, `max_output_tokens` | NVIDIA `https://integrate.api.nvidia.com/v1`; models appear as `oc:<model>`                                                                                                    |
+| `huggingface`                    | `base_url`, `api_key`, `models`, `max_output_tokens`                                 | Hugging Face Inference Providers defaults to `https://router.huggingface.co/v1`; models appear as `hf:<model>`                                                                 |
 | Existing GitHub OAuth connection | —                                                                                    | Users can connect GitHub Copilot from the model picker; the SDK lists models available to that account                                                                           |
 | `agent`                          | `chat_model`, `fix_model`                                                            | Defaults for chat and fix runs (any picker id); both default to `anthropic.model`                                                                                                |
 
-Changing a model, key or URL only needs a config edit and an API restart.
+NVIDIA and Hugging Face settings are independent, so configure both to offer both
+providers in the chat model picker. The selected `oc:` or `hf:` model determines
+which endpoint and API key are used. Models must support streamed chat
+completions and tool calling. Changing a model, key or URL only needs a config
+edit and an API restart.
 
 ### Fix runs and sandbox
 
@@ -198,7 +203,7 @@ Render receives environment variables directly):
 | `APP_FRONTEND_URL` | Derived from `CORS_ORIGINS` by the Blueprint start command |
 | `APP_PUBLIC_URL` | Derived from `RENDER_EXTERNAL_URL`; set explicitly in Render only when using a custom public API domain |
 | `GOOGLE_*`, `GITHUB_OAUTH_*`, `ATLASSIAN_OAUTH_*` | Private `.env` / Render secrets; configured OAuth client IDs and secrets |
-| `OPENAI_COMPATIBLE_*`, `AGENT_CHAT_MODEL`, `AGENT_FIX_MODEL` | Private `.env` / Render environment; NVIDIA credentials, endpoint, models and model settings |
+| `OPENAI_COMPATIBLE_*`, `HUGGINGFACE_*`, `AGENT_CHAT_MODEL`, `AGENT_FIX_MODEL` | Private `.env` / Render environment; independent NVIDIA and Hugging Face credentials, endpoints, models and defaults |
 | `RESEND_API_KEY`, `RESEND_FROM_EMAIL` | Private `.env` / Render environment; SMTP credentials and verified sender |
 | `ENVIRONMENT`, `DEV_LOGIN_ENABLED`, `SESSION_COOKIE_SAMESITE` | Blueprint sets `production`, `false`, and `none` for separate frontend/API sites |
 | `NODE_VERSION`, `LOG_LEVEL`, `API_HOST`, `API_PORT`, `PORT` | Blueprint runtime settings; do not duplicate them in the private `.env` |
