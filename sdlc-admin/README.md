@@ -642,7 +642,7 @@ Sampling is not a hard billing limit: review usage and billing controls in your 
      api_key: <your-langsmith-api-key>
      agent_id: sdlc-agent
      agent_environment: local
-     endpoint: https://api.smith.langchain.com
+     endpoint: https://apac.api.smith.langchain.com
    ```
 
    Environment equivalents are `LANGSMITH_TRACING`, `LANGSMITH_API_KEY`, `LANGSMITH_AGENT_ID`,
@@ -650,7 +650,8 @@ Sampling is not a hard billing limit: review usage and billing controls in your 
    Environment must be `local`, `development`, `staging` or `production`; agent identifiers are 1-63 lowercase
    letters, digits or hyphens, beginning with a letter and ending with a letter or digit.
    Set optional `LANGSMITH_WORKSPACE_ID` / `langsmith.workspace_id` if your key requires a workspace UUID.
-   For EU data residency, use `https://eu.api.smith.langchain.com` and the matching account/key.
+   The default endpoint is APAC. For US or EU data residency, use `https://api.smith.langchain.com`
+   or `https://eu.api.smith.langchain.com` respectively, with the matching account/key.
    Supply the API origin only, not a dashboard URL or `/otel` path.
 4. Restart both API and standalone workers. Start a chat/fix, then open the agent's selected environment
    in LangSmith to inspect its traces. `telemetry.started` logs `destination: langsmith`.

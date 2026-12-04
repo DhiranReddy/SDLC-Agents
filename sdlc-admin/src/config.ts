@@ -121,7 +121,7 @@ const settingsSchema = z.object({
   OTEL_TRACE_SAMPLE_RATE: z.coerce.number().min(0).max(1).default(1),
   LANGSMITH_TRACING: z.enum(["true", "false"]).default("false").transform((value) => value === "true"),
   LANGSMITH_API_KEY: z.string().optional(),
-  LANGSMITH_ENDPOINT: z.string().url().default("https://api.smith.langchain.com"),
+  LANGSMITH_ENDPOINT: z.string().url().default("https://apac.api.smith.langchain.com"),
   LANGSMITH_AGENT_ID: z.string().regex(/^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/).optional(),
   LANGSMITH_AGENT_ENVIRONMENT: z.enum(["local", "development", "staging", "production"]).default("local"),
   LANGSMITH_WORKSPACE_ID: z.string().uuid().optional(),

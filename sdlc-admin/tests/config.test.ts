@@ -42,6 +42,8 @@ test("LangSmith is opt-in and accepts YAML booleans without enabling placeholder
   assert.equal(config.LANGSMITH_TRACING, false);
   assert.equal(config.LANGSMITH_API_KEY, undefined);
   assert.equal(loadSettings({}).LANGSMITH_TRACING, false);
+  assert.equal(loadSettings({}).LANGSMITH_ENDPOINT, "https://apac.api.smith.langchain.com");
+  assert.equal(loadSettings({}).LANGSMITH_AGENT_ENVIRONMENT, "local");
   assert.equal(loadSettings({ LANGSMITH_TRACING: "true" }).LANGSMITH_TRACING, true);
   assert.throws(() => loadSettings({ LANGSMITH_TRACING: "yes" }), /LANGSMITH_TRACING/);
   assert.throws(() => loadSettings({ LANGSMITH_AGENT_ID: "Invalid agent!" }), /LANGSMITH_AGENT_ID/);

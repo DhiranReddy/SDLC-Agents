@@ -27,7 +27,7 @@ test("LangSmith routing requires explicit opt-in, credentials and an agent witho
   };
   assert.equal(traceExportOptions(loadSettings({ LANGSMITH_API_KEY: env.LANGSMITH_API_KEY })), null);
   assert.deepEqual(traceExportOptions(loadSettings(env)), {
-    destination: "langsmith", url: "https://api.smith.langchain.com/otel/v1/traces",
+    destination: "langsmith", url: "https://apac.api.smith.langchain.com/otel/v1/traces",
     headers: {
       "x-api-key": env.LANGSMITH_API_KEY, "Langsmith-Agent-Id": "sdlc-agent",
       "Langsmith-Agent-Environment": "development", "x-tenant-id": env.LANGSMITH_WORKSPACE_ID,
