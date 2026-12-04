@@ -1,6 +1,6 @@
 import { AppError, badRequest, notFound } from "../errors.js";
 import { requestJson, type FetchLike } from "../http.js";
-import { adfToText, displayName, download, htmlToText, type TicketAttachment, type TicketClient, type TicketConnection, type TicketDetails } from "./common.js";
+import { adfToText, displayName, download, htmlToText, normalizeTicketReference, type TicketAttachment, type TicketClient, type TicketConnection, type TicketDetails } from "./common.js";
 
 type Fields = Record<string, unknown>;
 
@@ -43,10 +43,10 @@ export class JiraClient implements TicketClient {
     return { project_name: project.name ?? key };
   }
 
-  /** Accepts "PROJ-123" or "123" (prefixed with the connected project key). */
+  /** Accepts canonical, spaced or natural-language references; bare numbers use the connected project key. */
   issueKey(ticketId: string): string {
     const projectKey = this.connection.project_key.toUpperCase();
-    const value = ticketId.trim().toUpperCase();
+    const value = normalizeTicketReference(ticketId, [projectKey]).toUpperCase();
     const key = /^\d+$/.test(value) ? `${projectKey}-${value}` : value;
     const match = /^([A-Z][A-Z0-9_]*)-(\d+)$/.exec(key);
     if (!match) throw badRequest(`"${ticketId}" is not a Jira issue key such as ${projectKey}-123`);

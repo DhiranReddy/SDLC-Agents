@@ -229,6 +229,13 @@ The Team page lists all of the account's teams and incoming invitations, includi
 | `GET /chat/options`                                                            | Member      | Models and tool groups available in chat                                                                     |
 | `PATCH /projects/:project_id/settings`                                         | Super admin | Set the project base branch, fix limits, protected paths, allowed action roles and curated repository memory |
 
+Ticket references are case-insensitive. With a connected Jira key, `SCRUM-5`, `scrum 5` and
+`please fix scrum 5` resolve to the same issue before project routing and live lookup.
+`ticket 5` / `issue number 5` use the focused project's integration; without a focus, multiple matching
+projects require clarification. Multiple distinct ticket references are refused rather than choosing the first.
+Ordinary prose such as `upgrade version 5` is not inferred as a ticket. Title-only requests need an issue ID;
+this is reference normalization, not ticket-title search.
+
 ### Fix runs
 
 | Method & path                                          | Who                             | Purpose                                                                                                     |

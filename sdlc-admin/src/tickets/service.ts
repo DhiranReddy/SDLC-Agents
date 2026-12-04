@@ -3,7 +3,7 @@ import { AppError, notFound } from "../errors.js";
 import type { FetchLike } from "../http.js";
 import type { AuthenticatedUser } from "../models.js";
 import { findProjectByName, getProjectSummary, ticketClientFor, type IntegrationRow } from "../projects.js";
-import type { TicketDetails, WorkItemDetails } from "./common.js";
+import { normalizeTicketReference, type TicketDetails, type WorkItemDetails } from "./common.js";
 
 export interface StoredTicket {
   id: string;
@@ -22,7 +22,7 @@ interface IntegrationWithProject extends IntegrationRow {
  * Picks the ticket system for a ticket id. With a project, its integration is used. Without one,
  * a Jira key prefix (BUG-7325) selects the matching project; otherwise there must be exactly one.
  */
-async function resolveIntegration(orgId: string, ticketId: string, projectHint?: string | null): Promise<IntegrationWithProject> {
+async function resolveIntegration(orgId: string, ticketId: string, projectHint?: string | null): Promise<{ integration: IntegrationWithProject; reference: string }> {
   const all = await pool.query<IntegrationWithProject>(
     `SELECT t.id, t.provider, t.connection_id, t.site_url, t.cloud_id, t.project_key, t.acceptance_criteria_field,
             p.id AS project_id, p.name AS project_name
@@ -30,19 +30,20 @@ async function resolveIntegration(orgId: string, ticketId: string, projectHint?:
     [orgId],
   );
   if (!all.rows.length) throw new AppError(412, "No ticket system is connected yet; connect Jira or Azure Boards to a project first");
+  const reference = normalizeTicketReference(ticketId, all.rows.filter((row) => row.provider === "jira").map((row) => row.project_key));
   if (projectHint) {
     const project = /^[0-9a-f-]{36}$/i.test(projectHint)
       ? await getProjectSummary(orgId, projectHint)
       : await findProjectByName(orgId, projectHint);
     const integration = all.rows.find((row) => row.project_id === project.id);
     if (!integration) throw new AppError(412, `Project "${project.name}" has no ticket system connected`);
-    return integration;
+    return { integration, reference };
   }
-  const prefix = /^([A-Za-z][A-Za-z0-9_]*)-\d+$/.exec(ticketId.trim())?.[1]?.toUpperCase();
+  const prefix = /^([A-Za-z][A-Za-z0-9_]*)-\d+$/.exec(reference)?.[1]?.toUpperCase();
   const candidates = prefix
     ? all.rows.filter((row) => row.provider === "jira" && row.project_key.toUpperCase() === prefix)
     : all.rows;
-  if (candidates.length === 1) return candidates[0];
+  if (candidates.length === 1) return { integration: candidates[0], reference };
   if (!candidates.length) throw notFound(`No connected Jira project uses the key ${prefix}`);
   throw new AppError(409, `Ticket ${ticketId} could belong to several projects (${candidates.map((row) => row.project_name).join(", ")}); say which project`);
 }
@@ -54,9 +55,9 @@ export async function fetchTicket(
   projectHint?: string | null,
   fetchImpl?: FetchLike,
 ): Promise<StoredTicket> {
-  const integration = await resolveIntegration(user.org_id, ticketId, projectHint);
+  const { integration, reference } = await resolveIntegration(user.org_id, ticketId, projectHint);
   const client = await ticketClientFor(integration, fetchImpl);
-  const details = await client.getTicket(ticketId);
+  const details = await client.getTicket(reference);
   const saved = await pool.query<{ id: string; fetched_at: Date }>(
     `INSERT INTO tickets (org_id, project_id, integration_id, external_id, title, status, details, fetched_by_id)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8)

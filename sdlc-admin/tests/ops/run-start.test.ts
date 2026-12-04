@@ -12,6 +12,7 @@ import { listInbox, markInboxRead, notificationPreferences, unreadInboxCount, up
 import { encryptSecret } from "../../src/secrets.js";
 import { createSession } from "../../src/auth/sessions.js";
 import { createChatSession, listMessages, startTurn } from "../../src/chat/service.js";
+import { fetchTicket } from "../../src/tickets/service.js";
 
 const tag = randomUUID().replaceAll("-", "");
 const functionName = `test_enqueue_failure_${tag}`;
@@ -246,4 +247,45 @@ test("in-app run notifications respect preferences and support read state", asyn
   assert.equal(muted.rowCount, 0);
   assert.ok((await notificationPreferences(otherUserId)).every((item) => item.enabled));
   await updateNotificationPreferences(user, ["fix_started", "input_needed", "fix_prepared", "fix_ready", "fix_failed", "pr_raised", "pr_merged", "pr_closed"]);
+});
+
+test("natural Jira references route before lookup and numeric ticket tools honor the focused project", async () => {
+  const project = await pool.query<{ id: string }>(
+    `INSERT INTO projects (org_id, name, default_branch, run_config, policy, created_by_id)
+     SELECT org_id, $2, default_branch, run_config, '{}', created_by_id FROM projects WHERE id = $1 RETURNING id`,
+    [fixture.project_id, `Jira references ${tag}`],
+  );
+  const projectId = project.rows[0].id;
+  let toolbox: McpToolbox | undefined;
+  try {
+    await pool.query(
+      `INSERT INTO ticket_integrations (org_id, project_id, provider, connection_id, site_url, cloud_id, project_key)
+       SELECT org_id, $2, 'jira', connection_id, 'https://tickets.test', 'cloud-test', 'SCRUM'
+       FROM ticket_integrations WHERE project_id = $1`,
+      [fixture.project_id, projectId],
+    );
+    const calls: string[] = [];
+    const fetchJira = async (url: string) => {
+      calls.push(url);
+      assert.match(url, /\/rest\/api\/3\/issue\/SCRUM-5\?/);
+      return Response.json({ key: "SCRUM-5", fields: { summary: "Natural-language ticket" } });
+    };
+    const ticket = await fetchTicket(user, "please fix scrum 5", null, fetchJira);
+    assert.equal(ticket.project_id, projectId);
+    assert.equal(ticket.details.ticket_id, "SCRUM-5");
+    await assert.rejects(fetchTicket(user, "fix scrum 5 and OPS-6", null, fetchJira), /choose one ticket/);
+    assert.equal(calls.length, 1, "ambiguous references must not fetch either ticket");
+
+    const chat = await createChatSession(user);
+    await pool.query("UPDATE chat_sessions SET project_id = $2 WHERE id = $1", [chat.session.id, fixture.project_id]);
+    toolbox = await McpToolbox.connect([platformServer({ user, session_id: chat.session.id })]);
+    const focused = await toolbox.call("get_ticket", { ticket_id: "please read ticket 42" });
+    assert.equal(focused.is_error, false, focused.text);
+    assert.match(focused.text, /A test ticket/);
+    const selected = await pool.query<{ project_id: string }>("SELECT project_id FROM chat_sessions WHERE id = $1", [chat.session.id]);
+    assert.equal(selected.rows[0].project_id, fixture.project_id);
+  } finally {
+    await toolbox?.close();
+    await pool.query("DELETE FROM projects WHERE id = $1", [projectId]);
+  }
 });

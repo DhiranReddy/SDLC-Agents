@@ -7,6 +7,27 @@ export type TicketProvider = (typeof ticketProviders)[number];
 export const userRequestKinds = ["bug", "feature", "enhancement", "task"] as const;
 export type UserRequestKind = (typeof userRequestKinds)[number];
 
+/** Spaced references in prose must use a connected Jira key, not arbitrary words followed by numbers. */
+export function normalizeTicketReference(value: string, jiraKeys: readonly string[] = []): string {
+  const text = value.trim();
+  const references = new Set<string>();
+  const collect = (pattern: RegExp) => {
+    for (const match of text.matchAll(pattern)) references.add(`${match[1].toUpperCase()}-${match[2]}`);
+  };
+  collect(/(?<![A-Z0-9_-])([A-Z][A-Z0-9_]*)\s*[-\u2010-\u2015]\s*(\d+)(?![A-Z0-9_-])/gi);
+  for (const key of jiraKeys) {
+    const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    collect(new RegExp(`(?<![A-Z0-9_-])(${escaped})\\s+#?\\s*(\\d+)(?![A-Z0-9_-])`, "gi"));
+  }
+  const numbers = [...text.matchAll(/\b(?:ticket|issue|work\s+item)\s+(?:number\s+|#\s*)?(\d+)(?![A-Z0-9_-])/gi)]
+    .map((match) => match[1]);
+  for (const number of numbers) {
+    if (![...references].some((reference) => reference.endsWith(`-${number}`))) references.add(number);
+  }
+  if (references.size > 1) throw new AppError(409, "Several ticket references were provided; choose one ticket to work on.");
+  return references.values().next().value ?? text.replace(/^#\s*(?=\d+$)/, "");
+}
+
 export interface UserRequest {
   title: string;
   description: string;

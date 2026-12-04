@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { FetchLike } from "../../src/http.js";
 import { AzureBoardsClient } from "../../src/tickets/azure-boards.js";
-import { adfToText, htmlToText, imageMimeType, type TicketConnection } from "../../src/tickets/common.js";
+import { adfToText, htmlToText, imageMimeType, normalizeTicketReference, type TicketConnection } from "../../src/tickets/common.js";
 import { JiraClient } from "../../src/tickets/jira.js";
 
 function json(body: unknown, status = 200): Response {
@@ -43,6 +43,35 @@ const azure: TicketConnection = {
   token: "entra-token",
   acceptance_criteria_field: null,
 };
+
+test("Jira references accept casing, spaces and natural sentences without weakening project scope", async () => {
+  const calls: Call[] = [];
+  const client = new JiraClient({ ...jira, project_key: "SCRUM" }, fakeFetch([
+    ["https://api.atlassian.com/ex/jira/cloud-1/rest/api/3/issue/SCRUM-5", () => json({ key: "SCRUM-5", fields: { summary: "Fix login" } })],
+  ], calls));
+  for (const reference of ["SCRUM-5", "scrum-5", "scrum 5", "please fix scrum 5", "can you work on scrum - 5?", "ticket #5", "#5"]) {
+    const ticket = await client.getTicket(reference);
+    assert.equal(ticket.ticket_id, "SCRUM-5");
+  }
+  assert.ok(calls.every((call) => call.url.includes("/issue/SCRUM-5?")));
+  for (const reference of ["OPS-5", "please fix OPS-5"]) {
+    assert.throws(() => client.issueKey(reference), /not in the connected Jira project/);
+  }
+  assert.throws(() => client.issueKey("fix scrum 5 and SCRUM-6"), /choose one ticket/);
+  assert.throws(() => client.issueKey("ops 5"), /not a Jira issue key/);
+  assert.throws(() => client.issueKey("upgrade version 5"), /not a Jira issue key/);
+});
+
+test("ticket normalization recognizes only connected spaced keys in prose and refuses ambiguity", () => {
+  assert.equal(normalizeTicketReference("please investigate scrum 5 after step 2", ["SCRUM", "OPS"]), "SCRUM-5");
+  assert.equal(normalizeTicketReference("SCRUM-5 and scrum 5", ["SCRUM"]), "SCRUM-5");
+  assert.equal(normalizeTicketReference("please fix issue number 5"), "5");
+  assert.equal(normalizeTicketReference("upgrade version 5"), "upgrade version 5");
+  assert.equal(normalizeTicketReference("fix some_scrum 5", ["SCRUM"]), "fix some_scrum 5");
+  assert.equal(normalizeTicketReference("fix scrum 5abc", ["SCRUM"]), "fix scrum 5abc");
+  assert.throws(() => normalizeTicketReference("fix scrum 5 and ops 6", ["SCRUM", "OPS"]), /choose one ticket/);
+  assert.throws(() => normalizeTicketReference("fix issue 5 and ticket 6"), /choose one ticket/);
+});
 
 test("rich text from HTML and Atlassian Document Format becomes readable plain text", () => {
   assert.equal(htmlToText("<p>Login fails&nbsp;after reset</p><ul><li>Step &amp; one</li><li>Two</li></ul>"), "Login fails after reset\n- Step & one\n- Two");

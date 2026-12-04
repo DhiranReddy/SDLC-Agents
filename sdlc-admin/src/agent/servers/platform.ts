@@ -181,13 +181,14 @@ export function platformServer(context: ChatContext): McpServer {
   // ---- Tickets and fixes -------------------------------------------------------------------
 
   server.registerTool("get_ticket", {
-    description: "Fetches a ticket live from Jira / Azure Boards, stores it, and makes it the current ticket of this chat. Accepts 7325, BUG-7325 or #7325.",
+    description: "Fetches a ticket live from Jira / Azure Boards, stores it, and makes it the current ticket of this chat. Accepts 7325, #7325, BUG-7325, bug 7325 or natural phrases such as 'please fix bug 7325' for a connected Jira key. Uses the focused project when present. Do not invent an ID from a ticket title.",
     inputSchema: {
       ticket_id: z.string().min(1),
       project_name: z.string().optional().describe("Only needed when several projects have ticket systems and the id is ambiguous"),
     },
   }, guarded(async ({ ticket_id, project_name }: { ticket_id: string; project_name?: string }) => {
-    const ticket = await fetchTicket(user, ticket_id.replace(/^#/, ""), project_name ?? null);
+    const state = await sessionState(context.session_id);
+    const ticket = await fetchTicket(user, ticket_id, project_name ?? state.project_id);
     if (context.session_id) {
       await pool.query("UPDATE chat_sessions SET ticket_id = $2, project_id = $3, title = $4, updated_at = now() WHERE id = $1",
         [context.session_id, ticket.id, ticket.project_id, `${ticket.details.ticket_id}: ${ticket.details.title}`.slice(0, 200)]);
