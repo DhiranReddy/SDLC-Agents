@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { SubmittedFix } from "../../src/agent/servers/fix.js";
-import { captureReviewDiff, requirementsEvidence } from "../../src/runs/review.js";
+import { captureLiveDiff, captureReviewDiff, requirementsEvidence } from "../../src/runs/review.js";
 
 test("review snapshots preserve per-hunk line numbers, quoted paths and binary metadata without binary contents", () => {
   const result = captureReviewDiff([
@@ -43,6 +43,20 @@ test("review snapshots redact removed credentials and bound both file and byte b
   assert.ok(lines.files[0].lines.length <= 5001);
 });
 
+test("live snapshots retain real line numbers and redact secrets before enforcing their smaller display budgets", () => {
+  const token = "ghp_" + "x".repeat(36);
+  const patch = `diff --git a/config.ts b/config.ts\n--- a/config.ts\n+++ b/config.ts\n@@ -12,2 +12,3 @@\n-${token}\n-password=old-secret\n+enabled=true\n+-----BEGIN PRIVATE KEY-----\n+private-key-content\n+-----END PRIVATE KEY-----\n`;
+  const diff = captureLiveDiff(patch);
+  assert.equal(diff.files[0].lines[1].old_line, 12);
+  assert.equal(diff.files[0].lines[3].new_line, 12);
+  assert.doesNotMatch(JSON.stringify(diff), /ghp_|old-secret|private-key-content/);
+  const manyLines = captureLiveDiff(patch + "+extra\n".repeat(200));
+  assert.equal(manyLines.truncated, true);
+  assert.equal(manyLines.files[0].lines.length, 160);
+  const longLine = captureLiveDiff(patch + `+${"x".repeat(20_000)}\n`);
+  assert.equal(longLine.truncated, true);
+  assert.ok(Buffer.byteLength(JSON.stringify(longLine), "utf8") < 17_000);
+});
 test("requirements retain omitted original criteria and distinguish claims, unmet work and checked references", () => {
   const submitted: SubmittedFix = {
     root_cause: "Fixture", summary: "Fixture", regression_tests: ["calc.test.ts"], test_instructions: "Run tests",

@@ -5,7 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import test from "node:test";
-import { applyPatch, cloneRepository, createBranch, diffStats, discardChanges, exportPatch, pushBranch, PushRefused, stageAndCommit, updateReviewBranch, workingTreeChanges } from "../src/repo.js";
+import { applyPatch, cloneRepository, createBranch, diffStats, diffText, discardChanges, exportPatch, pushBranch, PushRefused, stageAndCommit, updateReviewBranch, workingTreeChanges } from "../src/repo.js";
+import { captureLiveDiff } from "../src/runs/review.js";
 
 const execFile = promisify(execFileCallback);
 const root = (origin: string) => path.dirname(origin);
@@ -31,6 +32,28 @@ async function fixture(): Promise<{ origin: string; checkout: string }> {
   await cloneRepository(origin, checkout, { branch: "dev" });
   return { origin, checkout };
 }
+
+test("per-file live diffs capture saves, creations, deletions and reversions without including unrelated files", async () => {
+  const { origin, checkout } = await fixture();
+  try {
+    await writeFile(path.join(checkout, "app.py"), "def add(a, b):\n    return a + b\n");
+    await writeFile(path.join(checkout, "unrelated.py"), "private_unrelated_content\n");
+    let diff = captureLiveDiff(await diffText(checkout, 512 * 1024 + 1, "app.py"));
+    assert.deepEqual(diff.files.map((file) => file.path), ["app.py"]);
+    assert.ok(diff.files[0].lines.some((line) => line.kind === "added" && line.text.includes("a + b")));
+    assert.doesNotMatch(JSON.stringify(diff), /unrelated/);
+    await writeFile(path.join(checkout, "new.py"), "created = True\n");
+    diff = captureLiveDiff(await diffText(checkout, 512 * 1024 + 1, "new.py"));
+    assert.ok(diff.files[0].lines.some((line) => line.kind === "added" && line.new_line === 1));
+    await rm(path.join(checkout, "app.py"));
+    diff = captureLiveDiff(await diffText(checkout, 512 * 1024 + 1, "app.py"));
+    assert.ok(diff.files[0].lines.some((line) => line.kind === "removed" && line.old_line === 1));
+    await writeFile(path.join(checkout, "app.py"), "def add(a, b):\n    return a - b\n");
+    assert.deepEqual(captureLiveDiff(await diffText(checkout, 512 * 1024 + 1, "app.py")).files, []);
+  } finally {
+    await rm(root(origin), { recursive: true, force: true });
+  }
+});
 
 test("feature branches are pushed from the base branch; protected branches and leaked secrets are refused", async () => {
   const { origin, checkout } = await fixture();

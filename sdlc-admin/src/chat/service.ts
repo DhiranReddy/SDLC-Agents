@@ -458,8 +458,9 @@ export async function setChatPinned(user: AuthenticatedUser, sessionId: string, 
 export async function chatUpdates(user: AuthenticatedUser, sessionId: string, afterMessage: number, afterEvent: number) {
   await ownedSession(user, sessionId, true);
   const messages = await messagesAfter(sessionId, afterMessage, 200);
-  const events = await pool.query<{ id: string; run_id: string; step: string; level: string; message: string; created_at: Date }>(
-    `SELECT e.id, e.run_id, e.step, e.level, e.message, e.created_at FROM run_events e
+  const events = await pool.query<{ id: string; run_id: string; step: string; level: string; message: string; data: Record<string, unknown> | null; created_at: Date }>(
+    `SELECT e.id, e.run_id, e.step, e.level, e.message,
+      CASE WHEN e.step = 'file_change' THEN e.data ELSE NULL END AS data, e.created_at FROM run_events e
      JOIN agent_runs r ON r.id = e.run_id WHERE r.chat_session_id = $1 AND e.id > $2 AND r.org_id = $3 ORDER BY e.id LIMIT 500`,
     [sessionId, afterEvent, user.org_id],
   );

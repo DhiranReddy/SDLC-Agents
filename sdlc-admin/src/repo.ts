@@ -119,9 +119,10 @@ export async function diffStats(directory: string): Promise<DiffStats> {
   };
 }
 
-export async function diffText(directory: string, maxChars = 200_000): Promise<string> {
-  await git(["add", "-A", "--intent-to-add"], directory);
-  return (await git(["diff", "HEAD"], directory)).slice(0, maxChars);
+export async function diffText(directory: string, maxChars = 200_000, file?: string): Promise<string> {
+  const paths = file === undefined ? [] : ["--", file];
+  await git(["--literal-pathspecs", "add", "-A", "--intent-to-add", ...paths], directory);
+  return (await git(["--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "HEAD", ...paths], directory)).slice(0, maxChars);
 }
 
 /** All uncommitted changes (new, edited and deleted files, binary included) as a patch against HEAD. */

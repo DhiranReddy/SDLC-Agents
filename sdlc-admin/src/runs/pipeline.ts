@@ -12,7 +12,7 @@ import { pool } from "../db.js";
 import { JobLeaseLost, registerJobHandler, type JobContext } from "../jobs/queue.js";
 import { notifyRun } from "../notifications/service.js";
 import { assertProjectRole, loadProject, scmClientFor, ticketClientFor, type AgentPolicy, type RepositoryRow } from "../projects.js";
-import { applyPatch, cloneRepository, createBranch, diffStats, discardChanges, exportPatch, headSha, pushBranch, remoteHasBranch, stageAndCommit, trackedFiles, updateReviewBranch, type GitAuth } from "../repo.js";
+import { applyPatch, cloneRepository, createBranch, diffStats, diffText, discardChanges, exportPatch, headSha, pushBranch, remoteHasBranch, stageAndCommit, trackedFiles, updateReviewBranch, type GitAuth } from "../repo.js";
 import { cloneUrl, gitAuthHeader, type PullRequestState } from "../scm/client.js";
 import { getPullRequestApproval, type ReviewTarget } from "./service.js";
 import { scanFiles } from "../secretscan.js";
@@ -26,7 +26,7 @@ import { activeStatuses, emitRunEvent, postAssistantMessage, runStatus, setRunSt
 import { RunGuard } from "./guardrails.js";
 import { assertWithinBudget } from "../usage/service.js";
 import { EDIT_ONLY_OUTPUT, RunWorkspace, type CheckResult } from "./workspace.js";
-import { captureReviewDiff, testFilePattern } from "./review.js";
+import { captureLiveDiff, captureReviewDiff, testFilePattern, type ReviewDiff } from "./review.js";
 import { captureRepositoryIndex, repositoryPlanningContext } from "../intelligence/service.js";
 import { traceContext } from "../observability/context.js";
 import { failureDetails } from "../observability/failures.js";
@@ -299,10 +299,31 @@ export async function executeRun(runId: string, context: JobContext, dependencie
       await emitRunEvent(runId, "intelligence", `Advisory repository index unavailable: ${error instanceof Error ? error.message.slice(0, 300) : "indexing failed"}`, { level: "warning" });
     }
     const createWorkspace = dependencies.workspaceFactory ?? ((...args: ConstructorParameters<typeof RunWorkspace>) => new RunWorkspace(...args));
+    let liveDiffBytes = 0;
     workspace = createWorkspace(repoDir, project.run_config, policy.protected_paths, runId, undefined, async (activity) => {
       if (activity.type === "file_changed") {
+        let diff: ReviewDiff | null = null;
+        let diffUnavailable: string | null = null;
+        const remaining = 512_000 - liveDiffBytes;
+        if (remaining < 16_000) {
+          diffUnavailable = "Live code display limit reached for this run. Use the final Diff view for the retained change.";
+        } else {
+          try {
+            diff = captureLiveDiff(await diffText(repoDir, 512 * 1024 + 1, activity.path));
+            const size = Buffer.byteLength(JSON.stringify(diff), "utf8");
+            if (size > remaining) {
+              diff = null;
+              diffUnavailable = "Live code display limit reached for this run. Use the final Diff view for the retained change.";
+            } else {
+              liveDiffBytes += size;
+            }
+          } catch {
+            diffUnavailable = "This edit was saved, but its code snapshot could not be captured. Use the final Diff view.";
+          }
+        }
         await emitRunEvent(runId, "file_change", `${activity.operation} ${activity.path}`, {
-          data: { kind: "file_change", operation: activity.operation, path: activity.path },
+          level: diffUnavailable ? "warning" : "info",
+          data: { kind: "file_change", operation: activity.operation, path: activity.path, diff, diff_unavailable: diffUnavailable },
         });
       } else if (activity.type === "command_started") {
         await emitRunEvent(runId, "sandbox", `Starting ${activity.name} in the sandbox.`, {

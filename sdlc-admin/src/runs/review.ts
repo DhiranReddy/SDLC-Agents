@@ -21,6 +21,25 @@ export interface ReviewDiff {
   truncated: boolean;
 }
 
+/** Redact before applying the smaller per-edit streaming budget. */
+export function captureLiveDiff(patch: string, maxBytes = 16_000): ReviewDiff {
+  const diff = captureReviewDiff(patch);
+  let bytes = 0;
+  let count = 0;
+  for (const file of diff.files) {
+    const lines: ReviewLine[] = [];
+    for (const line of file.lines) {
+      const size = Buffer.byteLength(JSON.stringify(line), "utf8");
+      if (count >= 160 || bytes + size > maxBytes) { diff.truncated = true; break; }
+      lines.push(line);
+      bytes += size;
+      count++;
+    }
+    file.lines = lines;
+  }
+  return diff;
+}
+
 function gitPath(value: string, stripPrefix = true): string {
   let decoded = value;
   if (value.startsWith('"') && value.endsWith('"')) {

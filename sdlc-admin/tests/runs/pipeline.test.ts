@@ -25,7 +25,7 @@ import { detectToolchain } from "../../src/toolchain.js";
 import { createSession } from "../../src/auth/sessions.js";
 import { assertCurrentApproval, getTeamReview, submitTeamReview } from "../../src/runs/team-review.js";
 import { listInbox } from "../../src/notifications/service.js";
-import { createChatSession, listMessages } from "../../src/chat/service.js";
+import { chatUpdates, createChatSession, listMessages } from "../../src/chat/service.js";
 import { pullRequestApprovalSchema } from "../../src/chat/tools.js";
 
 const tag = randomUUID().slice(0, 8);
@@ -122,8 +122,11 @@ async function claimFixtureRun(runId: string): Promise<JobContext> {
 test("bugs, features and enhancements reach a real local Git branch after independent checks", async () => {
   for (const kind of ["bug", "feature", "enhancement"] as const) {
     sandboxes = 0;
+    const chat = await createChatSession(user);
+    let sawLiveEdit = false;
     const started = await startFix(user, {
       project_id: fixture.project_id,
+      chat_session_id: chat.session.id,
       model: "fixture-model",
       user_request: { title: `Implement ${kind}`, kind, description: "Make addition return the sum.", acceptance_criteria: ["2 + 3 = 5"] },
     });
@@ -132,10 +135,21 @@ test("bugs, features and enhancements reach a real local Git branch after indepe
       repositoryAccess: async () => ({ remote }),
       provider: fixtureProvider("export const add = (a, b) => a + b;\n"),
       workspaceFactory: (directory, config, protectedPaths, runId, _driver, activity) =>
-        new RunWorkspace(directory, config, protectedPaths, runId, fixtureDriver(directory), activity),
+        new RunWorkspace(directory, config, protectedPaths, runId, fixtureDriver(directory), async (change) => {
+          await activity?.(change);
+          if (change.type === "file_changed" && change.path === "calc.js") {
+            const updates = await chatUpdates(user, chat.session.id, 0, 0);
+            const edit = updates.events.find((event) => event.step === "file_change");
+            assert.ok(edit?.data?.diff, "Chat receives the code snapshot, not just a filename");
+            assert.match(JSON.stringify(edit.data.diff), /a \+ b/);
+            assert.equal((await getRun(user.org_id, runId)).status, "fixing", "The code snapshot is visible before verification or push");
+            sawLiveEdit = true;
+          }
+        }),
     });
     const run = await getRun(user.org_id, started.run_id);
     assert.equal(run.status, "ready_for_test", run.error ?? "");
+    assert.equal(sawLiveEdit, true);
     assert.equal(run.model_id, "fixture-model");
     assert.ok(run.branch?.startsWith(kind === "bug" ? "bugfix/" : "feature/"));
     assert.ok(run.branch?.includes(run.ticket.id), "The published branch contains the work item's ticket number");
