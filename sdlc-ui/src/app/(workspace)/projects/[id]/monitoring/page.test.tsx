@@ -27,33 +27,37 @@ beforeEach(() => {
 });
 
 it("shows candidate evidence and never approves without explicit confirmation", async () => {
-  vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
   render(<MonitoringPage />);
   expect(await screen.findByText(/candidate, not confirmed/)).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Approve fix" }));
   expect(calls.approve).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   fireEvent.click(screen.getByRole("button", { name: "Approve fix" }));
+  fireEvent.click(screen.getByRole("button", { name: "Confirm fix approval" }));
   await waitFor(() => expect(calls.approve).toHaveBeenCalledWith("p1", "proposal"));
 });
 
 it("confirms rotation and shows the returned secret once", async () => {
-  vi.spyOn(window, "confirm").mockReturnValue(true);
   render(<MonitoringPage />);
   fireEvent.click(await screen.findByRole("button", { name: "Generate / rotate secret" }));
+  expect(calls.rotate).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Confirm secret rotation" }));
   expect(await screen.findByText("new-secret")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
   expect(screen.queryByText("new-secret")).not.toBeInTheDocument();
 });
 
 it("confirms rejection and displays approval failures", async () => {
-  vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValue(true);
   calls.approve.mockRejectedValueOnce(new Error("Project policy denies this role"));
   calls.reject.mockResolvedValue({});
   render(<MonitoringPage />);
   fireEvent.click(await screen.findByRole("button", { name: "Reject" }));
   expect(calls.reject).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   fireEvent.click(screen.getByRole("button", { name: "Approve fix" }));
+  fireEvent.click(screen.getByRole("button", { name: "Confirm fix approval" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("Project policy denies this role");
   fireEvent.click(screen.getByRole("button", { name: "Reject" }));
+  fireEvent.click(screen.getByRole("button", { name: "Confirm rejection" }));
   await waitFor(() => expect(calls.reject).toHaveBeenCalledWith("p1", "proposal"));
 });

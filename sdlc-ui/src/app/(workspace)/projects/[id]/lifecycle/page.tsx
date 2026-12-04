@@ -15,6 +15,7 @@ import { api, type HealthEvidence, type ReleaseEvidence } from "@/lib/api";
 import { Page, PageHeader } from "../../../../components/ui";
 import { useWorkspace } from "../../../../components/workspace-shell";
 import DeliveryControls from "./delivery-controls";
+import { ProjectSectionNav } from "../../../../components/project-section-nav";
 
 const nowLocal = () => {
   const date = new Date();
@@ -144,6 +145,7 @@ export default function ProjectLifecyclePage() {
           </Button>
         }
       />
+      <ProjectSectionNav projectId={id} active="lifecycle" />
       {error && (
         <Alert variant="destructive">
           <CircleAlert />
@@ -232,7 +234,7 @@ export default function ProjectLifecyclePage() {
                       <p className="text-xs text-muted-foreground">
                         {new Date(release.released_at).toLocaleString()} · recorded by {release.recorded_by ?? "former team member"}
                       </p>
-                      {release.commit_sha && <code className="text-xs">{release.commit_sha}</code>}
+                      {release.commit_sha && <code className="block break-all text-xs">{release.commit_sha}</code>}
                       {release.deployment_url && (
                         <a className="block truncate text-xs underline" href={release.deployment_url} target="_blank" rel="noreferrer">
                           {release.deployment_url}

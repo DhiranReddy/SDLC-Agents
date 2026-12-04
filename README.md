@@ -119,6 +119,10 @@ Local regression tests exercise bugs, features and enhancements through real tem
 
 ## Roles
 
+The sidebar workspace picker supports search, shows your current workspace and links to workspace management and invitations. The Team page lists personal and shared workspaces with project/member counts; switching preserves your other memberships.
+
+Admins also have a **Workspace readiness** panel on the workspace overview. Its read-only checks distinguish stored model configuration, API-host Docker reachability, saved projects and notification test history from verified execution. It does not call a model, start containers, certify deployment readiness or check a separate worker host. Use Refresh checks after changing setup, then perform your own staging dry run.
+
 | Capability | Super admin | Solution developer | Contributor |
 |---|:---:|:---:|:---:|
 | Chat, read tickets, start work runs | ✅ | ✅ | ✅ (changes are prepared, not pushed) |

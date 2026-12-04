@@ -23,7 +23,6 @@ beforeEach(() => {
   mocks.gate.mockResolvedValue({ status: "failed", reasons: ["policy:missing:sarif — Missing sarif report"] });
   mocks.importReport.mockResolvedValue({});
   mocks.createException.mockResolvedValue({});
-  vi.spyOn(window, "confirm").mockReturnValue(true);
 });
 
 it("saves a confirmed policy, imports JSON, evaluates the gate, and confirms an exception", async () => {
@@ -31,9 +30,15 @@ it("saves a confirmed policy, imports JSON, evaluates the gate, and confirms an 
   fireEvent.click(await screen.findByLabelText("Enable quality gates"));
   fireEvent.change(screen.getByLabelText("Blocked licenses (comma-separated)"), { target: { value: "GPL-3.0, AGPL-3.0" } });
   fireEvent.click(screen.getByRole("button", { name: "Save policy" }));
+  expect(mocks.savePolicy).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(mocks.savePolicy).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Save policy" }));
+  fireEvent.click(screen.getByRole("button", { name: "Confirm policy" }));
   await waitFor(() => expect(mocks.savePolicy).toHaveBeenCalledWith("p1", expect.objectContaining({ enabled: true, blocked_licenses: ["GPL-3.0", "AGPL-3.0"] })));
   const sha = "a".repeat(40);
   fireEvent.change(screen.getByLabelText(/Commit SHA/), { target: { value: sha } });
+  fireEvent.click(screen.getByText("Advanced: import evidence"));
   fireEvent.change(screen.getByLabelText("Report kind"), { target: { value: "coverage" } });
   fireEvent.change(screen.getByLabelText("Source"), { target: { value: "CI" } });
   fireEvent.change(screen.getByLabelText("Evidence JSON"), { target: { value: '{"percentage":90}' } });
@@ -45,8 +50,9 @@ it("saves a confirmed policy, imports JSON, evaluates the gate, and confirms an 
   fireEvent.change(screen.getByLabelText("Exception reason"), { target: { value: "reviewed" } });
   fireEvent.change(screen.getByLabelText("Exception expiry"), { target: { value: "2030-01-01T10:00" } });
   fireEvent.click(screen.getByRole("button", { name: "Create exception" }));
+  expect(mocks.createException).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Confirm exception" }));
   await waitFor(() => expect(mocks.createException).toHaveBeenCalledWith("p1", expect.objectContaining({ commit_sha: sha, target_key: "missing:sarif", reason: "reviewed" })));
-  expect(window.confirm).toHaveBeenCalledTimes(2);
 });
 
 it("does not offer policy or exception administration to a contributor and shows failures", async () => {

@@ -7,20 +7,15 @@ import { useTheme } from "next-themes";
 import {
   Activity,
   Bell,
-  ArrowUpRight,
   Cable,
   ChartColumn,
-  Check,
   ClipboardCheck,
   ChevronsUpDown,
-  CircleHelp,
   FolderKanban,
   LayoutDashboard,
   LogOut,
-  Mail,
   MessageSquareText,
   Moon,
-  Plus,
   Search,
   Settings,
   ShieldCheck,
@@ -30,7 +25,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { api, ApiError, publishTeamChange, subscribeContextChange, type CurrentUser, type Project, type Run } from "@/lib/api";
-import { roleLabel, teamApi } from "@/lib/team-api";
+import { teamApi } from "@/lib/team-api";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Breadcrumb, BreadcrumbItem, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
 import { Button } from "@/components/ui/button";
@@ -63,10 +58,10 @@ import {
   SidebarRail,
   SidebarTrigger,
 } from "@/components/ui/sidebar";
-import { Spinner } from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { CommandPalette } from "./command-palette";
 import { TeamSetupForm } from "./team-setup-form";
+import { WorkspaceSwitcher } from "./workspace-switcher";
 import { isActiveRun, Logo, LogoMark } from "./ui";
 
 interface WorkspaceData {
@@ -223,7 +218,6 @@ export function WorkspaceShell({ children, defaultOpen = true }: { children: Rea
   const isDark = resolvedTheme === "dark";
   const permissions = user.permissions;
   const organisationItems = organisation.filter((item) => !item.adminOnly || permissions.view_activity);
-  const teams = user.teams.length ? user.teams : [{ id: user.org.id, name: user.org.name, role: user.role, is_personal: user.org.is_personal, is_current: true, member_count: 0, project_count: 0, created_at: "" }];
   const currentLabel = pathname.startsWith("/settings")
     ? "Settings"
     : [...navigation, ...organisation].find((item) => pathname === item.href || pathname.startsWith(`${item.href}/`))?.label ?? "Overview";
@@ -240,48 +234,7 @@ export function WorkspaceShell({ children, defaultOpen = true }: { children: Rea
             </div>
             <SidebarMenu>
               <SidebarMenuItem>
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <SidebarMenuButton size="lg" className="border bg-background shadow-xs data-[state=open]:bg-sidebar-accent group-data-[collapsible=icon]:border-0 group-data-[collapsible=icon]:bg-transparent group-data-[collapsible=icon]:shadow-none" tooltip={`${user.org.name} · ${user.role_label}`}>
-                      <span className="sr-only">Current team: {user.org.name}. {user.role_label}. Switch team</span>
-                      <span aria-hidden="true" className="grid size-8 shrink-0 place-items-center rounded-md bg-secondary text-sm font-bold text-foreground">{(user.org.name[0] ?? "W").toUpperCase()}</span>
-                      <span aria-hidden="true" className="grid flex-1 text-left leading-tight">
-                        <span className="truncate text-sm font-semibold text-foreground">{user.org.name}</span>
-                        <span className="truncate text-xs text-muted-foreground">{user.role_label}</span>
-                      </span>
-                      <ChevronsUpDown className="ml-auto size-4 text-muted-foreground" />
-                    </SidebarMenuButton>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent className="w-(--radix-dropdown-menu-trigger-width) min-w-64" align="start" sideOffset={6}>
-                    <DropdownMenuLabel className="text-xs text-muted-foreground">Workspaces</DropdownMenuLabel>
-                    <DropdownMenuGroup>
-                      {teams.map((team) => (
-                        <DropdownMenuItem
-                          key={team.id}
-                          disabled={Boolean(switching)}
-                          onSelect={(event) => {
-                            if (team.is_current) return;
-                            event.preventDefault();
-                            void switchTeam(team.id, team.name);
-                          }}
-                          className="gap-2.5"
-                        >
-                          <span className="grid size-6 shrink-0 place-items-center rounded-sm border bg-background text-xs font-semibold">{(team.name[0] ?? "T").toUpperCase()}</span>
-                          <span className="grid min-w-0 flex-1 leading-tight">
-                            <span className="truncate">{team.name}</span>
-                            <span className="truncate text-xs text-muted-foreground">{team.is_personal ? "Admin user" : roleLabel(team.role)}</span>
-                          </span>
-                          {switching === team.id ? <Spinner className="ml-auto" /> : team.is_current ? <Check className="ml-auto" aria-label="Current team" /> : null}
-                        </DropdownMenuItem>
-                      ))}
-                    </DropdownMenuGroup>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem asChild><Link href="/team#your-teams"><Mail /> Manage workspaces &amp; invitations</Link></DropdownMenuItem>
-                    {permissions.create_team && (
-                      <DropdownMenuItem onSelect={() => setCreateTeamOpen(true)}><Plus /> New workspace</DropdownMenuItem>
-                    )}
-                  </DropdownMenuContent>
-                </DropdownMenu>
+                <WorkspaceSwitcher user={user} switching={switching} onSwitch={switchTeam} onCreate={() => setCreateTeamOpen(true)} />
               </SidebarMenuItem>
               <SidebarMenuItem>
                 <SidebarMenuButton onClick={() => setPaletteOpen(true)} tooltip="Search (Ctrl K)" className="text-muted-foreground">
@@ -334,14 +287,6 @@ export function WorkspaceShell({ children, defaultOpen = true }: { children: Rea
           </SidebarContent>
 
           <SidebarFooter>
-            <Link href="/#workflow" className="flex items-center gap-3 rounded-lg bg-sidebar-accent/70 p-3 transition-colors hover:bg-sidebar-accent group-data-[collapsible=icon]:hidden">
-              <span className="grid size-8 place-items-center rounded-md bg-background text-muted-foreground shadow-xs"><CircleHelp className="size-4" /></span>
-              <span className="grid flex-1 leading-tight">
-                <span className="text-sm font-medium text-foreground">Need a hand?</span>
-                <span className="text-xs text-muted-foreground">See how the agent works</span>
-              </span>
-              <ArrowUpRight className="size-4 text-muted-foreground" />
-            </Link>
             <SidebarMenu>
               <SidebarMenuItem>
                 <DropdownMenu>
@@ -418,7 +363,7 @@ export function WorkspaceShell({ children, defaultOpen = true }: { children: Rea
               </Tooltip>
             </div>
           </header>
-          <main id="main-content" tabIndex={-1} className="flex min-w-0 flex-1 flex-col outline-none">{children}</main>
+          <div id="main-content" tabIndex={-1} className="flex min-w-0 flex-1 flex-col outline-none">{children}</div>
         </SidebarInset>
         <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} projects={projects} runs={runs} onSignOut={signOut} canOnboard={permissions.onboard_projects} canViewActivity={permissions.view_activity} />
         {permissions.create_team && <CreateTeamDialog open={createTeamOpen} onOpenChange={setCreateTeamOpen} />}

@@ -191,7 +191,7 @@ const faqs = [
   },
   {
     question: "Which tools can I connect?",
-    answer: "Choose a repository from GitHub or Azure DevOps. You can ask for code changes directly in chat; Jira and Azure Boards are optional for importing tickets. Slack, Microsoft Teams, Gmail, and Outlook are available for notifications.",
+    answer: "Choose a repository from GitHub or Azure DevOps. You can ask for code changes directly in chat; Jira and Azure Boards are optional for importing tickets. Slack, Microsoft Teams, Telegram, Gmail, and Outlook support notifications once their required setup is complete.",
   },
   {
     question: "Does the agent merge changes or open pull requests automatically?",
@@ -207,7 +207,7 @@ const faqs = [
   },
   {
     question: "Is Telegram available?",
-    answer: "Not yet. Telegram is marked as coming soon; the current notification options include Slack, Microsoft Teams, Gmail, and Outlook.",
+    answer: "Yes. Once an administrator configures the shared bot, connect a private Telegram chat from Integrations, press Start in the bot, then confirm the chat in your browser. The connection sends notifications only; it does not accept agent commands.",
   },
 ];
 
@@ -621,22 +621,13 @@ export default function HomePage() {
                   <ul className="flex flex-wrap gap-2" aria-label={`${group.title} integrations`}>
                     {group.tools.map((tool) => {
                       const Icon = toolIcons[tool.icon];
-                      const soon = tool.name === "Telegram";
                       return (
                         <li
                           key={tool.name}
-                          className={cn(
-                            "inline-flex h-8 items-center gap-1.5 rounded-lg border bg-background px-2.5 text-[13px] font-medium",
-                            soon ? "border-dashed text-muted-foreground" : "text-foreground",
-                          )}
+                          className="inline-flex h-8 items-center gap-1.5 rounded-lg border bg-background px-2.5 text-[13px] font-medium text-foreground"
                         >
                           <Icon aria-hidden="true" className="size-3.5 text-muted-foreground" strokeWidth={1.75} />
                           {tool.name}
-                          {soon && (
-                            <Badge variant="secondary" className="ml-0.5 h-5 rounded-md px-1.5 text-[10px] font-medium">
-                              Coming soon
-                            </Badge>
-                          )}
                         </li>
                       );
                     })}

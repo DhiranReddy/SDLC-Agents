@@ -50,7 +50,7 @@ export function Logo({ href = "/", className, hideWord = false }: { href?: strin
 /* ---------- Page scaffolding ---------- */
 
 export function Page({ children, className, narrow = false }: { children: ReactNode; className?: string; narrow?: boolean }) {
-  return <div className={cn("mx-auto flex w-full flex-col gap-6 px-4 py-6 md:px-8 md:py-8", narrow ? "max-w-3xl" : "max-w-6xl", className)}>{children}</div>;
+  return <div className={cn("mx-auto flex min-w-0 w-full flex-col gap-6 px-4 py-6 [overflow-wrap:anywhere] md:px-8 md:py-8", narrow ? "max-w-3xl" : "max-w-6xl", className)}>{children}</div>;
 }
 
 export function PageHeader({ eyebrow, title, description, actions }: { eyebrow?: string; title: ReactNode; description?: ReactNode; actions?: ReactNode }) {

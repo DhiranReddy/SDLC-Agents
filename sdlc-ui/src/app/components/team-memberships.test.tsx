@@ -39,7 +39,7 @@ it("shows every joined team and incoming invitations to a Contributor without te
   render(<TeamMemberships />);
   expect(screen.getByText("Existing team")).toBeInTheDocument();
   expect(screen.getByText("Private workspace")).toBeInTheDocument();
-  expect(screen.getByText("Current team")).toBeInTheDocument();
+  expect(screen.getByText("Current workspace")).toBeInTheDocument();
   expect(await screen.findByRole("button", { name: "Accept invitation to Payments" })).toBeEnabled();
   expect(screen.getByRole("button", { name: "Decline invitation to Payments" })).toBeEnabled();
   expect(screen.getByText(/Invited by Team owner/)).toBeInTheDocument();
@@ -93,4 +93,16 @@ it("switches only to a team the user explicitly selects", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Switch to Private workspace" }));
   await waitFor(() => expect(teamApi.switchTeam).toHaveBeenCalledExactlyOnceWith("personal"));
   expect(openCurrentTeam).toHaveBeenCalledWith("/team");
+});
+
+it("filters workspaces without hiding invitations or switching implicitly", async () => {
+  render(<TeamMemberships />);
+  await screen.findByRole("button", { name: "Accept invitation to Payments" });
+  fireEvent.change(screen.getByRole("searchbox", { name: "Search workspaces" }), { target: { value: "PRIVATE" } });
+  expect(screen.queryByText("Existing team")).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Switch to Private workspace" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Accept invitation to Payments" })).toBeEnabled();
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "not joined" } });
+  expect(screen.getByText("No workspaces match your search.")).toBeInTheDocument();
+  expect(teamApi.switchTeam).not.toHaveBeenCalled();
 });

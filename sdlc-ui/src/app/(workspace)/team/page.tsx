@@ -171,8 +171,8 @@ export default function TeamPage() {
       <Tabs value={tab} onValueChange={setTab} className="gap-4">
         {isAdmin && (
           <TabsList aria-label="Team sections" className="h-9">
-            <TabsTrigger value="members" className="px-3"><Users /> Members</TabsTrigger>
-            <TabsTrigger value="audit" className="px-3"><History /> Audit log</TabsTrigger>
+            <TabsTrigger value="members" className="px-3 text-foreground"><Users /> Members</TabsTrigger>
+            <TabsTrigger value="audit" className="px-3 text-foreground"><History /> Audit log</TabsTrigger>
           </TabsList>
         )}
 

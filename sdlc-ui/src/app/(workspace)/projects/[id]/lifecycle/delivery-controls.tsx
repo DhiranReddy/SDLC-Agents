@@ -129,7 +129,7 @@ export default function DeliveryControls({ projectId, canWrite, isAdmin }: { pro
               <FieldLabel htmlFor="delivery-operation">Delivery operation</FieldLabel>
               <select
                 id="delivery-operation"
-                className="h-9 rounded-lg border bg-background px-3 text-sm"
+                className="h-9 w-full min-w-0 rounded-lg border bg-background px-3 text-sm focus-visible:outline-2 focus-visible:outline-ring"
                 value={operation}
                 onChange={(event) => {
                   const value = event.target.value;
@@ -146,7 +146,7 @@ export default function DeliveryControls({ projectId, canWrite, isAdmin }: { pro
               <select
                 id="delivery-environment"
                 required
-                className="h-9 rounded-lg border bg-background px-3 text-sm"
+                className="h-9 w-full min-w-0 rounded-lg border bg-background px-3 text-sm focus-visible:outline-2 focus-visible:outline-ring"
                 value={environment}
                 onChange={(event) => setEnvironment(event.target.value)}
               >
