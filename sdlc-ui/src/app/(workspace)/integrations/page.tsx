@@ -4,41 +4,32 @@ import { useCallback, useEffect, useState } from "react";
 import type { LucideIcon } from "lucide-react";
 import {
   ArrowUpRight,
-  Bell,
-  BellOff,
   Cable,
   Check,
   CircleAlert,
   Cloud,
   Globe,
   Lock,
-  Mail,
-  MessageSquare,
   MoreHorizontal,
   Pencil,
   Plug,
   Plus,
   RefreshCw,
-  Send,
   Server,
   ShieldAlert,
   Ticket,
   Trash2,
-  Users,
   X,
 } from "lucide-react";
 import { toast } from "sonner";
 import {
   api,
-  type ChannelKind,
   type Connection,
   type ConnectionProvider,
   type GitHubAppStatus,
-  type NotificationChannel,
 } from "@/lib/api";
 import { providerName, relativeTime } from "@/lib/format";
 import { MCP_SERVER_NAME, mcpServersApi, type McpServer } from "@/lib/mcp-servers-api";
-import { cn } from "@/lib/utils";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import {
   AlertDialog,
@@ -64,14 +55,13 @@ import {
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Item, ItemActions, ItemContent, ItemDescription, ItemMedia, ItemTitle } from "@/components/ui/item";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { GitHubMark } from "../../components/brand-marks";
 import { IconTile, Page, PageHeader, StatusBadge } from "../../components/ui";
 import { useWorkspace } from "../../components/workspace-shell";
+import { NotificationConnections } from "../../components/notification-connections";
 
 const accountProviders: Array<{ id: ConnectionProvider; detail: string; icon: LucideIcon | "github" }> = [
   { id: "github", detail: "Pick from your public and private repositories and push fix branches.", icon: "github" },
@@ -79,37 +69,20 @@ const accountProviders: Array<{ id: ConnectionProvider; detail: string; icon: Lu
   { id: "atlassian", detail: "Read Jira issues and acceptance criteria.", icon: Ticket },
 ];
 
-const channelTypes: Array<{ id: ChannelKind; name: string; icon: LucideIcon; target: string; placeholder: string }> = [
-  { id: "slack", name: "Slack", icon: MessageSquare, target: "Incoming webhook URL", placeholder: "https://hooks.slack.com/services/…" },
-  { id: "teams", name: "Microsoft Teams", icon: Users, target: "Workflows webhook URL", placeholder: "https://…webhook.office.com/…" },
-  { id: "outlook", name: "Outlook", icon: Mail, target: "Email recipients", placeholder: "team@example.com, lead@example.com" },
-  { id: "gmail", name: "Gmail", icon: Mail, target: "Email recipients", placeholder: "team@example.com" },
-];
-
-const ALL_PROJECTS = "__all__";
-
 export default function IntegrationsPage() {
-  const { user, projects, refresh } = useWorkspace();
+  const { user, refresh } = useWorkspace();
   const isAdmin = user.permissions.manage_team;
   const [connections, setConnections] = useState<Connection[]>([]);
   const [githubApp, setGithubApp] = useState<GitHubAppStatus | null>(null);
   const [installationId, setInstallationId] = useState("");
-  const [channels, setChannels] = useState<NotificationChannel[]>([]);
-  const [loaded, setLoaded] = useState(false);
-  const [kind, setKind] = useState<ChannelKind>("slack");
-  const [name, setName] = useState("");
-  const [target, setTarget] = useState("");
-  const [projectId, setProjectId] = useState("");
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
-  const [removing, setRemoving] = useState<NotificationChannel | null>(null);
 
   const load = useCallback(async () => {
-    const [connectionResult, channelResult, appResult] = await Promise.all([
-      api.connections(), api.channels(), isAdmin ? api.githubApp() : Promise.resolve(null),
+    const [connectionResult, appResult] = await Promise.all([
+      api.connections(), isAdmin ? api.githubApp() : Promise.resolve(null),
     ]);
     setConnections(connectionResult.items);
-    setChannels(channelResult.items);
     setGithubApp(appResult);
   }, [isAdmin]);
 
@@ -122,8 +95,7 @@ export default function IntegrationsPage() {
     if (connectionError) window.setTimeout(() => toast.error(connectionError), 0);
     if (connected || connectionError) window.history.replaceState(null, "", window.location.pathname);
     void load()
-      .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : String(reason)))
-      .finally(() => setLoaded(true));
+      .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : String(reason)));
   }, [load]);
 
   async function run(key: string, work: () => Promise<void>) {
@@ -148,14 +120,6 @@ export default function IntegrationsPage() {
     toast.success(`${providerName[provider]} disconnected.`);
     await Promise.all([load(), refresh()]);
   });
-
-  const removeChannel = (channel: NotificationChannel) => run(`delete-${channel.id}`, async () => {
-    await api.deleteChannel(channel.id);
-    toast.success(`${channel.name} removed.`);
-    await load();
-  });
-
-  const selected = channelTypes.find((item) => item.id === kind) ?? channelTypes[0];
 
   return (
     <Page>
@@ -271,161 +235,10 @@ export default function IntegrationsPage() {
         </div>
       </section>
 
-      <div className={cn("grid items-start gap-6", isAdmin && "lg:grid-cols-2")}>
-        <Card className="gap-0 pb-0">
-          <CardHeader className="border-b">
-            <CardTitle className="flex items-center gap-2"><Bell className="size-4 text-muted-foreground" aria-hidden="true" /> Notification destinations</CardTitle>
-            <CardDescription>Where the agent posts when a fix starts, needs input, or is ready.</CardDescription>
-            <CardAction><StatusBadge className="tabular-nums">{channels.length}</StatusBadge></CardAction>
-          </CardHeader>
-          <div className="flex flex-col divide-y">
-            {loaded && channels.length === 0 && (
-              <div className="flex flex-col items-center gap-2 px-6 py-8 text-center">
-                <IconTile icon={BellOff} />
-                <p className="max-w-xs text-sm text-muted-foreground">{isAdmin ? "No destinations yet. Add one to hear when a fix starts, needs your input, or is ready to test." : "No destinations yet. Ask a Super admin to add one."}</p>
-              </div>
-            )}
-            {channels.map((channel) => {
-              const type = channelTypes.find((item) => item.id === channel.kind);
-              const TypeIcon = type?.icon ?? Bell;
-              return (
-                <Item key={channel.id} className="rounded-none px-4 py-3">
-                  <ItemMedia><IconTile icon={TypeIcon} tone="brand" /></ItemMedia>
-                  <ItemContent className="min-w-0">
-                    <ItemTitle className="max-w-full truncate">{channel.name}</ItemTitle>
-                    <ItemDescription className="truncate">
-                      {type?.name ?? channel.kind} · {channel.project_id ? projects.find((project) => project.id === channel.project_id)?.name ?? "One project" : "All projects"}
-                    </ItemDescription>
-                  </ItemContent>
-                  <ItemActions>
-                    {isAdmin ? (
-                      <>
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          disabled={Boolean(busy)}
-                          onClick={() => void run(`test-${channel.id}`, async () => { await api.testChannel(channel.id); toast.success(`Test message sent to ${channel.name}.`); })}
-                        >
-                          {busy === `test-${channel.id}` ? <Spinner data-icon="inline-start" /> : <Send data-icon="inline-start" />}
-                          {busy === `test-${channel.id}` ? "Sending…" : "Send test"}
-                        </Button>
-                        <DropdownMenu>
-                          <DropdownMenuTrigger asChild>
-                            <Button variant="ghost" size="icon-sm" disabled={Boolean(busy)} aria-label={`More actions for ${channel.name}`}>
-                              <MoreHorizontal />
-                            </Button>
-                          </DropdownMenuTrigger>
-                          <DropdownMenuContent align="end">
-                            <DropdownMenuItem variant="destructive" onSelect={() => setRemoving(channel)}>
-                              <Trash2 /> Remove
-                            </DropdownMenuItem>
-                          </DropdownMenuContent>
-                        </DropdownMenu>
-                      </>
-                    ) : (
-                      <StatusBadge tone={channel.is_enabled ? "success" : "neutral"}>{channel.is_enabled ? "On" : "Off"}</StatusBadge>
-                    )}
-                  </ItemActions>
-                </Item>
-              );
-            })}
-            <Item className="rounded-none px-4 py-3">
-              <ItemMedia><IconTile icon={Send} /></ItemMedia>
-              <ItemContent className="min-w-0">
-                <ItemTitle>Telegram</ItemTitle>
-                <ItemDescription>Telegram notifications are on the way.</ItemDescription>
-              </ItemContent>
-              <ItemActions><StatusBadge>Coming soon</StatusBadge></ItemActions>
-            </Item>
-          </div>
-        </Card>
-
-        {isAdmin && (
-          <Card>
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2"><Plus className="size-4 text-muted-foreground" aria-hidden="true" /> Add a destination</CardTitle>
-              <CardDescription>Send run updates to a chat channel or inbox.</CardDescription>
-            </CardHeader>
-            <CardContent>
-              <form
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  void run("save", async () => {
-                    await api.createChannel({ kind, name: name.trim() || selected.name, target: target.trim(), project_id: projectId || null });
-                    setName("");
-                    setTarget("");
-                    toast.success("Destination saved. Send a test to make sure it works.");
-                    await load();
-                  });
-                }}
-              >
-                <FieldGroup>
-                  <Field>
-                    <FieldLabel id="channel-type-label">Type</FieldLabel>
-                    <ToggleGroup
-                      type="single"
-                      variant="outline"
-                      spacing={0}
-                      value={kind}
-                      onValueChange={(value) => { if (value) setKind(value as ChannelKind); }}
-                      aria-labelledby="channel-type-label"
-                      className="grid w-full grid-cols-2 sm:flex"
-                    >
-                      {channelTypes.map((item) => (
-                        <ToggleGroupItem key={item.id} value={item.id} className="flex-1 gap-1.5 px-2.5 text-xs data-[state=on]:bg-secondary data-[state=on]:text-foreground">
-                          <item.icon className="size-3.5" aria-hidden="true" /> {item.name}
-                        </ToggleGroupItem>
-                      ))}
-                    </ToggleGroup>
-                  </Field>
-                  <Field>
-                    <FieldLabel htmlFor="channel-name">Name</FieldLabel>
-                    <Input id="channel-name" value={name} onChange={(event) => setName(event.target.value)} placeholder={`${selected.name} — engineering`} />
-                  </Field>
-                  <Field>
-                    <FieldLabel htmlFor="channel-target">{selected.target}</FieldLabel>
-                    <Input id="channel-target" value={target} onChange={(event) => setTarget(event.target.value)} placeholder={selected.placeholder} required />
-                    <FieldDescription className="flex items-center gap-1.5"><Lock className="size-3" aria-hidden="true" /> Webhook URLs and email addresses are encrypted before they are stored.</FieldDescription>
-                  </Field>
-                  {projects.length > 0 && (
-                    <Field>
-                      <FieldLabel htmlFor="channel-project">Applies to</FieldLabel>
-                      <Select value={projectId || ALL_PROJECTS} onValueChange={(value) => setProjectId(value === ALL_PROJECTS ? "" : value)}>
-                        <SelectTrigger id="channel-project" className="w-full">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value={ALL_PROJECTS}>All projects</SelectItem>
-                          {projects.map((project) => <SelectItem value={project.id} key={project.id}>{project.name}</SelectItem>)}
-                        </SelectContent>
-                      </Select>
-                    </Field>
-                  )}
-                  <Button type="submit" className="w-full sm:w-fit" disabled={Boolean(busy) || !target.trim()}>
-                    {busy === "save" && <Spinner data-icon="inline-start" />}
-                    {busy === "save" ? "Saving…" : "Save destination"}
-                  </Button>
-                </FieldGroup>
-              </form>
-            </CardContent>
-          </Card>
-        )}
-      </div>
+      <NotificationConnections key={`${user.id}:${user.org.id}:${user.session.id}`} />
 
       <McpServersSection />
 
-      <AlertDialog open={removing !== null} onOpenChange={(open) => { if (!open) setRemoving(null); }}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Remove {removing?.name}?</AlertDialogTitle>
-            <AlertDialogDescription>The agent will stop posting updates to this destination.</AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" onClick={() => { if (removing) void removeChannel(removing); }}>Remove</AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
     </Page>
   );
 }

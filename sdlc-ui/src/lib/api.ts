@@ -10,7 +10,7 @@ const TEAM_EVENT_KEY = "sdlc.team_change";
 export type ConnectionProvider = "github" | "azure_devops" | "atlassian";
 export type RepositoryProvider = "github" | "azure_devops";
 export type TicketProvider = "jira" | "azure_boards";
-export type ChannelKind = "slack" | "teams" | "outlook" | "gmail";
+export type ChannelKind = "slack" | "teams" | "telegram" | "outlook" | "gmail";
 export type NotificationEvent = "fix_started" | "input_needed" | "fix_prepared" | "fix_ready" | "fix_failed" | "pr_raised" | "pr_merged" | "pr_closed" | "review_approved" | "review_changes_requested";
 
 export interface InboxNotification {
@@ -289,6 +289,27 @@ export interface NotificationChannel {
   events: string[];
   is_enabled: boolean;
   created_at: string;
+  connection_method: "manual" | "slack_oauth" | "telegram_pairing";
+  destination: string | null;
+  last_tested_at: string | null;
+  last_error: string | null;
+}
+
+export interface NotificationConnectionOptions {
+  name: string;
+  project_id: string | null;
+  events: string[];
+}
+
+export interface NotificationConnectionStatus {
+  slack: { available: boolean; reason: string | null };
+  telegram: { available: boolean; reason: string | null };
+}
+
+export interface TelegramPairing {
+  state: "waiting" | "ready";
+  destination: string | null;
+  expires_at: string;
 }
 
 export interface ChatSession {
@@ -991,6 +1012,14 @@ export const api = {
       acceptance_criteria_field: string | null;
     }>("/project-ticket-integration", json(body)),
   channels: () => request<{ items: NotificationChannel[] }>("/notification-channels"),
+  notificationConnectionStatus: () => request<NotificationConnectionStatus>("/notification-connections/status"),
+  startNotificationConnection: (provider: "slack" | "telegram", body: NotificationConnectionOptions) =>
+    request<{ id: string; authorize_url: string; expires_at: string }>(`/notification-connections/${provider}/start`, json(body)),
+  telegramPairing: (id: string) => request<TelegramPairing>(`/notification-connections/telegram/${id}`),
+  confirmTelegramPairing: (id: string) => request<NotificationChannel>(`/notification-connections/telegram/${id}/confirm`, json({})),
+  cancelTelegramPairing: (id: string) => request<void>(`/notification-connections/telegram/${id}`, { method: "DELETE" }),
+  updateChannel: (id: string, body: NotificationConnectionOptions & { is_enabled: boolean }) =>
+    request<NotificationChannel>(`/notification-channels/${id}`, { ...json(body), method: "PATCH" }),
   createChannel: (body: { kind: ChannelKind; name: string; target: string; project_id?: string | null; events?: string[] }) =>
     request<NotificationChannel>("/notification-channels", json(body)),
   testChannel: (id: string) => request<{ sent: boolean }>(`/notification-channels/${id}/test`, json({})),
