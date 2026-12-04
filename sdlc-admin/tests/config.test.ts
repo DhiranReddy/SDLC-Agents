@@ -2,6 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { loadSettings, secretsToEnv, unfilledSecrets } from "../src/config.js";
 
+test("normalizes log levels and treats an empty GitHub App ID as unconfigured", () => {
+  const settings = loadSettings({ LOG_LEVEL: "INFO", GITHUB_APP_ID: "" });
+  assert.equal(settings.LOG_LEVEL, "info");
+  assert.equal(settings.GITHUB_APP_ID, undefined);
+  assert.equal(loadSettings({ GITHUB_APP_ID: "123" }).GITHUB_APP_ID, "123");
+});
+
 test("database section builds an encoded DATABASE_URL", () => {
   const env = secretsToEnv({
     database: { host: "db.local", port: 6543, name: "sdlc", user: "app user", password: "p@ss:w/rd#1" },

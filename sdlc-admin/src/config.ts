@@ -288,6 +288,8 @@ export type Settings = z.infer<typeof settingsSchema>;
 export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
   const normalized = {
     ...env,
+    LOG_LEVEL: env.LOG_LEVEL?.trim().toLowerCase(),
+    GITHUB_APP_ID: env.GITHUB_APP_ID?.trim() || undefined,
     DATABASE_URL: env.DATABASE_URL?.replace("postgresql+asyncpg://", "postgresql://"),
   };
   const parsed = settingsSchema.safeParse(normalized);
