@@ -485,7 +485,9 @@ reference. Successful preflight/health/metrics requests remain in metrics but do
 and `job.finished` are not run success: use `run.finished` and its `outcome`.
 
 Optional OpenTelemetry OTLP/HTTP tracing links incoming W3C trace context, queued jobs, provider requests and
-model spans. Set `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` to enable it; leave it unset for stdout logs/metrics only.
+model/tool spans. Set `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` for a generic collector, or opt into the
+[metadata-only LangSmith Developer dashboard](sdlc-admin/README.md#langsmith-developer-dashboard).
+With neither configured, only local logs/metrics are emitted.
 See [production logging and tracing](sdlc-admin/README.md#production-logging-and-tracing) for configuration,
 central collection, example logs and debugging guidance. Collector storage, access controls and alerts must be
 configured in your deployment; no external monitoring service is provisioned automatically.

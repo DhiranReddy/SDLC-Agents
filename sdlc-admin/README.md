@@ -567,7 +567,7 @@ numeric levels are not emitted.
 | `LOG_LEVEL` | `info` | `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent`; use debug temporarily while investigating |
 | `APP_RELEASE` | `GIT_SHA`, then package version | Explicit deployed release identifier; set on API and workers |
 | `GIT_SHA` | unset | Deployment-injected commit SHA when `APP_RELEASE` is not set |
-| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | unset | Full OTLP/HTTP **JSON** traces endpoint, e.g. `https://collector.example.net/v1/traces`; unset disables export |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | unset | Full OTLP/HTTP **JSON** traces endpoint, e.g. `https://collector.example.net/v1/traces`; unset disables generic export |
 | `OTEL_EXPORTER_OTLP_HEADERS` | unset | Secret-store-injected comma-separated `name=value` headers; percent-encode values when needed |
 | `OTEL_TRACE_SAMPLE_RATE` | `1` | Parent-based trace sampling ratio from 0 to 1; incoming parent decisions are respected |
 
@@ -581,6 +581,59 @@ Every line has `service`, `component`, `environment`, `release` and `event`; emb
 Operational JSON uses camelCase context (`requestId`, `userId`, `durationMs`); API bodies and database
 columns retain their existing snake_case names (`request_id`, `error_id`). HTTP `path` is the matched route
 template, never raw query parameters.
+
+### LangSmith Developer dashboard
+
+LangSmith is optional and does not require LangChain or moving agent execution to LangSmith hosting.
+The [Developer plan](https://www.langchain.com/pricing) currently includes one seat and 5,000 base traces
+per month; additional trace volume and some evaluation usage can be charged. Model-provider usage is separate.
+Sampling is not a hard billing limit: review usage and billing controls in your LangSmith account.
+
+1. Sign up for Developer at [LangSmith](https://smith.langchain.com/). [Create an agent](https://docs.langchain.com/langsmith/create-an-agent)
+   with an identifier such as `sdlc-agent` for tracing; no hosted Agent Server is needed.
+2. Create an API key in LangSmith and put it only in the git-ignored `config/config.yaml` or your secret store.
+   Never paste keys into chat, frontend settings, commits or logs.
+3. Configure the following section (real environment variables override YAML). Do not combine this mode
+   with `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` or `OTEL_EXPORTER_OTLP_HEADERS`; ambiguous configurations fail startup.
+
+   ```yaml
+   langsmith:
+     tracing: true
+     api_key: <your-langsmith-api-key>
+     agent_id: sdlc-agent
+     agent_environment: local
+     endpoint: https://api.smith.langchain.com
+   ```
+
+   Environment equivalents are `LANGSMITH_TRACING`, `LANGSMITH_API_KEY`, `LANGSMITH_AGENT_ID`,
+   `LANGSMITH_AGENT_ENVIRONMENT` and `LANGSMITH_ENDPOINT`. The default is disabled, even with a key present.
+   Environment must be `local`, `development`, `staging` or `production`; agent identifiers are 1-63 lowercase
+   letters, digits or hyphens, beginning with a letter and ending with a letter or digit.
+   Set optional `LANGSMITH_WORKSPACE_ID` / `langsmith.workspace_id` if your key requires a workspace UUID.
+   For EU data residency, use `https://eu.api.smith.langchain.com` and the matching account/key.
+   Supply the API origin only, not a dashboard URL or `/otel` path.
+4. Restart both API and standalone workers. Start a chat/fix, then open the agent's selected environment
+   in LangSmith to inspect its traces. `telemetry.started` logs `destination: langsmith`.
+   A successful startup means export is configured, not that LangSmith has accepted a trace.
+   `telemetry.export.failed` indicates an ingestion/authentication/network problem; verify the key,
+   agent/environment, workspace and region without logging the credentials.
+5. After verifying your first trace with `OTEL_TRACE_SAMPLE_RATE=1`, reduce it if needed (for example
+   `0.1` for approximately 10% of root traces). API traffic also produces traces; one user request/run
+   does not necessarily equal one billable trace. Parent sampling decisions and standard sampler
+   environment overrides are still respected. Set `LANGSMITH_TRACING=false` to stop LangSmith export.
+
+Exports use the [LangSmith OTLP endpoint](https://docs.langchain.com/langsmith/trace-with-opentelemetry)
+over HTTP/protobuf with agent/environment headers. A strict exporter allowlist keeps only HTTP route/method/status,
+job attempt, model/provider, tool name, token counts, timing/status and opaque trace/span IDs; service names are
+`sdlc-api` / `sdlc-worker`. Prompts, completions, source code/diffs, file paths, request/user/job IDs,
+tool arguments/results, span events/links, resource metadata and raw exception messages/stacks are not exported.
+Consequently error traces show failure status, not confidential diagnostic text; use local structured logs for details.
+Model cost estimates depend on LangSmith recognizing the reported model/provider; custom deployments/providers may
+show token usage without automatic costs. Evaluations are not automatically enabled.
+
+Existing HTTP, queue and provider/model spans retain their parent links. Model token totals and tool
+success/failure timings are recorded without content. This dashboard complements, rather than replaces,
+the in-app live code panel. Generic OTLP mode keeps its previous payload behavior.
 
 The application always emits JSON, including locally. For a human-readable **viewer only**, run from the root:
 

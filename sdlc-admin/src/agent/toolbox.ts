@@ -6,6 +6,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { truncate } from "../utils.js";
 import { settings } from "../config.js";
+import { markSpanFailed, withSpan } from "../observability/tracing.js";
 
 type ToolResultContent = Exclude<Anthropic.Messages.ToolResultBlockParam["content"], string | undefined>;
 
@@ -166,6 +167,14 @@ export class McpToolbox {
   }
 
   async call(name: string, input: unknown, signal?: AbortSignal): Promise<{ content: ToolResultContent; is_error: boolean; text: string }> {
+    return withSpan("tool", { "langsmith.span.kind": "tool", "gen_ai.tool.name": name }, async () => {
+      const result = await this.callTool(name, input, signal);
+      if (result.is_error) markSpanFailed();
+      return result;
+    });
+  }
+
+  private async callTool(name: string, input: unknown, signal?: AbortSignal): Promise<{ content: ToolResultContent; is_error: boolean; text: string }> {
     const route = this.routes.get(name);
     if (!route) return { content: [{ type: "text", text: `Unknown tool ${name}` }], is_error: true, text: `Unknown tool ${name}` };
     try {

@@ -1,7 +1,7 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import { settings } from "../../config.js";
 import { modelCalls, modelTokens } from "../../observability/metrics.js";
-import { withSpan } from "../../observability/tracing.js";
+import { setSpanAttributes, withSpan } from "../../observability/tracing.js";
 import { AnthropicProvider } from "./anthropic.js";
 import { AzureOpenAIProvider } from "./azure-openai.js";
 import { FAKE_PREFIX, FakeProvider } from "./fake.js";
@@ -69,7 +69,18 @@ export function instrumented<T extends ModelProvider>(provider: T): T {
   const stream = provider.stream.bind(provider);
   provider.stream = async (turn) => {
     try {
-      const response = await withSpan(`model ${provider.id}`, { "model.provider": provider.id, "model.name": turn.model }, () => stream(turn));
+      const response = await withSpan(`model ${provider.id}`, {
+        "model.provider": provider.id, "model.name": turn.model,
+        "langsmith.span.kind": "llm", "gen_ai.system": provider.id, "gen_ai.request.model": turn.model,
+      }, async () => {
+        const result = await stream(turn);
+        setSpanAttributes({
+          "gen_ai.usage.input_tokens": result.usage.input_tokens,
+          "gen_ai.usage.output_tokens": result.usage.output_tokens,
+          "gen_ai.usage.total_tokens": result.usage.input_tokens + result.usage.output_tokens,
+        });
+        return result;
+      });
       modelCalls.inc({ provider: provider.id, outcome: "ok" });
       modelTokens.inc({ provider: provider.id, direction: "input" }, response.usage.input_tokens);
       modelTokens.inc({ provider: provider.id, direction: "output" }, response.usage.output_tokens);

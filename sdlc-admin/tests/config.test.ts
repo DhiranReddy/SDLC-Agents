@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { secretsToEnv, unfilledSecrets } from "../src/config.js";
+import { loadSettings, secretsToEnv, unfilledSecrets } from "../src/config.js";
 
 test("database section builds an encoded DATABASE_URL", () => {
   const env = secretsToEnv({
@@ -26,4 +26,16 @@ test("only placeholders in required sections block startup", () => {
     ["database.user", "database.password", "security.jwt_secret"],
   );
   assert.deepEqual(unfilledSecrets({ database: { user: "postgres", password: "secret" }, github_oauth: { client_id: "<id>" } }), []);
+});
+
+test("LangSmith is opt-in and accepts YAML booleans without enabling placeholder credentials", () => {
+  const config = loadSettings(secretsToEnv({
+    langsmith: { tracing: false, api_key: "<langsmith-api-key>", agent_id: "sdlc-agent", agent_environment: "local" },
+  }));
+  assert.equal(config.LANGSMITH_TRACING, false);
+  assert.equal(config.LANGSMITH_API_KEY, undefined);
+  assert.equal(loadSettings({}).LANGSMITH_TRACING, false);
+  assert.equal(loadSettings({ LANGSMITH_TRACING: "true" }).LANGSMITH_TRACING, true);
+  assert.throws(() => loadSettings({ LANGSMITH_TRACING: "yes" }), /LANGSMITH_TRACING/);
+  assert.throws(() => loadSettings({ LANGSMITH_AGENT_ID: "Invalid agent!" }), /LANGSMITH_AGENT_ID/);
 });
