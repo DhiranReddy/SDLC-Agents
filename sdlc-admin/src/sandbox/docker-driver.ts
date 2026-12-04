@@ -60,7 +60,7 @@ export class DockerDriver implements SandboxDriver {
           Target: value.workdir,
           TmpfsOptions: { SizeBytes: value.disk_mb * 1024 * 1024, Mode: 0o1777 },
         }],
-        Tmpfs: { "/tmp": "rw,size=512m,uid=1000,gid=1000" },
+        Tmpfs: { "/tmp": "rw,exec,size=512m,uid=1000,gid=1000" },
         Memory: value.memory_mb * 1024 * 1024,
         NanoCpus: Math.floor(value.cpu_limit * 1_000_000_000),
         PidsLimit: value.pids_limit,

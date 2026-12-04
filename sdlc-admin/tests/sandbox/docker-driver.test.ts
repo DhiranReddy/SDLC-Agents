@@ -33,7 +33,7 @@ test("create mounts a writable bounded workdir while keeping the root filesystem
     Target: "/workspace",
     TmpfsOptions: { SizeBytes: 64 * 1024 * 1024, Mode: 0o1777 },
   }]);
-  assert.deepEqual(captured?.HostConfig?.Tmpfs, { "/tmp": "rw,size=512m,uid=1000,gid=1000" });
+  assert.deepEqual(captured?.HostConfig?.Tmpfs, { "/tmp": "rw,exec,size=512m,uid=1000,gid=1000" });
 });
 
 test("putDirectory writes file sizes into the Docker TAR archive", async (t) => {
