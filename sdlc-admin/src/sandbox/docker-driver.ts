@@ -54,10 +54,13 @@ export class DockerDriver implements SandboxDriver {
         Privileged: false,
         CapDrop: ["ALL"],
         SecurityOpt: ["no-new-privileges:true"],
-        Tmpfs: {
-          [value.workdir]: `rw,size=${value.disk_mb}m,uid=1000,gid=1000`,
-          "/tmp": "rw,size=512m,uid=1000,gid=1000",
-        },
+        Mounts: [{
+          Type: "tmpfs",
+          Source: "",
+          Target: value.workdir,
+          TmpfsOptions: { SizeBytes: value.disk_mb * 1024 * 1024, Mode: 0o1777 },
+        }],
+        Tmpfs: { "/tmp": "rw,size=512m,uid=1000,gid=1000" },
         Memory: value.memory_mb * 1024 * 1024,
         NanoCpus: Math.floor(value.cpu_limit * 1_000_000_000),
         PidsLimit: value.pids_limit,

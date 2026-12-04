@@ -4,9 +4,37 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { Readable } from "node:stream";
+import Docker from "dockerode";
 import { extract } from "tar-stream";
 import { DockerDriver } from "../../src/sandbox/docker-driver.js";
 import type { SandboxHandle } from "../../src/sandbox/base.js";
+
+test("create mounts a writable bounded workdir while keeping the root filesystem read-only", async () => {
+  let captured: Docker.ContainerCreateOptions | undefined;
+  const container = {
+    id: "test-container",
+    start: async () => {},
+  } as unknown as Docker.Container;
+  const docker = {
+    getImage: () => ({ inspect: async () => ({}) }),
+    createContainer: (options: Docker.ContainerCreateOptions, callback: (error: Error | null, created?: Docker.Container) => void) => {
+      captured = options;
+      callback(null, container);
+    },
+  } as unknown as Docker;
+  const driver = new DockerDriver(docker);
+
+  await driver.create({ image: "node:22-bookworm", workdir: "/workspace", disk_mb: 64 });
+
+  assert.equal(captured?.HostConfig?.ReadonlyRootfs, true);
+  assert.deepEqual(captured?.HostConfig?.Mounts, [{
+    Type: "tmpfs",
+    Source: "",
+    Target: "/workspace",
+    TmpfsOptions: { SizeBytes: 64 * 1024 * 1024, Mode: 0o1777 },
+  }]);
+  assert.deepEqual(captured?.HostConfig?.Tmpfs, { "/tmp": "rw,size=512m,uid=1000,gid=1000" });
+});
 
 test("putDirectory writes file sizes into the Docker TAR archive", async (t) => {
   const root = await mkdtemp(path.join(tmpdir(), "sdlc-docker-driver-"));
