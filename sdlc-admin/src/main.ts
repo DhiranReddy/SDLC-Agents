@@ -36,6 +36,7 @@ import { deliveryRoutes } from "./routes/delivery.js";
 import { mcpRoutes } from "./routes/mcp.js";
 import { mcpServerRoutes } from "./routes/mcp-servers.js";
 import { notificationRoutes } from "./routes/notifications.js";
+import { notificationConnectionRoutes } from "./routes/notification-connections.js";
 import { projectRoutes } from "./routes/projects.js";
 import { productionRoutes } from "./routes/production.js";
 import { qualityRoutes } from "./routes/quality.js";
@@ -146,6 +147,7 @@ export function buildApp(options: { logger?: FastifyBaseLogger } = {}) {
   app.register(qualityRoutes);
   app.register(monitoringRoutes);
   app.register(notificationRoutes);
+  app.register(notificationConnectionRoutes);
   app.register(webhookRoutes);
   app.register(ticketAutomationRoutes);
   app.register(mcpRoutes);

@@ -5,7 +5,10 @@ const privatePayload = /^(?:body|payload|prompt|messages|content|patch|diff|outp
 
 export function safeUrl(value: string): string {
   const clean = value.split(/[?#]/, 1)[0];
-  return clean.replace(/([a-z][a-z0-9+.-]*:\/\/)[^/\s@]+@/gi, `$1${hidden}@`).replace(/(\/(?:invites|reset-password|verify-email)\/)[^/\s]+/gi, `$1${hidden}`);
+  return clean.replace(/([a-z][a-z0-9+.-]*:\/\/)[^/\s@]+@/gi, `$1${hidden}@`)
+    .replace(/(https:\/\/api\.telegram\.org\/bot)[^/\s]+/gi, `$1${hidden}`)
+    .replace(/(https:\/\/hooks\.slack\.com\/services\/)[^\s]+/gi, `$1${hidden}`)
+    .replace(/(\/(?:invites|reset-password|verify-email)\/)[^/\s]+/gi, `$1${hidden}`);
 }
 
 export function safeLogText(value: string, limit = 8000): string {

@@ -14,6 +14,7 @@ import {
   notificationPreferences,
   testChannel,
   updateNotificationPreferences,
+  updateChannel,
   unreadInboxCount,
 } from "../notifications/service.js";
 import { bearer, errorResponse } from "./auth.js";
@@ -27,6 +28,10 @@ const channelOut = z.object({
   events: z.array(z.string()),
   is_enabled: z.boolean(),
   created_at: z.string(),
+  connection_method: z.enum(["manual", "slack_oauth", "telegram_pairing"]),
+  destination: z.string().nullable(),
+  last_tested_at: z.string().nullable(),
+  last_error: z.string().nullable(),
 });
 const channelParams = z.object({ channel_id: z.string().uuid() });
 
@@ -141,4 +146,18 @@ export async function notificationRoutes(fastify: FastifyInstance): Promise<void
     await deleteChannel(currentUser(request), request.params.channel_id);
     return reply.code(204).send(null);
   });
+
+  app.patch("/notification-channels/:channel_id", {
+    preHandler: requireRole(adminRoles),
+    schema: {
+      tags: [TAG], summary: "Update destination preferences", security: bearer, params: channelParams,
+      body: z.object({
+        name: z.string().trim().min(1).max(200),
+        project_id: z.string().uuid().nullable(),
+        events: z.array(z.enum(notificationEvents)).min(1),
+        is_enabled: z.boolean(),
+      }),
+      response: { 200: channelOut, 404: errorResponse },
+    },
+  }, async (request) => updateChannel(currentUser(request), request.params.channel_id, request.body));
 }

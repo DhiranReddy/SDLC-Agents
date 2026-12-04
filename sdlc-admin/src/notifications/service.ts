@@ -1,7 +1,7 @@
 import { audit } from "../audit.js";
 import { settings } from "../config.js";
 import { inTransaction, pool, type Queryable } from "../db.js";
-import { notFound } from "../errors.js";
+import { badRequest, notFound } from "../errors.js";
 import { enqueueJob, registerJobHandler } from "../jobs/queue.js";
 import { mailProvider } from "../mail/mailer.js";
 import type { AuthenticatedUser } from "../models.js";
@@ -26,33 +26,65 @@ interface ChannelRow {
   events: string[];
   is_enabled: boolean;
   created_at: Date;
+  connection_method: "manual" | "slack_oauth" | "telegram_pairing";
+  destination: string | null;
+  last_tested_at: Date | null;
+  last_error: string | null;
 }
+
+const channelColumns = "id, project_id, kind, name, events, is_enabled, created_at, connection_method, destination, last_tested_at, last_error";
 
 function channelOut(row: ChannelRow) {
-  return { ...row, created_at: row.created_at.toISOString() };
+  return { ...row, created_at: row.created_at.toISOString(), last_tested_at: row.last_tested_at?.toISOString() ?? null };
 }
 
-export async function createChannel(user: AuthenticatedUser, input: ChannelInput) {
+export async function createChannel(
+  user: AuthenticatedUser,
+  input: ChannelInput,
+  db: Queryable = pool,
+  connection: { method: ChannelRow["connection_method"]; destination: string } | null = null,
+) {
+  if (input.kind === "telegram" && connection?.method !== "telegram_pairing") {
+    throw badRequest("Use Connect Telegram and confirm the paired private chat before enabling notifications.");
+  }
   if (input.project_id) {
-    const project = await pool.query("SELECT 1 FROM projects WHERE id = $1 AND org_id = $2", [input.project_id, user.org_id]);
+    const project = await db.query("SELECT 1 FROM projects WHERE id = $1 AND org_id = $2", [input.project_id, user.org_id]);
     if (!project.rowCount) throw notFound("Project not found");
   }
   const target = validateTarget(input.kind, input.target);
-  const result = await pool.query<ChannelRow>(
-    `INSERT INTO notification_channels (org_id, project_id, kind, name, target_ciphertext, events)
-     VALUES ($1, $2, $3, $4, $5, $6) RETURNING id, project_id, kind, name, events, is_enabled, created_at`,
-    [user.org_id, input.project_id ?? null, input.kind, input.name.trim(), encryptSecret(target), [...new Set(input.events)]],
+  const result = await db.query<ChannelRow>(
+    `INSERT INTO notification_channels (org_id, project_id, kind, name, target_ciphertext, events, connection_method, destination)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING ${channelColumns}`,
+    [user.org_id, input.project_id ?? null, input.kind, input.name.trim(), encryptSecret(target), [...new Set(input.events)],
+      connection?.method ?? "manual", connection?.destination.slice(0, 200) ?? null],
   );
-  await audit(user.org_id, user.email, "notification_channel.create", { channel_id: result.rows[0].id, kind: input.kind });
+  await audit(user.org_id, user.email, "notification_channel.create", { channel_id: result.rows[0].id, kind: input.kind }, db);
   return channelOut(result.rows[0]);
 }
 
 export async function listChannels(orgId: string) {
   const result = await pool.query<ChannelRow>(
-    "SELECT id, project_id, kind, name, events, is_enabled, created_at FROM notification_channels WHERE org_id = $1 ORDER BY created_at",
+    `SELECT ${channelColumns} FROM notification_channels WHERE org_id = $1 ORDER BY created_at`,
     [orgId],
   );
   return result.rows.map(channelOut);
+}
+
+export async function updateChannel(user: AuthenticatedUser, channelId: string, input: {
+  name: string; project_id: string | null; events: NotificationEvent[]; is_enabled: boolean;
+}) {
+  if (input.project_id) {
+    const project = await pool.query("SELECT 1 FROM projects WHERE id = $1 AND org_id = $2", [input.project_id, user.org_id]);
+    if (!project.rowCount) throw notFound("Project not found");
+  }
+  const result = await pool.query<ChannelRow>(
+    `UPDATE notification_channels SET name = $3, project_id = $4, events = $5, is_enabled = $6
+     WHERE id = $1 AND org_id = $2 RETURNING ${channelColumns}`,
+    [channelId, user.org_id, input.name.trim(), input.project_id, [...new Set(input.events)], input.is_enabled],
+  );
+  if (!result.rows[0]) throw notFound("Notification channel not found");
+  await audit(user.org_id, user.email, "notification_channel.update", { channel_id: channelId });
+  return channelOut(result.rows[0]);
 }
 
 export async function deleteChannel(user: AuthenticatedUser, channelId: string) {
@@ -69,7 +101,8 @@ export async function testChannel(user: AuthenticatedUser, channelId: string) {
   );
   const row = result.rows[0];
   if (!row) throw notFound("Notification channel not found");
-  await deliver(row.kind, decryptSecret(row.target_ciphertext), buildMessage({
+  try {
+    await deliver(row.kind, decryptSecret(row.target_ciphertext), buildMessage({
     event: "fix_ready",
     project: "Sample project",
     ticket_id: "BUG-7325",
@@ -86,7 +119,12 @@ export async function testChannel(user: AuthenticatedUser, channelId: string) {
     acceptance_criteria: ["After resetting the password, the login button is enabled."],
     pr_url: null,
     run_url: settings.APP_FRONTEND_URL,
-  }));
+    }));
+  } catch (error) {
+    await pool.query("UPDATE notification_channels SET last_error = 'Test delivery failed. Check the destination or reconnect, then send another test.' WHERE id = $1 AND org_id = $2", [channelId, user.org_id]);
+    throw error;
+  }
+  await pool.query("UPDATE notification_channels SET last_tested_at = now(), last_error = NULL WHERE id = $1 AND org_id = $2", [channelId, user.org_id]);
   return { sent: true };
 }
 
@@ -325,8 +363,10 @@ registerJobHandler("notify", {
     if (!row) return;
     await deliver(row.kind, decryptSecret(row.target_ciphertext), buildMessage(payload.data as RunNotificationData));
     await pool.query("UPDATE notifications SET status = 'sent', sent_at = now(), error = NULL WHERE id = $1", [payload.notification_id]);
+    await pool.query("UPDATE notification_channels SET last_error = NULL WHERE id = $1", [payload.channel_id]);
   },
   onAbandoned: async (payload, error) => {
     await pool.query("UPDATE notifications SET status = 'failed', error = $2 WHERE id = $1", [payload.notification_id, error.slice(0, 2000)]);
+    await pool.query("UPDATE notification_channels SET last_error = 'Delivery failed after retries. Check the destination or reconnect, then send a test.' WHERE id = $1", [payload.channel_id]);
   },
 });

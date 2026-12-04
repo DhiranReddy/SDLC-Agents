@@ -46,6 +46,7 @@ export async function purgeExpiredData(policy: RetentionPolicy = retentionFromSe
     "DELETE FROM auth_sessions WHERE expires_at < now() OR absolute_expires_at < now() OR revoked_at < now() - interval '7 days'",
   );
   purged.oauth_states = await deleteAll("DELETE FROM oauth_states WHERE expires_at < now()");
+  purged.notification_connection_requests = await deleteAll("DELETE FROM notification_connection_requests WHERE expires_at < now()");
   purged.rate_limits = await deleteAll("DELETE FROM rate_limits WHERE reset_at < now()");
   const unsent = await pool.query<{ storage_key: string | null }>(
     "DELETE FROM chat_attachments WHERE message_id IS NULL AND created_at < now() - make_interval(secs => $1) RETURNING storage_key",

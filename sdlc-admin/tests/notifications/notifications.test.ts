@@ -3,20 +3,63 @@ import test from "node:test";
 import { createHmac } from "node:crypto";
 import { verifyBasicSecret, verifyGitHubSignature } from "../../src/webhooks/service.js";
 import { buildMessage, toHtml } from "../../src/notifications/message.js";
-import { validateTarget } from "../../src/notifications/senders.js";
+import { deliver, validateTarget } from "../../src/notifications/senders.js";
+import { safeLogText, safeUrl } from "../../src/observability/redact.js";
+import { settings } from "../../src/config.js";
 
 test("channel targets must be the provider's own webhook host or valid email addresses", () => {
   assert.equal(validateTarget("slack", "https://hooks.slack.com/services/T/B/x"), "https://hooks.slack.com/services/T/B/x");
   assert.ok(validateTarget("teams", "https://prod-01.westus.logic.azure.com/workflows/abc"));
   assert.equal(validateTarget("gmail", "A@x.com; b@y.org"), "a@x.com,b@y.org");
+  assert.equal(validateTarget("telegram", "123456789"), "123456789");
   for (const [kind, target] of [
     ["slack", "https://evil.example.com/hook"],
     ["slack", "http://hooks.slack.com/services/x"],
+    ["slack", "https://user:password@hooks.slack.com/services/x"],
+    ["slack", "https://hooks.slack.com:8443/services/x"],
     ["teams", "https://169.254.169.254/latest"],
     ["outlook", "not-an-email"],
+    ["telegram", "-123456789"],
+    ["telegram", "@somebody"],
   ] as const) {
     assert.throws(() => validateTarget(kind, target), Error, `${kind} ${target}`);
   }
+});
+
+test("notification credentials in provider URL paths are redacted from logs and error text", () => {
+  const urls = ["https://api.telegram.org/bot12345:very-secret/sendMessage", "https://hooks.slack.com/services/team/bot/very-secret"];
+  for (const url of urls) {
+    assert.ok(!safeUrl(url).includes("very-secret"));
+    assert.ok(!safeLogText(`Provider rejected ${url}?token=also-secret`).includes("very-secret"));
+    assert.ok(!safeLogText(`Provider rejected ${url}?token=also-secret`).includes("also-secret"));
+  }
+});
+
+test("Telegram delivery is plain text, bounded, and rejects API errors even with HTTP 200", async () => {
+  const original = settings.TELEGRAM_BOT_TOKEN;
+  settings.TELEGRAM_BOT_TOKEN = "12345:test-token";
+  try {
+    const message = { subject: "A test", lines: ["<literal> " + "x".repeat(5000)], sections: [], links: [] };
+    let payload: Record<string, unknown> | undefined;
+    await deliver("telegram", "123456789", message, async (_url, init) => {
+      payload = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return Response.json({ ok: true, result: { message_id: 1 } });
+    });
+    assert.equal(payload?.chat_id, "123456789");
+    assert.equal(typeof payload?.text, "string");
+    assert.ok(String(payload?.text).length <= 4096);
+    assert.match(String(payload?.text), /<literal>/);
+    assert.equal(payload?.parse_mode, undefined);
+    await deliver("telegram", "123456789", { ...message, lines: ["x".repeat(3991) + "\uD83D\uDE80"] }, async (_url, init) => {
+      const body = JSON.parse(String(init?.body)) as { text: string };
+      assert.equal(body.text.length, 3999);
+      assert.ok(!/[\uD800-\uDBFF]$/.test(body.text));
+      return Response.json({ ok: true, result: { message_id: 2 } });
+    });
+    await assert.rejects(deliver("telegram", "123456789", message, async () => Response.json({
+      ok: false, error_code: 403, description: "bot was blocked",
+    })), /Telegram rejected sendMessage \(403\)/);
+  } finally { settings.TELEGRAM_BOT_TOKEN = original; }
 });
 
 test("fix-ready notifications carry branch, checks, test steps and acceptance criteria, HTML-escaped", () => {

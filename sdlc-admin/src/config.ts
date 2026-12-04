@@ -215,6 +215,10 @@ const settingsSchema = z.object({
   // Email the user who started a fix run about every stage of it (started, needs input, pushed, failed, PR raised,
   // merged, closed), from the app's mailbox (MAIL_PROVIDER / outlook / gmail), in addition to the configured channels.
   NOTIFICATIONS_EMAIL_REQUESTER: z.preprocess((value) => value === undefined ? undefined : String(value) === "true", z.boolean()).default(true),
+  SLACK_CLIENT_ID: z.string().optional(),
+  SLACK_CLIENT_SECRET: z.string().optional(),
+  TELEGRAM_BOT_TOKEN: z.string().regex(/^\d+:[A-Za-z0-9_-]+$/).optional(),
+  TELEGRAM_WEBHOOK_SECRET: z.string().regex(/^[A-Za-z0-9_-]{16,256}$/).optional(),
 
   // Shared secrets configured on repository webhooks (GitHub) and service hooks (Azure DevOps).
   WEBHOOKS_GITHUB_SECRET: z.string().optional(),

@@ -35,7 +35,7 @@ In one line: **REST + SSE API → chat agent with platform tools → background 
 | `src/agent/`                                          | Agent loop, model providers, MCP toolbox, `servers/platform.ts` (20 tools) and `servers/fix.ts` (14 tools)            |
 | `src/runs/`                                           | Fix run service, pipeline, workspace (host clone + sandbox), events, guardrails                                       |
 | `src/sandbox/`                                        | `SandboxDriver` interface, Docker driver, Fly Machines stub                                                           |
-| `src/notifications/`, `src/mail/`                     | Slack / Teams / Outlook / Gmail senders and transactional mail                                                        |
+| `src/notifications/`, `src/mail/`                     | Slack / Teams / Telegram / Outlook / Gmail senders, connection flows and transactional mail                           |
 | `src/jobs/`, `src/maintenance/`, `src/observability/` | Queue, recovery, retention sweeps, safe structured logging, Prometheus metrics and optional OTLP tracing             |
 | `migrations/`                                         | Numbered schema migrations, including lifecycle release and health evidence                                           |
 | `tests/`                                              | node:test suites mirroring `src/`                                                                                     |
@@ -356,7 +356,9 @@ Evidence writes are scoped to a project in the current team and follow the proje
 
 | Method & path                                                                                           | Who                        | Purpose                                                               |
 | ------------------------------------------------------------------------------------------------------- | -------------------------- | --------------------------------------------------------------------- |
-| `GET` · `POST /notification-channels`, `POST /notification-channels/:id/test`, `DELETE …/:id`           | Super admin (list: member) | Slack, Teams, Outlook and Gmail channels per team or project          |
+| `GET` · `POST /notification-channels`, `PATCH …/:id`, `POST …/:id/test`, `DELETE …/:id`                  | Super admin (list: member) | Slack, Teams, Telegram and email destinations; event/scope preferences |
+| `GET /notification-connections/status`, `POST …/:provider/start`                                      | Super admin               | Slack OAuth / Telegram pairing availability and one-time links       |
+| `GET …/telegram/:id`, `POST …/telegram/:id/confirm`, `DELETE …/telegram/:id`                           | Initiating Super admin    | Check, explicitly confirm, or cancel private-chat pairing             |
 | `GET /notifications/inbox`, `PATCH /notifications/inbox/:id/read`, `POST /notifications/inbox/read-all` | Member                     | List and mark the current user's in-app run notifications             |
 | `GET` · `PUT /notifications/preferences`                                                                | Member                     | Read and update per-event in-app notification preferences             |
 | `GET /usage/summary` · `PUT /usage/budget`                                                              | Member / Super admin       | Token usage and cost estimate; monthly token budget                   |
@@ -517,6 +519,44 @@ Rules: the URL must be **https** (plain `http` only for `localhost` in developme
 | `failed` / `cancelled`            | With a clear reason in the run log and chat; a later run for the same ticket reuses a saved, checked fix                                                                                |
 
 Notifications (`fix_started`, `input_needed`, `fix_prepared`, `fix_ready`, `fix_failed`, `pr_raised`, `pr_merged`, `pr_closed`) are written to the requester's in-app inbox unless that event is disabled, and go to subscribed channels and, by email, to the person who started the run.
+
+#### Connecting notification destinations
+
+The Integrations page provides Slack, Teams and Telegram connection cards, plus the existing Outlook/Gmail recipients.
+Super admins can select projects and events, pause destinations, send a test, manage preferences and disconnect.
+Stored credentials are encrypted and never returned to the browser. Cards distinguish saved connections from tests:
+new destinations say **Not tested yet**; failed tests or exhausted delivery retries show **Needs attention**.
+Disconnecting deletes the local destination, not the provider app/workflow/bot.
+
+- **Slack:** create a Slack app with the `incoming-webhook` bot scope and enable Incoming Webhooks.
+  Register `<app.public_url>/notification-connections/slack/callback` as its OAuth redirect URL.
+  Configure `slack.client_id` and `slack.client_secret` in the ignored YAML configuration (or
+  `SLACK_CLIENT_ID` / `SLACK_CLIENT_SECRET` in a secret store), then restart the API.
+  **Connect Slack** authorizes the workspace/channel selection with only `incoming-webhook`.
+  The returned webhook is encrypted; unused OAuth access tokens are not stored.
+  Pasting an existing Slack incoming-webhook URL remains available without OAuth app configuration.
+- **Teams:** use Workflows with **When a Teams webhook request is received**, choose **Anyone** as the trigger's
+  authentication mode, select the channel and save, then paste its HTTP POST URL. The URL is a credential: keep it private.
+  Add a workflow co-owner to avoid orphaning it. Use [Workflows setup](https://learn.microsoft.com/en-us/microsoftteams/platform/webhooks-and-connectors/how-to/add-incoming-webhook),
+  not the retired Office 365 connectors. No Microsoft OAuth app is needed for this notification-only flow.
+- **Telegram:** create a dedicated bot through BotFather. Configure `telegram.bot_token` and
+  `telegram.webhook_secret` (16-256 random ASCII letters/digits/underscores/hyphens), or the matching uppercase
+  environment variables. Restart the API. No bot token is requested from end users.
+  Starting a connection calls `getMe` and `setWebhook`, registering
+  `<app.public_url>/notification-connections/telegram/webhook` with the secret header and message-only updates.
+  **Do not reuse a bot whose webhook belongs to another application:** registering replaces that bot's webhook.
+  Open the generated bot link, press Start, return to the dialog and explicitly confirm the displayed private chat.
+  Groups/channels and chat-based agent commands are not supported. Closing the dialog cancels its pending link;
+  abandoned links expire after ten minutes.
+
+Slack OAuth and Telegram require `app.public_url` / `APP_PUBLIC_URL` to be a reachable public HTTPS API origin;
+use an HTTPS tunnel for local development. `app.frontend_url` determines the fixed Slack return destination.
+State/pairing tokens are hashed, single-use, session/team-bound and expire after ten minutes.
+Completion rechecks the initiating user's current admin membership, session and active team.
+Telegram webhook requests must supply the configured `X-Telegram-Bot-Api-Secret-Token`.
+The shared bot's outbound token must also be available to workers. Provider URL credentials are redacted from logs.
+Until these operator settings exist, the UI explains unavailable connection methods rather than claiming they work.
+Validate real delivery with **Send test** after provisioning; automated tests use fake providers only.
 
 `POST /runs/:id/retry` accepts `{ "approved": true, "instructions": "..." }` for failed, cancelled or awaiting-input runs. It creates a new run with the original model and request requirements; ticket work is fetched again. Omit instructions to retain prior guidance, or pass an empty string to clear it. Awaiting-input runs require a nonempty answer. Retries enforce current project permissions, budget, daily limits and one-active-run rules, and are audited with the source run ID. They never inherit an existing-PR write approval or another user's private chat. The `retry_fix` MCP tool appends its extra instructions to the original guidance and retains the current chat.
 

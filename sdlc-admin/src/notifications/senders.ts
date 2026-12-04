@@ -2,14 +2,19 @@ import { settings } from "../config.js";
 import { badRequest, notConfigured } from "../errors.js";
 import { requestJson, send, type FetchLike } from "../http.js";
 import { toHtml, toText, type NotificationMessage } from "./message.js";
+import { sendTelegram } from "./telegram.js";
 
-export const channelKinds = ["slack", "teams", "outlook", "gmail"] as const;
+export const channelKinds = ["slack", "teams", "telegram", "outlook", "gmail"] as const;
 export type ChannelKind = (typeof channelKinds)[number];
 
 const teamsHosts = [".webhook.office.com", ".logic.azure.com", ".powerplatform.com", ".powerautomate.com"];
 
 /** Validates a channel target: an https webhook on the provider's own domain, or a list of email addresses. */
 export function validateTarget(kind: ChannelKind, target: string): string {
+  if (kind === "telegram") {
+    if (!/^[1-9]\d{0,15}$/.test(target.trim())) throw badRequest("Connect a private Telegram chat using the bot pairing flow.");
+    return target.trim();
+  }
   if (kind === "outlook" || kind === "gmail") {
     const emails = target.split(/[;,\s]+/).map((item) => item.trim().toLowerCase()).filter(Boolean);
     if (!emails.length || emails.length > 50 || emails.some((email) => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email))) {
@@ -25,7 +30,7 @@ export function validateTarget(kind: ChannelKind, target: string): string {
   }
   const host = url.hostname.toLowerCase();
   const allowed = kind === "slack" ? host === "hooks.slack.com" : teamsHosts.some((suffix) => host.endsWith(suffix));
-  if (url.protocol !== "https:" || !allowed) {
+  if (url.protocol !== "https:" || !allowed || url.username || url.password || (url.port && url.port !== "443")) {
     throw badRequest(kind === "slack"
       ? "Slack target must be an https://hooks.slack.com/... incoming webhook URL"
       : "Teams target must be a Teams Workflows (Power Automate) webhook URL");
@@ -132,6 +137,7 @@ async function sendGmail(recipients: string[], message: NotificationMessage, fet
 export async function deliver(kind: ChannelKind, target: string, message: NotificationMessage, fetchImpl?: FetchLike): Promise<void> {
   if (kind === "slack") return sendSlack(target, message, fetchImpl);
   if (kind === "teams") return sendTeams(target, message, fetchImpl);
+  if (kind === "telegram") return sendTelegram(validateTarget(kind, target), message, fetchImpl);
   const recipients = target.split(",").filter(Boolean);
   if (kind === "outlook") return sendOutlook(recipients, message, fetchImpl);
   return sendGmail(recipients, message, fetchImpl);
