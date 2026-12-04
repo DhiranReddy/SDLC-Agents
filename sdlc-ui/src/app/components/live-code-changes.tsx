@@ -17,6 +17,7 @@ const isDiffFile = (value: unknown): value is DiffFile => record(value) && typeo
 
 interface LiveEdit {
   key: string;
+  runId: string;
   path: string;
   operation: string;
   event: ChatProgress;
@@ -26,26 +27,28 @@ interface LiveEdit {
   unavailable: string | null;
 }
 
-function liveEdit(event: ChatProgress): LiveEdit | null {
+function liveEdit(event: ChatProgress, fallbackRunId?: string): LiveEdit | null {
   const data = event.data;
   if (event.step !== "file_change" || !record(data) || typeof data.path !== "string") return null;
+  const hasEventRunId = typeof event.run_id === "string" && event.run_id.length > 0;
+  const runId = hasEventRunId ? event.run_id : fallbackRunId ?? "unknown";
   const diff = record(data.diff) ? data.diff : null;
   const files = diff && Array.isArray(diff.files) && diff.files.every(isDiffFile) ? diff.files : null;
   return {
-    key: `${event.run_id}:${data.path}`, path: data.path,
+    key: `${hasEventRunId || fallbackRunId ? runId : `event-${event.id}`}:${data.path}`, runId, path: data.path,
     operation: typeof data.operation === "string" ? data.operation : "changed",
     event, file: files?.[0] ?? null, captured: files !== null, truncated: diff?.truncated === true,
     unavailable: typeof data.diff_unavailable === "string" ? data.diff_unavailable : null,
   };
 }
 
-export function LiveCodeChanges({ events }: { events: ChatProgress[] }) {
+export function LiveCodeChanges({ fallbackRunId, events }: { fallbackRunId?: string; events: ChatProgress[] }) {
   const selectId = useId();
   const [following, setFollowing] = useState(true);
   const [selected, setSelected] = useState("");
   const latest = new Map<string, LiveEdit>();
   for (const event of events) {
-    const edit = liveEdit(event);
+    const edit = liveEdit(event, fallbackRunId);
     if (edit) { latest.delete(edit.key); latest.set(edit.key, edit); }
   }
   const edits = [...latest.values()].slice(-20);
@@ -67,7 +70,7 @@ export function LiveCodeChanges({ events }: { events: ChatProgress[] }) {
           setSelected(event.target.value);
           setFollowing(false);
         }} className="h-8 min-w-0 flex-1 rounded-md border bg-background px-2 font-mono text-xs" title={current.path}>
-          {edits.map((edit) => <option key={edit.key} value={edit.key}>{edit.path} · run {edit.event.run_id.slice(0, 8)}</option>)}
+          {edits.map((edit) => <option key={edit.key} value={edit.key}>{edit.path} · run {edit.runId.slice(0, 8)}</option>)}
         </select>
         <Badge variant="outline">{current.operation}</Badge>
         <time dateTime={current.event.created_at} className="text-xs text-muted-foreground">{new Date(current.event.created_at).toLocaleTimeString()}</time>
