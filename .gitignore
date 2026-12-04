@@ -18,6 +18,7 @@ config/
 !.github/**/*.yml
 !.github/**/*.yaml
 !infra/sdlc-delivery.example.yml
+!sdlc-admin/render.yaml
 
 # Keys, certificates and keystores
 *.pem

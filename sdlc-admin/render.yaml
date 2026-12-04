@@ -1,0 +1,104 @@
+# Render: New > Blueprint > DhiranReddy/SDLC-Agents > main.
+# Blueprint file path: sdlc-admin/render.yaml. Build/start run from the repository root.
+# Reuses the existing Singapore database; does not create a database or deploy the frontend.
+# Supply prompted credentials from the private sdlc-admin/.env (never commit that file).
+# Set APP_FRONTEND_URL and CORS_ORIGINS to the real frontend's HTTPS origin.
+# Register OAuth callbacks against the API's actual public URL before signing in.
+# Review paid service/disk costs before deploying. One disk-backed instance has deploy downtime.
+# No Docker daemon on Render: edit-only fixes are not build/test-verified; previews need Docker.
+# Existing API startup applies pending migrations. Restore old data first if it must be retained.
+services:
+  - type: web
+    name: sdlc-bugfixing-agent-api
+    runtime: node
+    region: singapore
+    plan: 1c-2g
+    branch: main
+    numInstances: 1
+    buildCommand: npm ci --workspace sdlc-admin --include-workspace-root --include=dev --no-audit --no-fund && npm run build --workspace sdlc-admin
+    startCommand: APP_PUBLIC_URL="${APP_PUBLIC_URL:-$RENDER_EXTERNAL_URL}" npm run start --workspace sdlc-admin
+    healthCheckPath: /health
+    autoDeployTrigger: commit
+    disk:
+      name: sdlc-agent-data
+      mountPath: /var/data
+      sizeGB: 10
+    envVars:
+      - key: NODE_VERSION
+        value: 24.20.0
+      - key: ENVIRONMENT
+        value: production
+      - key: LOG_LEVEL
+        value: info
+      - key: API_HOST
+        value: 0.0.0.0
+      - key: PORT
+        value: "8000"
+      - key: API_PORT
+        value: "8000"
+      - key: WORKER_ENABLED
+        value: "true"
+      - key: WORKER_CONCURRENCY
+        value: "1"
+      - key: WORKSPACE_DIR
+        value: /var/data/workspaces
+      - key: STORAGE_DRIVER
+        value: local
+      - key: STORAGE_LOCAL_DIR
+        value: /var/data/attachments
+      - key: SANDBOX_DRIVER
+        value: docker
+      - key: SANDBOX_FALLBACK
+        value: edit_only
+      - key: DEV_LOGIN_ENABLED
+        value: "false"
+      - key: SESSION_COOKIE_SAMESITE
+        value: none
+      - key: MAIL_PROVIDER
+        value: resend
+      - key: LANGSMITH_TRACING
+        value: "false"
+      - key: DATABASE_URL
+        sync: false
+      - key: SECURITY_ENCRYPTION_KEY
+        sync: false
+      - key: SECURITY_JWT_SECRET
+        sync: false
+      - key: APP_FRONTEND_URL
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: GITHUB_OAUTH_CLIENT_ID
+        sync: false
+      - key: GITHUB_OAUTH_CLIENT_SECRET
+        sync: false
+      - key: ATLASSIAN_OAUTH_CLIENT_ID
+        sync: false
+      - key: ATLASSIAN_OAUTH_CLIENT_SECRET
+        sync: false
+      - key: OPENAI_COMPATIBLE_NAME
+        sync: false
+      - key: OPENAI_COMPATIBLE_BASE_URL
+        sync: false
+      - key: OPENAI_COMPATIBLE_API_KEY
+        sync: false
+      - key: OPENAI_COMPATIBLE_MODELS
+        sync: false
+      - key: OPENAI_COMPATIBLE_TEMPERATURE
+        sync: false
+      - key: OPENAI_COMPATIBLE_TOP_P
+        sync: false
+      - key: OPENAI_COMPATIBLE_MAX_OUTPUT_TOKENS
+        sync: false
+      - key: AGENT_CHAT_MODEL
+        sync: false
+      - key: AGENT_FIX_MODEL
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: RESEND_FROM_EMAIL
+        sync: false
