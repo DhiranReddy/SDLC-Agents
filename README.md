@@ -419,6 +419,10 @@ and traces are uploaded when it fails) and a build-only job for each Docker imag
 `docker compose --profile app up -d --build` starts both next to the existing postgres/redis/minio services
 (the `api` service gets `DATABASE_URL` pointing at the compose postgres; override with `DOCKER_DATABASE_URL`).
 
+For Vercel CLI deployments, deploy from the repository root and set the project root to `sdlc-ui` so Next.js can
+trace the monorepo correctly. `.vercelignore` excludes local `.env*` files and `config/` from uploads; keep
+production secrets in the hosting provider's secret store.
+
 Deployment settings (environment variable, or `<section>.<key>` in `config.yaml`):
 
 | Setting | Purpose |
