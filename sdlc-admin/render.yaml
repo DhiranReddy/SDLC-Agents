@@ -1,12 +1,3 @@
-# Render: New > Blueprint > DhiranReddy/SDLC-Agents > main.
-# Blueprint file path: sdlc-admin/render.yaml. Build/start run from the repository root.
-# Reuses the existing Singapore database; does not create a database or deploy the frontend.
-# Supply prompted credentials from the private sdlc-admin/.env (never commit that file).
-# Set APP_FRONTEND_URL and CORS_ORIGINS to the real frontend's HTTPS origin.
-# Register OAuth callbacks against the API's actual public URL before signing in.
-# Review paid service/disk costs before deploying. One disk-backed instance has deploy downtime.
-# No Docker daemon on Render: edit-only fixes are not build/test-verified; previews need Docker.
-# Existing API startup applies pending migrations. Restore old data first if it must be retained.
 services:
   - type: web
     name: sdlc-bugfixing-agent-api
@@ -16,7 +7,7 @@ services:
     branch: main
     numInstances: 1
     buildCommand: npm ci --workspace sdlc-admin --include-workspace-root --include=dev --no-audit --no-fund && npm run build --workspace sdlc-admin
-    startCommand: APP_PUBLIC_URL="${APP_PUBLIC_URL:-$RENDER_EXTERNAL_URL}" npm run start --workspace sdlc-admin
+    startCommand: APP_FRONTEND_URL="$CORS_ORIGINS" APP_PUBLIC_URL="${APP_PUBLIC_URL:-$RENDER_EXTERNAL_URL}" npm run start --workspace sdlc-admin
     healthCheckPath: /health
     autoDeployTrigger: commit
     disk:
@@ -63,8 +54,6 @@ services:
       - key: SECURITY_ENCRYPTION_KEY
         sync: false
       - key: SECURITY_JWT_SECRET
-        sync: false
-      - key: APP_FRONTEND_URL
         sync: false
       - key: CORS_ORIGINS
         sync: false

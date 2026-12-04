@@ -164,6 +164,116 @@ The run detail page streams sandbox stdout/stderr over the existing run-event st
 | `usage.prices`                                                                  | —                                                                   | JSON USD per million tokens for cost estimates                                                                                                              |
 | `security.previous_encryption_keys`, `security.encryption_key_vault_secret_uri` | —                                                                   | Key rotation; load the key from Azure Key Vault                                                                                                             |
 
+## Production deployment on Render
+
+For Render backend deployments, connect `DhiranReddy/SDLC-Agents`, select branch `main`,
+and use the Blueprint file [`sdlc-admin/render.yaml`](render.yaml). Leave the service's
+Root Directory empty: the build and start commands run from the repository root so
+npm can resolve both workspace manifests. The Blueprint deploys the backend API and
+embedded worker only; the frontend is deployed separately.
+
+Keep credentials in the Git-ignored [`sdlc-admin/.env`](.env), then import them privately
+through Render's **Environment > Add from .env**, or supply the Blueprint's prompted
+values. The file contains credentials and required integration settings, not duplicated
+host, port or logging settings. Runtime settings belong in `render.yaml`. Never commit
+the private `.env` or [`config/config.yaml`](../config/config.yaml), and never put backend
+secrets in frontend `NEXT_PUBLIC_*` variables.
+
+Replace the `CORS_ORIGINS` placeholder with **one exact HTTPS frontend origin**, for
+example `https://app.example.com`, without a trailing slash, page path, wildcard or
+comma-separated list. The Blueprint start command uses that same value for
+`APP_FRONTEND_URL`, which the backend needs for sign-in redirects and email links.
+There is no separate frontend URL to maintain in the private `.env`. In production,
+no localhost origins are added to the configured allowlist. CORS controls browser
+access; API authentication and role checks still apply.
+
+Deployment settings (environment variable, or `<section>.<key>` in `config.yaml`;
+Render receives environment variables directly):
+
+| Setting | Purpose / location |
+| --- | --- |
+| `DATABASE_URL` | Private `.env` / Render secret; the existing Render PostgreSQL connection |
+| `SECURITY_ENCRYPTION_KEY`, `SECURITY_JWT_SECRET` | Private `.env` / Render secrets; preserve the encryption key when restoring stored credentials |
+| `CORS_ORIGINS` | Private `.env` / Render environment; the single allowed frontend HTTPS origin |
+| `APP_FRONTEND_URL` | Derived from `CORS_ORIGINS` by the Blueprint start command |
+| `APP_PUBLIC_URL` | Derived from `RENDER_EXTERNAL_URL`; set explicitly in Render only when using a custom public API domain |
+| `GOOGLE_*`, `GITHUB_OAUTH_*`, `ATLASSIAN_OAUTH_*` | Private `.env` / Render secrets; configured OAuth client IDs and secrets |
+| `OPENAI_COMPATIBLE_*`, `AGENT_CHAT_MODEL`, `AGENT_FIX_MODEL` | Private `.env` / Render environment; NVIDIA credentials, endpoint, models and model settings |
+| `RESEND_API_KEY`, `RESEND_FROM_EMAIL` | Private `.env` / Render environment; SMTP credentials and verified sender |
+| `ENVIRONMENT`, `DEV_LOGIN_ENABLED`, `SESSION_COOKIE_SAMESITE` | Blueprint sets `production`, `false`, and `none` for separate frontend/API sites |
+| `NODE_VERSION`, `LOG_LEVEL`, `API_HOST`, `API_PORT`, `PORT` | Blueprint runtime settings; do not duplicate them in the private `.env` |
+| `WORKER_ENABLED`, `WORKER_CONCURRENCY` | Blueprint runs the worker inside the API, with concurrency `1` |
+| `WORKSPACE_DIR`, `STORAGE_LOCAL_DIR` | Blueprint stores workspaces and attachments under the persistent `/var/data` disk |
+| `SANDBOX_DRIVER`, `SANDBOX_FALLBACK` | Blueprint uses Docker with `edit_only` fallback; Render has no Docker daemon |
+| `MAIL_PROVIDER`, `LANGSMITH_TRACING` | Blueprint selects Resend and disables optional tracing |
+
+For a manually created Node web service, use the same commands and runtime settings
+as the Blueprint, including its URL assignments:
+
+```sh
+# Build Command (repository root)
+npm ci --workspace sdlc-admin --include-workspace-root --include=dev --no-audit --no-fund && npm run build --workspace sdlc-admin
+
+# Start Command (repository root)
+APP_FRONTEND_URL="$CORS_ORIGINS" APP_PUBLIC_URL="${APP_PUBLIC_URL:-$RENDER_EXTERNAL_URL}" npm run start --workspace sdlc-admin
+```
+
+Use **Singapore**, one paid service instance and a **10 GB persistent disk mounted at
+`/var/data`**, as configured in the Blueprint. Review Render's service and disk costs
+before deployment. Disk-backed services have deployment downtime and cannot share
+their disk with another instance. Without persistent storage, attachments and local
+workspaces are lost on redeploy.
+
+### Render PostgreSQL
+
+Create the database with **New > PostgreSQL** if it does not already exist. Use an
+underscore-based database name such as `sdlc_bugfixing_agent`, not a hyphenated name,
+and choose the same Singapore region as the API. The current database uses PostgreSQL
+18; the project requires 15+, but CI currently validates PostgreSQL 17.
+The Blueprint reuses the existing database and does not create another one.
+
+- **Internal URL:** use it for the Render API in the same account and region. The
+  private `.env` includes `?sslmode=require&uselibpqcompat=true` to encrypt the
+  connection using Render's self-signed internal certificate. This mode does not
+  verify the certificate chain; internal certificates do not support `verify-full`.
+- **External URL:** use the full public hostname from your Windows computer or
+  database administration tool, with `?sslmode=verify-full` for certificate and
+  hostname verification. Do not use the short internal hostname from your computer.
+- Keep URLs and passwords private. Restrict external access to trusted administration
+  IP addresses and configure backups. Free Render databases expire after 30 days
+  and are not suitable for production.
+
+API startup applies pending [schema migrations](migrations/) automatically under an
+advisory lock. These migrations create/update the schema; they **do not transfer local
+users, teams, chats or OAuth connections**. To retain existing data, restore a backup
+into the empty Render database before starting the new API, and keep the existing
+encryption key. Never run test resets or E2E seeding against the production database.
+
+### Finish deployment
+
+Update OAuth providers' registered callbacks to the API's actual public URL:
+`/auth/google/callback`, `/auth/github/callback`, `/connections/github/callback`
+and `/connections/atlassian/callback`, as applicable. Set the frontend's build-time
+`NEXT_PUBLIC_API_URL` to that API URL and redeploy the frontend. Re-import changed
+private environment values into Render and redeploy the API; editing the local
+`.env` alone does not change the running Render service.
+
+`/health` should return `status: ok` and `database: ok`. Production intentionally
+disables development login and hides `/docs`. Verify your Resend sender domain
+before sending account or invitation emails. Rotate credentials previously shared
+in chat before production.
+
+Render's initial deployment can edit and publish fixes when role and project policy
+allow, but **cannot run Docker sandbox build/tests or workspace previews**. Edit-only
+fixes are marked **not verified**; policies requiring verification still apply.
+Full isolated verification needs a Docker-capable host. The Fly driver is currently
+a stub, not a working replacement. Do not execute untrusted project commands inside
+the API host as a workaround.
+
+References: [Render Blueprints](https://render.com/docs/blueprint-spec),
+[PostgreSQL connections](https://render.com/docs/postgresql-creating-connecting),
+[persistent disks](https://render.com/docs/disks).
+
 ## Roles and permissions
 
 A user can belong to several teams (`team_memberships`). `auth_sessions.active_org_id` selects the current team per sign-in session; `users.org_id` is the account's home reference, not its authorization context. Every request resolves active membership in the session's team, and routes and MCP tools check that role. Every account also has `account_role: admin_user` and may create a team, regardless of its role elsewhere. Its private personal workspace displays **Admin user**, not a global Super admin role.
