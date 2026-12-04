@@ -248,7 +248,7 @@ export async function runRoutes(fastify: FastifyInstance): Promise<void> {
       params: runParams,
       querystring: z.object({ after_id: z.coerce.number().int().min(0).default(0) }),
       response: {
-        200: z.object({ items: z.array(z.object({ id: z.number(), step: z.string(), level: z.string(), message: z.string(), data: z.unknown(), created_at: z.string() })) }),
+        200: z.object({ items: z.array(z.object({ id: z.number(), run_id: z.string().uuid(), step: z.string(), level: z.string(), message: z.string(), data: z.unknown(), created_at: z.string() })) }),
         404: errorResponse,
       },
     },

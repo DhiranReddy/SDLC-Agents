@@ -391,8 +391,8 @@ export async function listRuns(orgId: string, filters: { project_id?: string; st
 
 export async function listRunEvents(orgId: string, runId: string, afterId = 0) {
   await getRun(orgId, runId);
-  const result = await pool.query<{ id: string; step: string; level: string; message: string; data: unknown; created_at: Date }>(
-    "SELECT id, step, level, message, data, created_at FROM run_events WHERE run_id = $1 AND id > $2 ORDER BY id LIMIT 500",
+  const result = await pool.query<{ id: string; run_id: string; step: string; level: string; message: string; data: unknown; created_at: Date }>(
+    "SELECT id, run_id, step, level, message, data, created_at FROM run_events WHERE run_id = $1 AND id > $2 ORDER BY id LIMIT 500",
     [runId, afterId],
   );
   return result.rows.map((row) => ({ ...row, id: Number(row.id), created_at: row.created_at.toISOString() }));

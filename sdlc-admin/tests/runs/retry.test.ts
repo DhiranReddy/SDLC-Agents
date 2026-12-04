@@ -125,6 +125,12 @@ test("a completed run stream drains every page before completion and resumes wit
      SELECT $1, 'fixing', 'info', 'Activity ' || n FROM generate_series(1, 1005) n`,
     [sourceId],
   );
+  const timeline = await app.inject({ method: "GET", url: `/runs/${sourceId}/events`, headers });
+  assert.equal(timeline.statusCode, 200, timeline.body);
+  const timelineItems = timeline.json<{ items: Array<{ run_id: string }> }>().items;
+  assert.equal(timelineItems.length, 500);
+  assert.ok(timelineItems.every((event) => event.run_id === sourceId));
+
   const response = await app.inject({ method: "GET", url: `/runs/${sourceId}/events/stream`, headers });
   assert.equal(response.statusCode, 200);
   const ids = [...response.body.matchAll(/^id: (\d+)$/gm)].map((match) => Number(match[1]));
