@@ -22,8 +22,9 @@ export function WorkspaceSwitcher({ user, switching, onSwitch, onCreate }: {
   const sorted = [...teams].sort((a, b) => Number(b.id === user.org.id) - Number(a.id === user.org.id) || a.name.localeCompare(b.name));
   return <Popover open={open} onOpenChange={setOpen}>
     <PopoverTrigger asChild>
-      <SidebarMenuButton size="lg" aria-label={`Switch workspace, current: ${user.org.name}`} tooltip={`${user.org.name} · ${user.role_label}`}
+      <SidebarMenuButton size="lg" tooltip={`${user.org.name} · ${user.role_label}`}
         className="border bg-background shadow-xs data-[state=open]:bg-sidebar-accent group-data-[collapsible=icon]:border-0 group-data-[collapsible=icon]:bg-transparent group-data-[collapsible=icon]:shadow-none">
+        <span className="sr-only">Switch workspace:</span>{" "}
         <span aria-hidden="true" className="grid size-8 shrink-0 place-items-center rounded-lg border bg-secondary text-foreground">{user.org.is_personal ? <UserRound className="size-4" /> : <Users className="size-4" />}</span>
         <span className="grid min-w-0 flex-1 text-left leading-tight"><span className="truncate text-sm font-semibold text-foreground">{user.org.name}</span><span className="truncate text-xs text-muted-foreground">{user.org.is_personal ? "Personal workspace" : user.role_label}</span></span>
         <ChevronsUpDown className="ml-auto size-4 shrink-0 text-muted-foreground" />

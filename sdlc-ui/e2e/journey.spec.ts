@@ -279,7 +279,7 @@ test("open production insights, quality evidence and monitoring proposals", asyn
   await checkAccessibility(page);
   const [quality] = await Promise.all([
     page.waitForResponse((response) => response.url().endsWith("/quality/policy") && response.request().method() === "GET"),
-    page.getByRole("link", { name: "Quality policies", exact: true }).click(),
+    page.getByRole("link", { name: "Quality", exact: true }).click(),
   ]);
   expect(quality.status()).toBe(200);
   await expect(page.getByRole("heading", { level: 1 })).toContainText(/quality/i);

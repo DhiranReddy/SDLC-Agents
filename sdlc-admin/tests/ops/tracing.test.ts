@@ -128,6 +128,9 @@ test("configured OTLP exporter links HTTP, restored job context and failed child
   const address = collector.address();
   assert.ok(address && typeof address === "object");
   const previous = settings.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT;
+  const previousLangSmith = settings.LANGSMITH_TRACING;
+  // A developer's config.yaml/.env may enable LangSmith, which refuses to start alongside generic OTLP.
+  settings.LANGSMITH_TRACING = false;
   settings.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT = `http://127.0.0.1:${address.port}/v1/traces`;
   const log = createLogger(
     "api",
@@ -220,6 +223,7 @@ test("configured OTLP exporter links HTTP, restored job context and failed child
     assert.equal(Number(model.attributes.find((attribute) => attribute.key === "gen_ai.usage.output_tokens")?.value.intValue), 4);
   } finally {
     settings.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT = previous;
+    settings.LANGSMITH_TRACING = previousLangSmith;
     await app.close();
     if (!stopped) await stop();
     await new Promise<void>((resolve, reject) => collector.close((error) => (error ? reject(error) : resolve())));

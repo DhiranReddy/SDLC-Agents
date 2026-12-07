@@ -29,7 +29,7 @@ it("searches workspaces and switches only after keyboard selection", async () =>
   const onSwitch = vi.fn().mockResolvedValue(undefined);
   const keyboard = userEvent.setup();
   render(<TooltipProvider><SidebarProvider><WorkspaceSwitcher user={user} switching="" onSwitch={onSwitch} onCreate={vi.fn()} /></SidebarProvider></TooltipProvider>);
-  await keyboard.click(screen.getByRole("button", { name: "Switch workspace, current: Engineering" }));
+  await keyboard.click(screen.getByRole("button", { name: /^Switch workspace: Engineering/ }));
   const dialog = screen.getByRole("dialog", { name: "Workspace switcher" });
   expect(within(dialog).getByRole("option", { name: /Engineering/ })).toHaveAttribute("aria-disabled", "true");
   expect(within(dialog).getByText("Current workspace")).toBeInTheDocument();
@@ -45,7 +45,7 @@ it("keeps management and new-workspace actions available when search has no matc
   const onCreate = vi.fn();
   const keyboard = userEvent.setup();
   render(<TooltipProvider><SidebarProvider><WorkspaceSwitcher user={user} switching="" onSwitch={vi.fn()} onCreate={onCreate} /></SidebarProvider></TooltipProvider>);
-  await keyboard.click(screen.getByRole("button", { name: /Switch workspace, current/ }));
+  await keyboard.click(screen.getByRole("button", { name: /^Switch workspace:/ }));
   await keyboard.type(screen.getByRole("combobox", { name: "Find a workspace" }), "unknown");
   expect(screen.getByText("No workspaces match your search.")).toBeInTheDocument();
   expect(screen.getByRole("link", { name: "Workspaces & invitations" })).toHaveAttribute("href", "/team#your-teams");

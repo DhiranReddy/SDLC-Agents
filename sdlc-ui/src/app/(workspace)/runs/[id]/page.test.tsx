@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import RunDetailPage from "./page";
@@ -335,6 +335,7 @@ it("shows streamed sandbox output and the latest operation for each changed file
   const files = screen.getByRole("tab", { name: "Files" });
   fireEvent.mouseDown(files, { button: 0, ctrlKey: false });
   fireEvent.click(files);
-  expect(screen.getByText("src/login.ts")).toBeInTheDocument();
-  expect(screen.getByText("updated")).toBeInTheDocument();
+  const filesPanel = screen.getByRole("tabpanel", { name: "Files" });
+  expect(within(filesPanel).getByText("src/login.ts")).toBeInTheDocument();
+  expect(within(filesPanel).getByText("updated")).toBeInTheDocument();
 });

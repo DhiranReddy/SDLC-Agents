@@ -1,5 +1,5 @@
-import { fireEvent, render, screen } from "@testing-library/react";
-import { expect, it, vi } from "vitest";
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
 import { LiveWorkspace } from "./live-workspace";
 import { WorkspaceShell } from "./workspace-shell";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -43,7 +43,11 @@ it("switches real legacy-compatible terminal and file evidence without inventing
   expect(screen.getByText("src/example.ts")).toBeInTheDocument();
 });
 
+afterEach(() => vi.unstubAllGlobals());
+
 it("offers create team in a personal workspace without team management permission", async () => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  Element.prototype.scrollIntoView = vi.fn();
   shell.me.mockResolvedValue({
     id: "user", name: "Alex", email: "alex@example.com", picture_url: null,
     role: "super_admin", role_label: "Admin user", org: { id: "personal", name: "Personal", is_personal: true },
@@ -54,13 +58,12 @@ it("offers create team in a personal workspace without team management permissio
   shell.projects.mockResolvedValue({ items: [] });
   shell.runs.mockResolvedValue({ items: [] });
   render(<TooltipProvider><WorkspaceShell><div>Workspace content</div></WorkspaceShell></TooltipProvider>);
-  const trigger = await screen.findByRole("button", { name: /Current team: Personal/ });
-  fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
-  expect(await screen.findByText("Workspaces")).toBeInTheDocument();
-  expect(screen.queryByRole("menuitem", { name: "Projects" })).not.toBeInTheDocument();
-  expect(screen.queryByRole("menuitem", { name: "Onboard projects" })).not.toBeInTheDocument();
+  fireEvent.click(await screen.findByRole("button", { name: /^Switch workspace: Personal/ }));
+  const switcher = await screen.findByRole("dialog", { name: "Workspace switcher" });
+  expect(within(switcher).queryByRole("button", { name: "Projects" })).not.toBeInTheDocument();
+  expect(within(switcher).queryByRole("button", { name: "Onboard projects" })).not.toBeInTheDocument();
   expect(screen.queryByText("Continue setup")).not.toBeInTheDocument();
-  fireEvent.click(await screen.findByRole("menuitem", { name: "New workspace" }));
+  fireEvent.click(within(switcher).getByRole("button", { name: "New workspace" }));
   expect(await screen.findByRole("dialog", { name: "Create a team" })).toBeInTheDocument();
 });
 

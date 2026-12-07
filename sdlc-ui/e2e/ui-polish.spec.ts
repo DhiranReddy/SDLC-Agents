@@ -60,12 +60,12 @@ test("returning sign-in avoids onboarding and quick actions and workspace switch
   await expect(page.getByRole("region", { name: "Getting started" })).toHaveCount(0);
   await page.getByRole("button", { name: "/fix Start a fix" }).click();
   await expect(page.getByLabel("Message the agent")).toHaveValue("/fix ");
-  await page.getByRole("button", { name: /Current team: Personal/ }).click();
-  const menu = page.getByRole("menu");
-  await expect(menu.getByText("Payments", { exact: true })).toBeVisible();
-  await expect(menu.getByRole("menuitem", { name: "New workspace" })).toBeVisible();
-  await expect(menu.getByRole("menuitem", { name: "Projects", exact: true })).toHaveCount(0);
-  await expect(menu.getByRole("menuitem", { name: "Onboard projects" })).toHaveCount(0);
+  await page.getByRole("button", { name: /^Switch workspace: Personal/ }).click();
+  const switcher = page.getByRole("dialog", { name: "Workspace switcher" });
+  await expect(switcher.getByText("Payments", { exact: true })).toBeVisible();
+  await expect(switcher.getByRole("button", { name: "New workspace" })).toBeVisible();
+  await expect(switcher.getByRole("button", { name: "Projects", exact: true })).toHaveCount(0);
+  await expect(switcher.getByRole("button", { name: "Onboard projects" })).toHaveCount(0);
   await page.keyboard.press("Escape");
 
   await page.goto("/projects");
