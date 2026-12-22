@@ -1,20 +1,77 @@
-# SDLC Agent
+<p align="center">
+  <img src="sdlc-ui/src/app/icon.svg" width="72" alt="SDLC Agent logo">
+</p>
 
-**Describe a bug or feature in chat. An AI agent makes the change in a locked-down sandbox, runs your project's own build and tests, and pushes a branch for a person to review.**
+<h1 align="center">SDLC Agent</h1>
 
-Jira and Azure Boards are optional: you can start from a plain chat message or import a ticket.
+<p align="center">
+  <b>Describe a bug or feature in chat. An AI agent makes the change in a locked-down sandbox, runs your project's own build and tests, and pushes a branch for a person to review.</b>
+</p>
 
-| | |
-|---|---|
-| **Stack** | TypeScript monorepo: Fastify 5 API and job worker, Next.js 15 web app, PostgreSQL |
-| **AI** | Anthropic Claude, Azure OpenAI or NVIDIA-hosted models, switchable per project |
-| **Code hosts** | GitHub (OAuth or GitHub App) and Azure Repos |
-| **Notifications** | Slack, Microsoft Teams, Outlook and Gmail |
-| **Tests** | 462 automated tests across the API and web app, plus Playwright end-to-end tests |
+<p align="center">
+  <a href="#run-it-locally"><b>Run it locally</b></a> ·
+  <a href="#product-tour">Product tour</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="docs/overview.md">Full overview</a> ·
+  <a href="plan.md">Plan</a>
+</p>
+
+<p align="center">
+  <img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white">
+  <img alt="Fastify" src="https://img.shields.io/badge/Fastify-5-000000?logo=fastify&logoColor=white">
+  <img alt="Next.js" src="https://img.shields.io/badge/Next.js-15-000000?logo=nextdotjs&logoColor=white">
+  <img alt="PostgreSQL" src="https://img.shields.io/badge/PostgreSQL-4169E1?logo=postgresql&logoColor=white">
+  <img alt="MCP" src="https://img.shields.io/badge/MCP-tools-555">
+  <img alt="Docker" src="https://img.shields.io/badge/Docker-sandbox-2496ED?logo=docker&logoColor=white">
+  <img alt="Tests" src="https://img.shields.io/badge/tests-462_+_Playwright-0a5c36">
+</p>
+
+<p align="center">
+  <img src="docs/media/journey.gif" width="900" alt="Signing in, chatting with the agent, starting a fix run and opening it">
+  <br><sub>The end-to-end test journey: sign in, chat with the agent, start a fix run and open it.</sub>
+</p>
+
+---
+
+## What SDLC Agent is
+
+Software changes often start as a bug report or feature idea in chat, not a ticket. Someone still has to understand the request, find the code, make a focused change, run the checks and push it for review. SDLC Agent does that path with an AI agent and keeps people in control: the agent works on its own branch, the platform re-checks everything the agent claims, and a person raises the pull request. It never merges.
+
+Jira and Azure Boards are optional: start from a plain chat message or import a ticket.
+
+> Designed, built and tested by **Dhiran Reddy**, with contributions from **ReddyUgesh-Fullstack**.
 
 ## Status
 
 This is a personal project, still in progress. The full flow has been tested locally with real Git clones, commits and branch pushes, using a stand-in model and a simulated sandbox. **It has not yet completed a full run against a real repository with a real model and Docker.** That is the first item in [plan.md](plan.md).
+
+## Product tour
+
+Every recording below is a real run of the end-to-end test suite: the real API, web app and PostgreSQL database, with a stand-in model that echoes its input instead of calling Claude.
+
+### Ask, and the agent works on a branch
+
+The journey above signs in, chats with the agent, starts a fix run and opens its run page, which streams the run's activity as it happens.
+
+### Approvals, recovery and teams
+
+<img src="docs/media/approvals-recovery-team.gif" width="900" alt="Personal approvals, worker recovery, and creating and administering a new team">
+
+Proposals from ticket updates wait in an approvals inbox. Super admins can inspect stuck jobs on the recovery page, and create and manage teams and roles.
+
+### Releases and operational evidence
+
+<img src="docs/media/release-evidence.gif" width="900" alt="Recording a release and operational health on a project's lifecycle page">
+
+Each project has a lifecycle page that records releases, deployment outcomes and operational health, and links them to each other.
+
+### Insights, quality and monitoring
+
+<img src="docs/media/insights-quality-monitoring.gif" width="900" alt="Project insights, quality evidence and monitoring proposals">
+
+Per-project pages for delivery insights, imported quality evidence (SARIF, coverage, dependency reports) and monitoring alerts that become fix proposals only after someone approves them.
+
+---
 
 ## How it works
 
