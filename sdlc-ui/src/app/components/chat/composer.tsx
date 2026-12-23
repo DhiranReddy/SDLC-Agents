@@ -88,9 +88,13 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
   const argCommand = argMatch ? findCommand(argMatch[1]) : undefined;
 
   useEffect(() => setCursor(0), [typingCommand?.[1]]);
+  // Only reset when the menu was actually dismissed: an unconditional setState here schedules a sync re-render on
+  // every keystroke, and React counts those as nested updates until it throws "Maximum update depth exceeded" (#185)
+  // and drops the keystroke.
+  const leftCommand = !value.startsWith("/");
   useEffect(() => {
-    if (!value.startsWith("/")) setDismissed(false);
-  }, [value]);
+    if (leftCommand && dismissed) setDismissed(false);
+  }, [leftCommand, dismissed]);
 
   const listboxId = useId();
   const optionId = (index: number) => `${listboxId}-option-${index}`;
